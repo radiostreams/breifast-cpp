@@ -59,8 +59,8 @@ __global__ void tile_prefix(const float *plane, long n_cols, long region_y0, lon
   const long tile_y0 = blockIdx.y * 32;
   const long col = tile_x0 + lane;
 
-  // The thread's loads all in flight at once: cells outside the region load a valid clamped address and count 0, without
-  // branching, rather than each load waiting behind its own bounds check.
+  // The thread's loads all in flight at once: cells outside the region load a valid clamped address and count 0,
+  // without branching, rather than each load waiting behind its own bounds check.
   constexpr unsigned int rows_per_warp = 32 / tile_warps;
   float pixels[rows_per_warp];
   bool inside[rows_per_warp];
@@ -151,8 +151,8 @@ __global__ void tile_prefix(const float *plane, long n_cols, long region_y0, lon
  * All three in one launch, part_carries. The tiles counted are always before another tile, so they are whole: the last
  * tile of a line counts 0.
  */
-constexpr long carry_warps = 8;           ///< warps of a part_carries block
-constexpr long carry_tiles_per_warp = 8;  ///< tile slots of a thread in an above or left block
+constexpr long carry_warps = 8;          ///< warps of a part_carries block
+constexpr long carry_tiles_per_warp = 8; ///< tile slots of a thread in an above or left block
 constexpr long max_carry_tiles = carry_warps * carry_tiles_per_warp; ///< 64: regions of up to 2048 x 2048
 static_assert(carry_warps * 32 == block_size);
 
@@ -509,11 +509,26 @@ struct RmsScratchLayout
     max_tiles_y = (max_rows + 31) / 32;
     max_tiles_x = (max_cols + 31) / 32;
   }
-  std::size_t prefix_size() const { return static_cast<std::size_t>(max_rows * max_cols); }
-  std::size_t above_size() const { return static_cast<std::size_t>(max_tiles_y * max_cols); }
-  std::size_t left_size() const { return static_cast<std::size_t>(max_tiles_x * max_rows); } // also last_cols
-  std::size_t corner_size() const { return static_cast<std::size_t>(max_tiles_y * max_tiles_x); } // also tile_totals
-  std::size_t total() const { return prefix_size() + above_size() + 2 * left_size() + 2 * corner_size(); }
+  std::size_t prefix_size() const
+  {
+    return static_cast<std::size_t>(max_rows * max_cols);
+  }
+  std::size_t above_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_y * max_cols);
+  }
+  std::size_t left_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_x * max_rows);
+  } // also last_cols
+  std::size_t corner_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_y * max_tiles_x);
+  } // also tile_totals
+  std::size_t total() const
+  {
+    return prefix_size() + above_size() + 2 * left_size() + 2 * corner_size();
+  }
 };
 } // namespace
 
@@ -558,7 +573,7 @@ void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, long boxsize,
 
       const dim3 tile_grid(static_cast<unsigned int>(tiles_x), static_cast<unsigned int>(tiles_y));
       tile_prefix<<<tile_grid, dim3(32, tile_warps), 0, stream>>>(plane, cols, region_y0, region_x0, region_rows,
-                                                                   region_cols, part_prefix, last_cols, tile_totals);
+                                                                  region_cols, part_prefix, last_cols, tile_totals);
       CHECK_GPU(cudaGetLastError());
       launch(part_carries, carry_blocks(region_rows, region_cols), block_size, stream, part_prefix, last_cols,
              tile_totals, region_rows, region_cols, above, left, corner);

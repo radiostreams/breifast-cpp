@@ -47,12 +47,12 @@ constexpr unsigned int snr_max_blocks = 1024;
  * \param out_max_sigma    [in,out] largest SNR among the pixels that pass the third mask
  * \param labels           [out] `[n_pixels]` initial labels of gpu_label_islands for `image_mask`
  */
-__global__ void __launch_bounds__(block_size, 4) snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff,
-                                const float *flux_cutoff, const float *median_noise, const size_t n_pixels,
-                                const common::SnrFilterParams params, float *out_snr, const bool *const accept_mask,
-                                bool *image_mask, unsigned long long *histogram0, unsigned long long *histogram1,
-                                unsigned long long *histogram2, float *out_min_sigma, float *out_max_sigma,
-                                unsigned int *labels)
+__global__ void __launch_bounds__(block_size, 4)
+    snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff, const float *flux_cutoff,
+                    const float *median_noise, const size_t n_pixels, const common::SnrFilterParams params,
+                    float *out_snr, const bool *const accept_mask, bool *image_mask, unsigned long long *histogram0,
+                    unsigned long long *histogram1, unsigned long long *histogram2, float *out_min_sigma,
+                    float *out_max_sigma, unsigned int *labels)
 {
   constexpr float inf = cuda::std::numeric_limits<float>::infinity();
   const bool snr_cutoff_enabled = snr_cutoff != nullptr;

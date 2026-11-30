@@ -364,10 +364,13 @@ struct RootRankOutput
   {
     return *this + k;
   }
+  // Part of the output-iterator interface, though the scan here never dereferences: nvcc would warn it is unused.
+#pragma nv_diag_suppress 177
   __host__ __device__ RootRankOutput operator*() const
   {
     return *this;
   }
+#pragma nv_diag_default 177
 
   __device__ const RootRankOutput &operator=(const unsigned int rank) const
   {

@@ -34,8 +34,14 @@ static_assert(MedianScratch::histogram_bins == select_bins);
 struct RadixValues
 {
   const float *values;
-  __device__ float4 load4(const size_t i4) const { return reinterpret_cast<const float4 *>(values)[i4]; }
-  __device__ float operator()(const size_t i) const { return values[i]; }
+  __device__ float4 load4(const size_t i4) const
+  {
+    return reinterpret_cast<const float4 *>(values)[i4];
+  }
+  __device__ float operator()(const size_t i) const
+  {
+    return values[i];
+  }
 };
 
 /**
@@ -168,9 +174,10 @@ template <typename Source> constexpr unsigned int radix_min_blocks()
  * \param out_median  [out] the median times `scale`, written after the last pass
  */
 template <typename Source>
-__global__ void __launch_bounds__(block_size, radix_min_blocks<Source>()) radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, int shift, uint32_t mask,
-                                         bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done,
-                                         float scale, float *out_median)
+__global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
+    radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, int shift, uint32_t mask,
+                             bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done, float scale,
+                             float *out_median)
 {
   static_assert(select_bins % block_size == 0);
   __shared__ uint32_t local[select_bins];
