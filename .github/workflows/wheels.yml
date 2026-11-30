@@ -1,0 +1,194 @@
+# Release wheels, built without nix (scripts/deps-without-nix.sh) on Ubuntu 22.04 so that they need glibc 2.35 at
+# most. The extension and the libtbb.so.12 shipped next to it both link libstdc++ statically; the symbol check below
+# fails if a wheel ends up needing a newer glibc or libstdc++ than stock Ubuntu 22.04 provides.
+# A tag push v<version>, matching the version in meson.build and pyproject.toml, publishes them as a GitHub
+# Release, one zip per variant; v<version>-<suffix> publishes a pre-release. A manual run, or a pull request that
+# touches the packaging, only uploads artifacts.
+name: Wheels
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/wheels.yml
+      - meson.build
+      - meson.options
+      - pyproject.toml
+      - scripts/deps-without-nix.sh
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the tag against the project version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare versions
+        run: |
+          meson_version=$(sed -n "s/^ *version *: *'\([^']*\)'.*/\1/p" meson.build | head -1)
+          pyproject_version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          echo "meson.build $meson_version, pyproject.toml $pyproject_version"
+          if [ "$meson_version" != "$pyproject_version" ]; then
+            echo "::error::meson.build and pyproject.toml disagree on the version"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in
+              "v$meson_version" | "v$meson_version"-*) ;;
+              *) echo "::error::tag $GITHUB_REF_NAME doesn't match version $meson_version"; exit 1 ;;
+            esac
+          fi
+
+  wheel:
+    name: ${{ matrix.variant }} ${{ matrix.march }} py${{ matrix.python }}
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, gpu]
+        march: [x86-64-v3, x86-64-v4]
+        python: ['3.10', '3.11', '3.12', '3.13']
+    env:
+      VARIANT: ${{ matrix.variant }}
+      MARCH: ${{ matrix.march }}
+      # meson.build hardcodes /usr/bin/gcc (TBB, Catch2), -B/usr/bin and cuda_ccbindir=/usr/bin
+      CC: /usr/bin/gcc
+      CXX: /usr/bin/g++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install gcc 13 as /usr/bin/gcc
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-13 g++-13
+          sudo ln -sf gcc-13 /usr/bin/gcc
+          sudo ln -sf g++-13 /usr/bin/g++
+          /usr/bin/g++ --version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Restore the header-only dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: deps-ubuntu-22.04-py${{ matrix.python }}-${{ hashFiles('scripts/deps-without-nix.sh') }}
+
+      - name: Install CUDA 12.6
+        if: matrix.variant == 'gpu'
+        run: |
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-12-6 cuda-cudart-dev-12-6 cuda-cccl-12-6 cuda-nvtx-12-6
+          cuda=/usr/local/cuda-12.6
+          echo "$cuda/bin" >> "$GITHUB_PATH"
+          # The nix shell hands the CUDA headers to the host compiler through NIX_CFLAGS_COMPILE (cuda_headers_dep);
+          # here CPATH does it.
+          echo "CPATH=$cuda/include" >> "$GITHUB_ENV"
+          # meson.build looks the runtime up as dependency('cudart') and only reads its libdir
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          printf '%s\n' "libdir=$cuda/targets/x86_64-linux/lib" "includedir=$cuda/targets/x86_64-linux/include" \
+            "" "Name: cudart" "Description: CUDA runtime" "Version: 12.6" \
+            "Libs: -L\${libdir} -lcudart" "Cflags: -I\${includedir}" > "$RUNNER_TEMP/pkgconfig/cudart.pc"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Build the wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/build-venv"
+          # pip >= 23.1 for the repeated -Csetup-args below
+          "$RUNNER_TEMP/build-venv/bin/python" -m pip install -q -U pip
+          . scripts/deps-without-nix.sh "$RUNNER_TEMP/build-venv" "$HOME/deps"
+          args=(-Csetup-args=-Dmarch="$MARCH")
+          if [ "$VARIANT" = gpu ]; then args+=(-Csetup-args=-Dgpu=enabled); fi
+          "$PY" -m pip wheel . --no-build-isolation --no-deps -w dist -v "${args[@]}"
+          ls -l dist
+
+      - name: Check the glibc and libstdc++ versions the wheel needs
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          python -m zipfile -e dist/*.whl "$RUNNER_TEMP/unpacked"
+          # the extension sits at the root, libtbb in <dist>.data/purelib; libtbbbind_2_5.so.3 is an empty placeholder
+          # when hwloc wasn't found
+          mapfile -t libs < <(find "$RUNNER_TEMP/unpacked" -name '*.so*' -size +0)
+          newest() { objdump -T "${libs[@]}" | { grep -o "$1_[0-9][0-9.]*" || true; } | sed "s/^$1_//" | sort -uV | tail -1; }
+          at_most() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
+          glibc=$(newest GLIBC)
+          glibcxx=$(newest GLIBCXX)
+          echo "$VARIANT $MARCH: needs GLIBC_$glibc, GLIBCXX_${glibcxx:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          at_most "$glibc" 2.35 || { echo "::error::needs GLIBC_$glibc, newer than Ubuntu 22.04's 2.35"; exit 1; }
+          if [ -n "$glibcxx" ] && ! at_most "$glibcxx" 3.4.30; then
+            echo "::error::needs GLIBCXX_$glibcxx, newer than Ubuntu 22.04's libstdc++ (3.4.30)"; exit 1
+          fi
+
+      - name: Smoke-test the wheel
+        run: |
+          if [ "$MARCH" = x86-64-v4 ] && ! grep -qw avx512f /proc/cpuinfo; then
+            echo "::notice::the runner's CPU has no AVX-512, skipping the $MARCH smoke test"; exit 0
+          fi
+          python -m venv "$RUNNER_TEMP/test-venv"
+          . "$RUNNER_TEMP/test-venv/bin/activate"
+          pip install -q dist/*.whl numpy pytest
+          # outside the checkout, so that the installed module is the one imported
+          cd "$RUNNER_TEMP"
+          if [ "$VARIANT" = gpu ]; then
+            # The GPU module checks for a device when imported (require_cuda_device) and the runner has none: reaching
+            # that check shows the module and its libraries load.
+            python - <<'EOF'
+          try:
+              import breifast_helpers
+          except Exception as error:
+              assert "breifast_helpers requires CUDA" in str(error), repr(error)
+              print("loads, then stops at the device check:", error)
+          else:
+              assert breifast_helpers.has_gpu
+          EOF
+          else
+            python -m pytest -q "$GITHUB_WORKSPACE/tests"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.variant }}-${{ matrix.march }}-py${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: wheel
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: artifacts
+      - name: Zip the wheels per variant
+        # the wheel filenames don't say the variant, so they can't sit side by side as release assets
+        run: |
+          mkdir release
+          for march in x86-64-v3 x86-64-v4; do
+            zip -j "release/breifast-helpers-$GITHUB_REF_NAME-cpu-$march.zip" artifacts/wheel-cpu-$march-py*/*.whl
+            zip -j "release/breifast-helpers-$GITHUB_REF_NAME-gpu-sm90-$march.zip" artifacts/wheel-gpu-$march-py*/*.whl
+          done
+          ls -l release
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes "${prerelease[@]}" release/*.zip
