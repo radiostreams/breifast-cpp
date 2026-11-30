@@ -85,10 +85,9 @@ float beam_kernel_sum(const float *kernel, long halfsize)
  *
  * \param buffer  [in,out] the device buffer to fill
  * \param array   the host array to copy
- * \param stream  unused: the copy runs on the stream that allocated `buffer`, see DeviceVector::assign()
  * \return the device pointer of `buffer`
  */
-template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const Array &array, cudaStream_t stream)
+template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const Array &array)
 {
   buffer.assign(array.data(), array.size());
   return buffer.data();
@@ -99,13 +98,11 @@ template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const A
  *
  * \param buffer  [in,out] the device buffer to fill
  * \param array   the host array to copy, when there is one
- * \param stream  unused: the copy runs on the stream that allocated `buffer`, see DeviceVector::assign()
  * \return the device pointer of `buffer`, or null when `array` is absent
  */
-template <typename T, typename Array>
-T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array, cudaStream_t stream)
+template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array)
 {
-  return array ? upload(buffer, *array, stream) : nullptr;
+  return array ? upload(buffer, *array) : nullptr;
 }
 
 /**
@@ -118,7 +115,7 @@ T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array, cudaStream
  */
 template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, const Array &array)
 {
-  upload(buffer, array, Stream::local_stream());
+  upload(buffer, array);
 }
 
 template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, const std::optional<Array> &array)
@@ -147,8 +144,7 @@ SpectralVarianceStats spectral_variance_stats(GpuSlot &slot, const GpuPlaneInput
 {
   assert(plane.n_channels <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
   const std::size_t n_pixels = plane.n_pixels();
-  const bool *const nonzero_channels =
-      upload(slot.inputs.nonzero_channels, item.nonzero_channels, Stream::local_stream());
+  const bool *const nonzero_channels = upload(slot.inputs.nonzero_channels, item.nonzero_channels);
   slot.sum_pow2.ensure(n_pixels);
   slot.sum_pow3.ensure(n_pixels);
   slot.sum_pow4.ensure(n_pixels);
@@ -229,8 +225,8 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
   {
     const NvtxRange upload_range{"upload"};
     return GpuPlaneInput{
-        .cube = upload(inputs.cube, item.stokes_cube, Stream::local_stream()),
-        .weights = upload(inputs.weights, item.weights, Stream::local_stream()),
+        .cube = upload(inputs.cube, item.stokes_cube),
+        .weights = upload(inputs.weights, item.weights),
         .mean_image = group_inputs.mean_image.data(),
         .selfnoise_offset = group_inputs.selfnoise_offset.data(),
         .selfnoise_raw = group_inputs.selfnoise_raw.data(),
@@ -272,7 +268,7 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
         .start = slice->start,
         .stop = slice->stop,
         .selfnoise_scale_factor = slice->selfnoise_scale_factor,
-        .beam_kernel = upload(inputs.beam_kernel, beam.kernel, Stream::local_stream()),
+        .beam_kernel = upload(inputs.beam_kernel, beam.kernel),
         .beam_halfsize = beam_halfsize,
         .beam_kernel_sum = beam.kernel ? beam_kernel_sum(beam.kernel->data(), beam_halfsize) : 0.F,
         .accept_mask = group_inputs.band_masks.data() + i_band * plane.n_pixels(),
