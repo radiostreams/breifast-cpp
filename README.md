@@ -147,7 +147,7 @@ run by hand on a GPU machine.
 
 `.github/workflows/wheels.yml` builds wheels without nix, using
 `scripts/deps-without-nix.sh` on Ubuntu 22.04 with gcc 13. It builds
-{CPU, GPU sm_90} × {`x86-64-v3`, `x86-64-v4`} × Python 3.10 to 3.13, then
+{CPU, GPU sm_90} × {`x86-64-v3`, `x86-64-v4`} for Python 3.12, then
 checks and smoke-tests each wheel. To publish a release, set the same version
 in `meson.build` and `pyproject.toml`, then push a tag `v<version>`, or
 `v<version>-<suffix>` for a pre-release. The workflow then attaches one zip

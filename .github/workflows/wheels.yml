@@ -56,7 +56,7 @@ jobs:
       matrix:
         variant: [cpu, gpu]
         march: [x86-64-v3, x86-64-v4]
-        python: ['3.10', '3.11', '3.12', '3.13']
+        python: ['3.12']
     env:
       VARIANT: ${{ matrix.variant }}
       MARCH: ${{ matrix.march }}
