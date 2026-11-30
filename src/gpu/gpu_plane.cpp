@@ -65,30 +65,57 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
 
 namespace
 {
-/// Sum of a (2 * halfsize + 1)^2 beam kernel, with the same xtensor expression as the CPU stamp_beam_chi2, so that both
-/// backends divide by the same float.
+/**
+ * \brief Sum of a (2 * halfsize + 1)^2 beam kernel.
+ *
+ * Computed with the same xtensor expression as the CPU stamp_beam_chi2, so that both backends divide by the same float.
+ *
+ * \param kernel    host array of (2 * halfsize + 1)^2 floats
+ * \param halfsize  half side of the kernel
+ * \return the sum of the kernel
+ */
 float beam_kernel_sum(const float *kernel, long halfsize)
 {
   const auto side = static_cast<std::size_t>(2 * halfsize + 1);
   return xt::sum(xt::adapt(kernel, side * side, xt::no_ownership(), std::array<std::size_t, 2>{side, side}))();
 }
 
-/// Copies `array` into `buffer` on `stream`, growing it if needed, and returns the device pointer.
+/**
+ * \brief Copies `array` into `buffer`, growing it if needed, and returns the device pointer.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy
+ * \param stream  unused: the copy runs on the stream that allocated `buffer`, see DeviceVector::assign()
+ * \return the device pointer of `buffer`
+ */
 template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const Array &array, cudaStream_t stream)
 {
   buffer.assign(array.data(), array.size());
   return buffer.data();
 }
 
-/// Same for an optional input: null when it is absent.
+/**
+ * \brief Same for an optional input: null when it is absent.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy, when there is one
+ * \param stream  unused: the copy runs on the stream that allocated `buffer`, see DeviceVector::assign()
+ * \return the device pointer of `buffer`, or null when `array` is absent
+ */
 template <typename T, typename Array>
 T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array, cudaStream_t stream)
 {
   return array ? upload(buffer, *array, stream) : nullptr;
 }
 
-/// `upload`, but an absent optional input empties the buffer: its data() is then null, so that a buffer kept from an
-/// earlier call never passes for this call's input.
+/**
+ * \brief `upload`, but an absent optional input empties the buffer.
+ *
+ * Its data() is then null, so that a buffer kept from an earlier call never passes for this call's input.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy
+ */
 template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, const Array &array)
 {
   upload(buffer, array, Stream::local_stream());
@@ -106,8 +133,16 @@ template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, co
   }
 }
 
-/// Spectral variance moments of the slot's cube, after the bands, as the CPU compute_spectral_variance_stats computes
-/// them: copied from the slot's buffers straight into the result.
+/**
+ * \brief Spectral variance moments of the slot's cube, after the bands.
+ *
+ * As the CPU compute_spectral_variance_stats computes them: copied from the slot's buffers straight into the result.
+ *
+ * \param slot   [in,out] the slot whose cube and buffers are used
+ * \param plane  the plane's device inputs
+ * \param item   the plane being processed
+ * \return the sums of the second, third and fourth powers, and the nonzero channels mask
+ */
 SpectralVarianceStats spectral_variance_stats(GpuSlot &slot, const GpuPlaneInput &plane, const PlaneBatchItem &item)
 {
   assert(plane.n_channels <= static_cast<std::size_t>(std::numeric_limits<int>::max()));

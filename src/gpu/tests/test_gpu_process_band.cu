@@ -47,7 +47,7 @@ struct Fixture
   GpuBandResult result;
   GpuPlaneInput plane;
   GpuBand band{.start = 0, .stop = 2};
-  // Declared after the buffers: destroyed first, it waits for their work.
+  /** \brief Declared after the buffers: destroyed first, it waits for their work. */
   Stream stream;
 
   Fixture(bool accept_value, bool use_rms)
@@ -82,7 +82,12 @@ struct Fixture
   }
 };
 
-// Replaces the accept mask, and points the plane input at the new buffer.
+/**
+ * \brief Replaces the accept mask, and points the band input at the new buffer.
+ *
+ * \param fixture  [in,out] the fixture whose accept mask is replaced
+ * \param mask     the new accept mask, one value per pixel
+ */
 void set_accept_mask(Fixture &fixture, const std::vector<bool> &mask)
 {
   fixture.accept_mask = upload(mask);
@@ -141,7 +146,7 @@ using breifast::gpu::GpuPlaneInput;
 
 namespace
 {
-// A 64 x 128 plane. ensure only reads the sizes, so the pointers stay null.
+/** \brief A 64 x 128 plane. ensure only reads the sizes, so the pointers stay null. */
 constexpr std::size_t n_pixels = 64 * 128;
 
 GpuPlaneInput make_plane()

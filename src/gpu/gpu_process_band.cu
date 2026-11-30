@@ -19,7 +19,14 @@ unsigned int read_count(const unsigned int *count, cudaStream_t stream)
   return host_count;
 }
 
-/// Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+/**
+ * \brief Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+ *
+ * \param device  the device column, at least `count` entries
+ * \param host    [out] the host column, resized to `count`
+ * \param count   number of entries to copy
+ * \param stream  stream of the asynchronous copy
+ */
 template <typename T>
 void copy_column(const DeviceVector<T> &device, std::vector<T> &host, std::size_t count, cudaStream_t stream)
 {

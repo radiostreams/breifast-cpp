@@ -16,7 +16,11 @@ using Catch::Matchers::Equals;
 
 namespace
 {
-// A 7x7 stamp (radius 3) holding 1 .. 49 in row-major order, like np.arange(1, 50).reshape(7, 7).
+/**
+ * \brief A 7x7 stamp (radius 3) holding 1 .. 49 in row-major order, like np.arange(1, 50).reshape(7, 7).
+ *
+ * \return the stamp
+ */
 std::vector<float> counting_stamp()
 {
   std::vector<float> stamp(49);

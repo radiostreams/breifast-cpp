@@ -14,12 +14,15 @@ namespace
 {
 namespace radix
 {
-/// @brief Histogram bins per pass: each pass resolves 16 of the 32 key bits.
+/**
+ * \brief Histogram bins per pass: each pass resolves 16 of the 32 key bits.
+ */
 constexpr size_t n_bins = 1 << 16;
 
 /**
- * @brief Per-thread histogram (256 KB), reused by both passes and both key kinds.
- * @return This thread's histogram, `n_bins` entries.
+ * \brief Per-thread histogram (256 KB), reused by both passes and both key kinds.
+ *
+ * \return this thread's histogram, `n_bins` entries
  */
 inline std::vector<uint32_t> &histogram_scratch()
 {
@@ -28,25 +31,40 @@ inline std::vector<uint32_t> &histogram_scratch()
 }
 
 /**
- * @brief Order-preserving key of a float: `key(a) < key(b)` iff `a < b`. -0 sorts just below +0, NaN beyond +-inf.
+ * \brief Order-preserving key of a float: `key(a) < key(b)` iff `a < b`. -0 sorts just below +0, NaN beyond +-inf.
  */
 struct SignedKey
 {
-  /// @brief Key of `value`.
+  /**
+   * \brief Key of `value`.
+   *
+   * \param value  the float to key
+   * \return the key of `value`
+   */
   static uint32_t key(float value)
   {
     const auto bits = std::bit_cast<uint32_t>(value);
     const auto mask = static_cast<uint32_t>(static_cast<int32_t>(bits) >> 31) | 0x80000000U;
     return bits ^ mask;
   }
-  /// @brief Keys of a batch, lane by lane the same as the scalar key().
+  /**
+   * \brief Keys of a batch, lane by lane the same as the scalar key().
+   *
+   * \param value  the batch of floats to key
+   * \return the keys of the batch
+   */
   static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
   {
     const auto bits = xsimd::bitwise_cast<int32_t>(value);
     const auto mask = xsimd::bitwise_or(bits >> 31, xsimd::batch<int32_t>(0x80000000U));
     return xsimd::bitwise_cast<uint32_t>(bits ^ mask);
   }
-  /// @brief Inverse of key(): the float a key was made from.
+  /**
+   * \brief Inverse of key(): the float a key was made from.
+   *
+   * \param key  a key made by key()
+   * \return the float `key` was made from
+   */
   static float value(uint32_t key)
   {
     return std::bit_cast<float>(key ^ ((key & 0x80000000U) ? 0x80000000U : 0xFFFFFFFFU));
@@ -54,21 +72,36 @@ struct SignedKey
 };
 
 /**
- * @brief Key of `|value|`: the bits of a non-negative float already sort like its value.
+ * \brief Key of `|value|`: the bits of a non-negative float already sort like its value.
  */
 struct AbsKey
 {
-  /// @brief Key of `|value|`.
+  /**
+   * \brief Key of `|value|`.
+   *
+   * \param value  the float to key
+   * \return the key of `|value|`
+   */
   static uint32_t key(float value)
   {
     return std::bit_cast<uint32_t>(value) & 0x7FFFFFFFU;
   }
-  /// @brief Keys of a batch, lane by lane the same as the scalar key().
+  /**
+   * \brief Keys of a batch, lane by lane the same as the scalar key().
+   *
+   * \param value  the batch of floats to key
+   * \return the keys of the batch
+   */
   static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
   {
     return xsimd::bitwise_and(xsimd::bitwise_cast<uint32_t>(value), xsimd::batch<uint32_t>(0x7FFFFFFFU));
   }
-  /// @brief Inverse of key(): `|value|`.
+  /**
+   * \brief Inverse of key(): `|value|`.
+   *
+   * \param key  a key made by key()
+   * \return `|value|` for the `value` the key was made from
+   */
   static float value(uint32_t key)
   {
     return std::bit_cast<float>(key);
@@ -76,15 +109,16 @@ struct AbsKey
 };
 
 /**
- * @brief Exact median of the keys of `values`, reading `values` twice and never writing to it.
+ * \brief Exact median of the keys of `values`, reading `values` twice and never writing to it.
  *
  * Pass 1 histograms the top 16 key bits to find the bin holding rank k = n/2. Pass 2 histograms the low 16 bits of
  * the keys in that bin, which pins rank k exactly. For even n the median averages ranks k-1 and k.
  * Both passes compute keys on xsimd batches; histogram increments stay scalar, and a scalar loop covers the values past
  * the last whole batch.
- * @tparam Key SignedKey for the median of `values`, AbsKey for the median of `|values|`.
- * @param values Input, left unmodified.
- * @return Median as numpy computes it, NaN for empty input.
+ *
+ * \tparam Key     SignedKey for the median of `values`, AbsKey for the median of `|values|`
+ * \param values  input, left unmodified
+ * \return the median as numpy computes it, NaN for empty input
  */
 template <typename Key> float select(std::span<const float> values)
 {

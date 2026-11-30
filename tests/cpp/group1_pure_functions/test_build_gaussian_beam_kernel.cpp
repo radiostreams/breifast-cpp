@@ -19,9 +19,13 @@ struct KernelCase
   float rotate;
 };
 
-// Halfsize edges (0 = single pixel, 1 = smallest real kernel, 10 = larger), sigma edges (very narrow, very
-// wide, extreme anisotropy in both orderings), and rotate edges (0, small, axis-aligned quarter/half/full
-// turns, negative angles).
+/**
+ * \brief Edge cases of the halfsize, sigma and rotate arguments.
+ *
+ * Halfsize edges (0 = single pixel, 1 = smallest real kernel, 10 = larger), sigma edges (very narrow, very wide,
+ * extreme anisotropy in both orderings), and rotate edges (0, small, axis-aligned quarter/half/full turns, negative
+ * angles).
+ */
 const std::vector<KernelCase> kernel_cases = {
     {0, 1.0F, 1.0F, 0.F},
     {1, 1.0F, 1.0F, 0.F},

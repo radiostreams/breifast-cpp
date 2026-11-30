@@ -82,7 +82,9 @@ void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtenso
 
 namespace
 {
-/// The weights of the band's channels and the scalars derived from them.
+/**
+ * \brief The weights of the band's channels and the scalars derived from them.
+ */
 struct BandScalars
 {
   xt::xtensor<float, 1> weights_sliced;
@@ -101,7 +103,16 @@ BandScalars band_scalars(const PlaneBatchItem &item, const BandSlice &band)
   return scalars;
 }
 
-/// Weighted image of the band's channels into `scratch.plane`, minus the mean image when the config asks for it.
+/**
+ * \brief Weighted image of the band's channels into `scratch.plane`, minus the mean image when the config asks for it.
+ *
+ * \param scratch  [out] `scratch.plane` receives the image
+ * \param item     the plane, providing the cube and the weights
+ * \param group    the plane's group, providing the mean image
+ * \param band     the band whose channels are combined
+ * \param config   the run-level configuration, saying whether to subtract the mean image
+ * \param scalars  the band's weight scalars, from band_scalars()
+ */
 void band_plane(ProcessBandScratch &scratch, const PlaneBatchItem &item, const PlaneBatchGroup &group,
                 const BandSlice &band, const PlaneConfig &config, const BandScalars &scalars)
 {
@@ -132,9 +143,19 @@ struct NoiseStage
   float rms_floor; ///< 0 in the global MAD mode
 };
 
-/// Noise map of the band into `scratch.noise_map`, from the local RMS or from the global MAD, and its median.
-/// `noise_global_mad` returns the global MAD noise of the band's plane (1.4826 times the median of `abs(plane)`), which
-/// process_band computes on first use and shares with the detection records.
+/**
+ * \brief Noise map of the band into `scratch.noise_map`, from the local RMS or from the global MAD, and its median.
+ *
+ * `noise_global_mad` returns the global MAD noise of the band's plane (1.4826 times the median of `abs(plane)`), which
+ * process_band computes on first use and shares with the detection records.
+ *
+ * \param scratch           [in,out] `scratch.plane` is read, `scratch.noise_map` is written
+ * \param group             the plane's group, providing the self-noise and DDE noise maps
+ * \param band              the band, providing the self-noise scale factor
+ * \param config            the run-level configuration
+ * \param noise_global_mad  callable returning the global MAD noise of the band's plane
+ * \return the median of the noise map, and the floor applied to the RMS noise (0 in the global MAD mode)
+ */
 template <typename GlobalMadFn>
 NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group, const BandSlice &band,
                        const PlaneConfig &config, GlobalMadFn &noise_global_mad)
@@ -172,7 +193,10 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   return {median_noise, rms_floor};
 }
 
-/// The per-island quantities that the detection record needs besides the peak, the island size and the noise maps.
+/**
+ * \brief The per-island quantities that the detection record needs besides the peak, the island size and the noise
+ *        maps.
+ */
 struct IslandStatistics
 {
   float flux;
@@ -183,7 +207,15 @@ struct IslandStatistics
   float boost;
 };
 
-/// Stamp statistics of island `label` (1 based) of `scratch.islands`, around its peak pixel in `scratch.plane`.
+/**
+ * \brief Stamp statistics of island `label` (1 based) of `scratch.islands`, around its peak pixel in `scratch.plane`.
+ *
+ * \param scratch  [in,out] holds the plane and the islands, and the stamp buffers
+ * \param config   the run-level configuration
+ * \param beam     the beam of the band
+ * \param label    1-based label of the island
+ * \return the island's statistics
+ */
 IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfig &config, const BeamKernel &beam,
                                    size_t label)
 {

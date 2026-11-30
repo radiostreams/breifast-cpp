@@ -7,9 +7,19 @@ namespace breifast::gpu
 namespace
 {
 #if 0
-// Variant to revisit: one private histogram per thread, so no atomics and no bank conflicts. Disabled because it does
-// not fit: radix_bins * block_size counters are 256 KB of shared memory, 48 KB at most (ptxas: "uses too much shared
-// data"). Idea to explore: fewer bins per sweep.
+/**
+ * \brief Variant to revisit: one private histogram per thread, so no atomics and no bank conflicts.
+ *
+ * Disabled because it does not fit: radix_bins * block_size counters are 256 KB of shared memory, 48 KB at most (ptxas:
+ * "uses too much shared data"). Idea to explore: fewer bins per sweep.
+ *
+ * \param values    the values to histogram
+ * \param n         number of values
+ * \param histogram [in,out] counts of the current digit of the keys that match the prefix
+ * \param shift     bit position of the current digit
+ * \param abs_mode  whether the keys are abs_key()s (else signed_key()s)
+ * \param state     the radix select state: `state[1]` is the prefix and `state[2]` its coverage
+ */
 __global__ void radix_histogram_private_kernel(const float *values, size_t n, uint32_t *histogram, int shift,
                                                bool abs_mode, const uint32_t *state)
 {

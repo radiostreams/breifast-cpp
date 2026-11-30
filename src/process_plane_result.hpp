@@ -1,6 +1,6 @@
 /**
- * @file process_plane_result.hpp
- * @brief Per-plane output structs shared by the CPU and GPU plane-processing paths.
+ * \file process_plane_result.hpp
+ * \brief Per-plane output structs shared by the CPU and GPU plane-processing paths.
  */
 #pragma once
 
@@ -15,7 +15,7 @@
 namespace breifast
 {
 /**
- * @brief Per-pixel spectral-variance QA diagnostics accumulated across a plane's frequency channels (not used for
+ * \brief Per-pixel spectral-variance QA diagnostics accumulated across a plane's frequency channels (not used for
  *        detection, only diagnostic aggregation further downstream in breifast.py).
  */
 struct SpectralVarianceStats
@@ -28,7 +28,7 @@ struct SpectralVarianceStats
 };
 
 /**
- * @brief Everything process_plane() produces for one plane: detections, sigma range, per-band histograms, and (if
+ * \brief Everything process_plane() produces for one plane: detections, sigma range, per-band histograms, and (if
  *        multi-channel) variance QA stats.
  */
 struct ProcessPlaneResult

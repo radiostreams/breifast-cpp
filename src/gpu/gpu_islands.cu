@@ -33,8 +33,15 @@ __global__ void init_labels_kernel(const bool *const mask, const size_t n, unsig
 // or its own, and a root is a pixel that is its own parent. Every write keeps a parent below its child, so following
 // the parents always ends.
 
-/// Root of the tree of masked pixel `pixel`: follows the parents until a pixel whose label is its own index. Reads
-/// from L2: other blocks rewrite parents meanwhile, and a stale L1 copy would only lengthen the walk.
+/**
+ * \brief Root of the tree of masked pixel `pixel`: follows the parents until a pixel whose label is its own index.
+ *
+ * Reads from L2: other blocks rewrite parents meanwhile, and a stale L1 copy would only lengthen the walk.
+ *
+ * \param labels  the parent (flat index) of every masked pixel
+ * \param pixel   flat index of the masked pixel to start from
+ * \return the flat index of the root of the tree of `pixel`
+ */
 __device__ unsigned int find_root(const unsigned int *const labels, unsigned int pixel)
 {
   unsigned int parent = __ldcg(&labels[pixel]);
@@ -46,9 +53,17 @@ __device__ unsigned int find_root(const unsigned int *const labels, unsigned int
   return pixel;
 }
 
-/// Puts masked pixels `i` and `j` in the same tree: hooks the larger of their roots under the smaller, so that each
-/// component's root ends as its smallest index whatever the order of the joins. If another thread re-hooked that root
-/// between the walks and the atomic, `old` is where it had put it, and the loop joins that tree too.
+/**
+ * \brief Puts masked pixels `i` and `j` in the same tree.
+ *
+ * Hooks the larger of their roots under the smaller, so that each component's root ends as its smallest index whatever
+ * the order of the joins. If another thread re-hooked that root between the walks and the atomic, `old` is where it had
+ * put it, and the loop joins that tree too.
+ *
+ * \param labels  [in,out] the parent (flat index) of every masked pixel
+ * \param i       flat index of the first masked pixel
+ * \param j       flat index of the second masked pixel
+ */
 __device__ void join(unsigned int *const labels, unsigned int i, unsigned int j)
 {
   while (true)
@@ -78,15 +93,28 @@ __device__ void join(unsigned int *const labels, unsigned int i, unsigned int j)
   }
 }
 
-/// Pixels per step of the union-find kernels: one 16-byte load of the mask, skipped whole when all background.
+/**
+ * \brief Pixels per step of the union-find kernels: one 16-byte load of the mask, skipped whole when all background.
+ */
 constexpr unsigned int mask_group = 16;
 
-/// Upper bound on the grid of the union-find kernels: the threads stride over the mask, so that the blocks' cost does
-/// not grow with the plane, whose pixels are mostly background.
+/**
+ * \brief Upper bound on the grid of the union-find kernels.
+ *
+ * The threads stride over the mask, so that the blocks' cost does not grow with the plane, whose pixels are mostly
+ * background.
+ */
 constexpr unsigned int union_find_max_blocks = 1024;
 
-/// Calls `visit(i)` for every masked pixel i of [0, n), striding over the mask 16 bytes at a time. `mask` must be
-/// 16-byte aligned.
+/**
+ * \brief Calls `visit(i)` for every masked pixel i of [0, n), striding over the mask 16 bytes at a time.
+ *
+ * `mask` must be 16-byte aligned.
+ *
+ * \param mask   the mask, one byte per pixel
+ * \param n      number of pixels of the mask
+ * \param visit  called with the flat index of every masked pixel
+ */
 template <typename Visit>
 __device__ void for_each_masked(const bool *const mask, const unsigned int n, const Visit &visit)
 {
@@ -119,8 +147,16 @@ __device__ void for_each_masked(const bool *const mask, const unsigned int n, co
   }
 }
 
-/// Union-find step of gpu_label_islands: each masked pixel joins its left and upper masked neighbours (the right and
-/// lower links are theirs). Only the masked pixels read labels.
+/**
+ * \brief Union-find step of gpu_label_islands: each masked pixel joins its left and upper masked neighbours.
+ *
+ * The right and lower links are theirs. Only the masked pixels read labels.
+ *
+ * \param mask    the mask, one byte per pixel
+ * \param n_y     number of rows of the plane
+ * \param n_x     number of columns of the plane
+ * \param labels  [in,out] the parent (flat index) of every masked pixel
+ */
 __global__ void merge_labels_kernel(const bool *const mask, const unsigned int n_y, const unsigned int n_x,
                                     unsigned int *const labels)
 {
@@ -138,7 +174,13 @@ __global__ void merge_labels_kernel(const bool *const mask, const unsigned int n
                   });
 }
 
-/// Last step of the union-find: every masked pixel's label becomes its root, its component's smallest index.
+/**
+ * \brief Last step of the union-find: every masked pixel's label becomes its root, its component's smallest index.
+ *
+ * \param mask    the mask, one byte per pixel
+ * \param n       number of pixels of the plane
+ * \param labels  [in,out] the parent (flat index) of every masked pixel; the root afterwards
+ */
 __global__ void flatten_labels_kernel(const bool *const mask, const unsigned int n, unsigned int *const labels)
 {
   for_each_masked(mask, n, [&](const unsigned int i) { labels[i] = find_root(labels, i); });
@@ -280,7 +322,9 @@ __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const s
   peak_x[label] = static_cast<long>(index % n_x);
 }
 
-/// Input of the root scan: 1 where pixel i is the root of its component (its label is its own index), else 0.
+/**
+ * \brief Input of the root scan: 1 where pixel i is the root of its component (its label is its own index), else 0.
+ */
 struct IsRoot
 {
   const unsigned int *labels;
@@ -290,8 +334,12 @@ struct IsRoot
   }
 };
 
-/// Output of the root scan: keeps the inclusive count only at roots, as the component's rank (1-based), and the total
-/// at the last pixel. Its own reference type: `out[i] = rank` writes through operator=.
+/**
+ * \brief Output of the root scan: keeps the inclusive count only at roots, as the component's rank (1-based), and the
+ * total at the last pixel.
+ *
+ * Its own reference type: `out[i] = rank` writes through operator=.
+ */
 struct RootRankOutput
 {
   using value_type = unsigned int;
@@ -303,7 +351,7 @@ struct RootRankOutput
   const unsigned int *labels;
   unsigned int *ranks;
   unsigned int *out_count;
-  unsigned int last; // n - 1
+  unsigned int last; ///< n - 1
   unsigned int i = 0;
 
   __host__ __device__ RootRankOutput operator+(const difference_type k) const

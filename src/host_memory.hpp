@@ -11,14 +11,23 @@
 
 namespace breifast
 {
-/// Host blocks reused by exact size, so that one call's planes take no new allocation when the previous call had the
-/// same shapes. Blocks come from `allocate_block`, the heap by default; the GPU module replaces it with page-locked
-/// memory, which the GPU copies from at full speed. Blocks are never freed, only reused: the pool keeps the most one
-/// call had alive at once.
+/**
+ * \brief Host blocks reused by exact size, so that one call's planes take no new allocation when the previous call had
+ *        the same shapes.
+ *
+ * Blocks come from `allocate_block`, the heap by default; the GPU module replaces it with page-locked memory, which the
+ * GPU copies from at full speed. Blocks are never freed, only reused: the pool keeps the most one call had alive at
+ * once.
+ */
 class HostMemoryPool
 {
 public:
-  /// Returns a block of at least `bytes` bytes, or nullptr on failure.
+  /**
+   * \brief Returns a block of at least `bytes` bytes, or nullptr on failure.
+   *
+   * \param bytes  minimum size of the block, in bytes
+   * \return the block, or nullptr on failure
+   */
   using AllocateBlock = void *(*)(std::size_t bytes);
 
   static HostMemoryPool &instance()
@@ -27,13 +36,24 @@ public:
     return pool;
   }
 
-  /// The default AllocateBlock: 64-byte aligned heap memory.
+  /**
+   * \brief The default AllocateBlock: 64-byte aligned heap memory.
+   *
+   * \param bytes  size of the block, in bytes
+   * \return the block, or nullptr when the allocation fails
+   */
   static void *heap_block(const std::size_t bytes)
   {
     return ::operator new(bytes, std::align_val_t{64}, std::nothrow);
   }
 
-  /// Blocks handed out before the call keep their origin: blocks are never freed, so mixing them is harmless.
+  /**
+   * \brief Sets the function that allocates the blocks the pool does not have yet.
+   *
+   * Blocks handed out before the call keep their origin: blocks are never freed, so mixing them is harmless.
+   *
+   * \param allocate_block  the new allocation function
+   */
   void set_allocate_block(AllocateBlock allocate_block)
   {
     const std::lock_guard lock{mutex_};
@@ -73,7 +93,9 @@ private:
   std::map<std::size_t, std::vector<void *>> free_blocks_;
 };
 
-/// Standard allocator over HostMemoryPool.
+/**
+ * \brief Standard allocator over HostMemoryPool.
+ */
 template <typename T> struct HostAllocator
 {
   using value_type = T;
@@ -98,6 +120,8 @@ template <typename T> struct HostAllocator
   }
 };
 
-/// A plane cube in pooled host memory: page-locked once the GPU module has set the pool up.
+/**
+ * \brief A plane cube in pooled host memory: page-locked once the GPU module has set the pool up.
+ */
 using HostCube = xt::xtensor_container<xt::uvector<float, HostAllocator<float>>, 3, xt::layout_type::row_major>;
 } // namespace breifast

@@ -18,8 +18,17 @@ struct Result
   std::string mask; // one '0' or '1' per pixel
 };
 
-// Runs or_accept_masks on channel-major masks given as one string of '0' and '1' per channel. `out_mask` starts
-// filled with `prefill`, like per-thread scratch that still holds an earlier mask.
+/**
+ * \brief Runs or_accept_masks on channel-major masks given as one string of '0' and '1' per channel.
+ *
+ * `out_mask` starts filled with `prefill`, like per-thread scratch that still holds an earlier mask.
+ *
+ * \param channels  one string of '0' and '1' per channel, all of the same length (the pixels)
+ * \param band_start  first channel of the band
+ * \param band_stop  one past the last channel of the band
+ * \param prefill  value every element of `out_mask` starts with
+ * \return whether any pixel is set, and the output mask as a string of '0' and '1'
+ */
 Result run_or_accept_masks(const std::vector<std::string> &channels, long band_start, long band_stop,
                            bool prefill = false)
 {

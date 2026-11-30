@@ -17,11 +17,36 @@ __global__ void min_max_init(float *out_min_sigma, float *out_max_sigma)
   *out_max_sigma = -__int_as_float(0x7f7fffff); // -FLT_MAX (lowest)
 }
 
-/// Upper bound on the grid of snr_and_filters: each block pays a fixed cost (zeroing and flushing its shared
-/// histograms, two block reductions, two global compare-and-swaps), so the threads loop over the pixels instead.
+/**
+ * \brief Upper bound on the grid of snr_and_filters.
+ *
+ * Each block pays a fixed cost (zeroing and flushing its shared histograms, two block reductions, two global
+ * compare-and-swaps), so the threads loop over the pixels instead.
+ */
 constexpr unsigned int snr_max_blocks = 1024;
 
-// At least 4 blocks per SM (at most 64 registers): latency bound, it needs the warps to keep its loads in flight.
+/**
+ * \brief SNR and mask cascade of one band, fused, for gpu_snr_and_filters.
+ *
+ * At least 4 blocks per SM (at most 64 registers): latency bound, it needs the warps to keep its loads in flight.
+ *
+ * \param plane            the band image, `[n_pixels]` floats
+ * \param noise_map        the noise of every pixel, `[n_pixels]` floats
+ * \param snr_cutoff       `[c * n_pixels + p]` SNR cutoff of every channel of the band, or null for no cutoff
+ * \param flux_cutoff      `[c * n_pixels + p]` flux cutoff of every channel of the band, or null for no cutoff
+ * \param median_noise     one float, the noise-map median that scales `reject_noise_threshold`
+ * \param n_pixels         number of pixels of the plane
+ * \param params           scalars of the filters
+ * \param out_snr          [out] `[n_pixels]` floats
+ * \param accept_mask      `[n_pixels]` bools, the pixels accepted before the filters
+ * \param image_mask       [out] `[n_pixels]` bools, the pixels that pass all the filters
+ * \param histogram0       [in,out] `2 * max_sigma_bin` counts under the first mask (when `histogram_detail > 1`)
+ * \param histogram1       [in,out] `2 * max_sigma_bin` counts under the second mask (when `histogram_detail > 1`)
+ * \param histogram2       [in,out] `2 * max_sigma_bin` counts under the third mask (when `histogram_detail > 0`)
+ * \param out_min_sigma    [in,out] smallest SNR among the pixels that pass the third mask
+ * \param out_max_sigma    [in,out] largest SNR among the pixels that pass the third mask
+ * \param labels           [out] `[n_pixels]` initial labels of gpu_label_islands for `image_mask`
+ */
 __global__ void __launch_bounds__(block_size, 4) snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff,
                                 const float *flux_cutoff, const float *median_noise, const size_t n_pixels,
                                 const common::SnrFilterParams params, float *out_snr, const bool *const accept_mask,

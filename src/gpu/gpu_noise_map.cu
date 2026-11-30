@@ -25,19 +25,30 @@ __device__ inline int max_of(int i, int window_size, int radius, int n)
   return bound < n ? bound : n;
 }
 
-/// Warps of a tile_prefix block: each takes 32 / tile_warps rows of the tile, then as many columns.
+/**
+ * \brief Warps of a tile_prefix block: each takes 32 / tile_warps rows of the tile, then as many columns.
+ */
 constexpr unsigned int tile_warps = 8;
 
-/// Step 1 of a part of the RMS map: the 2D prefix of plane^2 inside each 32 x 32 tile of the part's region, into
-/// part_prefix. A block of 32 x tile_warps threads takes one tile: it loads it coalesced, scans its rows then its
-/// columns in shared memory, and writes it back coalesced. Launch with a grid of tiles_x x tiles_y blocks of
-/// dim3(32, tile_warps).
-__global__ void tile_prefix(const float *plane, long n_cols,    // the image, row-major
-                            long region_y0, long region_x0,     // the part's region, in image coordinates
-                            long region_rows, long region_cols, // already clipped to the image
-                            double *part_prefix,                // region_rows x region_cols, row-major
-                            double *last_cols,                  // tiles_x x region_rows: each tile's last column
-                            double *tile_totals)                // tiles_y x tiles_x: each tile's total
+/**
+ * \brief Step 1 of a part of the RMS map: the 2D prefix of plane^2 inside each 32 x 32 tile of the part's region, into
+ * part_prefix.
+ *
+ * A block of 32 x tile_warps threads takes one tile: it loads it coalesced, scans its rows then its columns in shared
+ * memory, and writes it back coalesced. Launch with a grid of tiles_x x tiles_y blocks of dim3(32, tile_warps).
+ *
+ * \param plane        the image, row-major
+ * \param n_cols       number of columns of the image
+ * \param region_y0    first row of the part's region, in image coordinates
+ * \param region_x0    first column of the part's region, in image coordinates
+ * \param region_rows  rows of the part's region, already clipped to the image
+ * \param region_cols  columns of the part's region, already clipped to the image
+ * \param part_prefix  [out] region_rows x region_cols, row-major
+ * \param last_cols    [out] tiles_x x region_rows: each tile's last column
+ * \param tile_totals  [out] tiles_y x tiles_x: each tile's total
+ */
+__global__ void tile_prefix(const float *plane, long n_cols, long region_y0, long region_x0, long region_rows,
+                            long region_cols, double *part_prefix, double *last_cols, double *tile_totals)
 {
   __shared__ double tile[32][33]; // padding to avoid bank sharing issues
 
@@ -126,27 +137,41 @@ __global__ void tile_prefix(const float *plane, long n_cols,    // the image, ro
                });
 }
 
-/// What each 32 x 32 tile of the part adds to its values to turn them into the prefix of the whole part. For a pixel
-/// (y, x) of tile (tile_row, tile_col):
-///
-///   S(y, x) = part_prefix[y][x] + above[tile_row][x] + left[tile_col][y] + corner[tile_row][tile_col]
-///
-///   above:  the tiles directly above, columns up to x: the sum of their last rows at column x
-///   left:   the tiles directly to the left, rows up to y: the sum of their last columns at row y
-///   corner: the tiles above and to the left: the sum of their totals
-///
-/// All three in one launch, part_carries. The tiles counted are always before another tile, so they are whole: the last
-/// tile of a line counts 0.
-constexpr long carry_warps = 8;           // warps of a part_carries block
-constexpr long carry_tiles_per_warp = 8;  // tile slots of a thread in an above or left block
-constexpr long max_carry_tiles = carry_warps * carry_tiles_per_warp; // 64: regions of up to 2048 x 2048
+/**
+ * \brief What each 32 x 32 tile of the part adds to its values to turn them into the prefix of the whole part.
+ *
+ * For a pixel (y, x) of tile (tile_row, tile_col):
+ *
+ *   S(y, x) = part_prefix[y][x] + above[tile_row][x] + left[tile_col][y] + corner[tile_row][tile_col]
+ *
+ *   above:  the tiles directly above, columns up to x: the sum of their last rows at column x
+ *   left:   the tiles directly to the left, rows up to y: the sum of their last columns at row y
+ *   corner: the tiles above and to the left: the sum of their totals
+ *
+ * All three in one launch, part_carries. The tiles counted are always before another tile, so they are whole: the last
+ * tile of a line counts 0.
+ */
+constexpr long carry_warps = 8;           ///< warps of a part_carries block
+constexpr long carry_tiles_per_warp = 8;  ///< tile slots of a thread in an above or left block
+constexpr long max_carry_tiles = carry_warps * carry_tiles_per_warp; ///< 64: regions of up to 2048 x 2048
 static_assert(carry_warps * 32 == block_size);
 
-/// Exclusive sums down the tiles of 32 neighbouring lines, lane l taking line first_line + l: in[tile * in_stride +
-/// line] is the line's value at a tile, and out[tile * out_stride + line] receives the sum of its values at the tiles
-/// before. Warp w takes tile slots 8 w to 8 w + 7. The neighbouring lines of a warp are neighbouring addresses, so the
-/// loads and stores are coalesced. Lanes past the last line and slots past the last tile load a valid clamped address
-/// and count 0, without branching.
+/**
+ * \brief Exclusive sums down the tiles of 32 neighbouring lines, lane l taking line first_line + l.
+ *
+ * in[tile * in_stride + line] is the line's value at a tile, and out[tile * out_stride + line] receives the sum of its
+ * values at the tiles before. Warp w takes tile slots 8 w to 8 w + 7. The neighbouring lines of a warp are
+ * neighbouring addresses, so the loads and stores are coalesced. Lanes past the last line and slots past the last tile
+ * load a valid clamped address and count 0, without branching.
+ *
+ * \param in          the value of every line at every tile
+ * \param in_stride   distance between the values of consecutive tiles in `in`
+ * \param out         [out] the sum of the values of every line at the tiles before each tile
+ * \param out_stride  distance between the sums of consecutive tiles in `out`
+ * \param first_line  first of the 32 lines of the block
+ * \param n_lines     number of lines
+ * \param n_tiles     number of tiles along a line
+ */
 __device__ void carry_lines(const double *in, const long in_stride, double *out, const long out_stride,
                             const long first_line, const long n_lines, const long n_tiles)
 {
@@ -190,8 +215,14 @@ __device__ void carry_lines(const double *in, const long in_stride, double *out,
   }
 }
 
-/// The exclusive sums of a warp's 64 values, lane l holding values 2 l and 2 l + 1: sums[k] is the sum of all the values
-/// before values[k].
+/**
+ * \brief The exclusive sums of a warp's 64 values, lane l holding values 2 l and 2 l + 1.
+ *
+ * sums[k] is the sum of all the values before values[k].
+ *
+ * \param values  the two values of the lane
+ * \param sums    [out] the exclusive sums of the two values of the lane
+ */
 __device__ void warp_exclusive_sums(const double (&values)[2], double (&sums)[2])
 {
   using WarpScan = cub::WarpScan<double>;
@@ -202,9 +233,18 @@ __device__ void warp_exclusive_sums(const double (&values)[2], double (&sums)[2]
   sums[1] = before + values[0];
 }
 
-/// corner: the 2D exclusive prefix of the tile totals, in shared memory: down the tile rows, then along the tile columns.
-/// The totals come packed from tile_prefix: gathered from the tiles' last columns instead, 4096 scattered loads from
-/// one block, they were the critical path of part_carries. Each warp takes 8 columns, then 8 rows, 2 values per lane.
+/**
+ * \brief corner: the 2D exclusive prefix of the tile totals.
+ *
+ * In shared memory: down the tile rows, then along the tile columns. The totals come packed from tile_prefix: gathered
+ * from the tiles' last columns instead, 4096 scattered loads from one block, they were the critical path of
+ * part_carries. Each warp takes 8 columns, then 8 rows, 2 values per lane.
+ *
+ * \param tile_totals  tiles_y x tiles_x: each tile's total, packed
+ * \param tiles_y      number of tile rows of the region
+ * \param tiles_x      number of tile columns of the region
+ * \param corner       [out] tiles_y x tiles_x: the sum of the totals of the tiles above and to the left of each tile
+ */
 __device__ void carry_corners(const double *tile_totals, const long tiles_y, const long tiles_x, double *corner)
 {
   __shared__ double totals[max_carry_tiles][max_carry_tiles + 1]; // + 1: the column reads hit different banks
@@ -260,14 +300,23 @@ __device__ void carry_corners(const double *tile_totals, const long tiles_y, con
   }
 }
 
-/// Step 2 of a part: above, left and corner in one launch. Blocks 0 .. above_blocks - 1 take 32 columns each (above),
-/// the next left_blocks 32 rows each (left), the last one the corners. The role is the same for a whole block. Launch
-/// with carry_blocks() blocks of block_size.
+/**
+ * \brief Step 2 of a part: above, left and corner in one launch.
+ *
+ * Blocks 0 .. above_blocks - 1 take 32 columns each (above), the next left_blocks 32 rows each (left), the last one the
+ * corners. The role is the same for a whole block. Launch with carry_blocks() blocks of block_size.
+ *
+ * \param part_prefix  region_rows x region_cols, row-major: the prefix inside each tile, from tile_prefix
+ * \param last_cols    tiles_x x region_rows: each tile's last column, from tile_prefix
+ * \param tile_totals  tiles_y x tiles_x: each tile's total, from tile_prefix
+ * \param region_rows  rows of the part's region
+ * \param region_cols  columns of the part's region
+ * \param above        [out] tiles_y x region_cols
+ * \param left         [out] tiles_x x region_rows
+ * \param corner       [out] tiles_y x tiles_x
+ */
 __global__ void part_carries(const double *part_prefix, const double *last_cols, const double *tile_totals,
-                             long region_rows, long region_cols,
-                             double *above,  // tiles_y x region_cols
-                             double *left,   // tiles_x x region_rows
-                             double *corner) // tiles_y x tiles_x
+                             long region_rows, long region_cols, double *above, double *left, double *corner)
 {
   const long tiles_y = (region_rows + 31) / 32;
   const long tiles_x = (region_cols + 31) / 32;
@@ -290,27 +339,57 @@ __global__ void part_carries(const double *part_prefix, const double *last_cols,
   }
 }
 
-/// Blocks of part_carries for a region.
+/**
+ * \brief Blocks of part_carries for a region.
+ *
+ * \param region_rows  rows of the region
+ * \param region_cols  columns of the region
+ * \return the number of blocks to launch
+ */
 unsigned int carry_blocks(const long region_rows, const long region_cols)
 {
   return static_cast<unsigned int>((region_cols + 31) / 32 + (region_rows + 31) / 32 + 1);
 }
 
-/// Grid of box_rms for a part: one block row per output row, enough block_size blocks to cover its columns.
+/**
+ * \brief Grid of box_rms for a part: one block row per output row, enough block_size blocks to cover its columns.
+ *
+ * \param part_rows  rows of outputs of the part
+ * \param part_cols  columns of outputs of the part
+ * \return the grid to launch
+ */
 dim3 box_rms_grid(const long part_rows, const long part_cols)
 {
   return {static_cast<unsigned int>((part_cols + block_size - 1) / block_size), static_cast<unsigned int>(part_rows)};
 }
 
-/// Step 3 of a part of the RMS map: each output's RMS from its box sum, 4 values of the part's prefix (part_prefix plus
-/// above, left and corner). One thread per output: block row blockIdx.y takes output row blockIdx.y of the part, its
-/// threads the columns. Launch with box_rms_grid(part_rows, part_cols) blocks of block_size. Indices are 32-bit: a
-/// region is at most (rms_part_size + 1024)^2 values; only the output offset is 64-bit.
+/**
+ * \brief Step 3 of a part of the RMS map: each output's RMS from its box sum, 4 values of the part's prefix
+ * (part_prefix plus above, left and corner).
+ *
+ * One thread per output: block row blockIdx.y takes output row blockIdx.y of the part, its threads the columns. Launch
+ * with box_rms_grid(part_rows, part_cols) blocks of block_size. Indices are 32-bit: a region is at most
+ * (rms_part_size + 1024)^2 values; only the output offset is 64-bit.
+ *
+ * \param part_prefix  the prefix inside each tile of the part's region, from tile_prefix
+ * \param above        the carries from the tiles above, from part_carries
+ * \param left         the carries from the tiles to the left, from part_carries
+ * \param corner       the carries from the tiles above and to the left, from part_carries
+ * \param region_y0    first row of the part's region, in image coordinates
+ * \param region_x0    first column of the part's region, in image coordinates
+ * \param region_rows  rows of the part's region
+ * \param region_cols  columns of the part's region
+ * \param part_y0      first row of the part's outputs
+ * \param part_x0      first column of the part's outputs
+ * \param part_cols    columns of the part's outputs
+ * \param n_rows       rows of the image
+ * \param n_cols       columns of the image
+ * \param box_size     side of the box of an output
+ * \param rms          [out] n_rows x n_cols
+ */
 __global__ void box_rms(const double *part_prefix, const double *above, const double *left, const double *corner,
-                        int region_y0, int region_x0, int region_rows, int region_cols, // the part's region
-                        int part_y0, int part_x0, int part_cols,                         // its outputs
-                        int n_rows, int n_cols, int box_size,                            // the image
-                        float *rms)                                                      // n_rows x n_cols
+                        int region_y0, int region_x0, int region_rows, int region_cols, int part_y0, int part_x0,
+                        int part_cols, int n_rows, int n_cols, int box_size, float *rms)
 {
   const auto part_col = static_cast<int>(global_index_x());
   if (part_col >= part_cols)
@@ -357,8 +436,11 @@ __global__ void box_rms(const double *part_prefix, const double *above, const do
       sqrtf(static_cast<float>(box_sum) / static_cast<float>(count));
 }
 
-// The base noise is max(rms[p], *base_noise) with an RMS map, else *base_noise. Stores each pixel's noise as the
-// median's first pass reads it.
+/**
+ * \brief The noise of each pixel, stored as the median's first pass reads it.
+ *
+ * The base noise is max(rms[p], *base_noise) with an RMS map, else *base_noise.
+ */
 struct CombineNoise
 {
   const float *rms;
@@ -369,7 +451,10 @@ struct CombineNoise
   float dde_scale;
   float *out_noise_map;
 
-  /// 5 blocks per SM for its radix pass, what its 43 registers allow: memory bound already, it gains nothing from fewer.
+  /**
+   * \brief 5 blocks per SM for its radix pass, what its 43 registers allow: memory bound already, it gains nothing
+   * from fewer.
+   */
   static constexpr unsigned int min_blocks_per_sm = 5;
 
   __device__ float noise(const float rms_value, const float offset, const float dde) const
@@ -394,12 +479,19 @@ struct CombineNoise
   }
 };
 
-/// Outputs per side of a part of the RMS map. A part's prefix covers its outputs plus the reach of the box (1935 x 1935
-/// doubles, 30 MB, with a box of 400) and stays in L2 from its tile scans to its box sums.
+/**
+ * \brief Outputs per side of a part of the RMS map.
+ *
+ * A part's prefix covers its outputs plus the reach of the box (1935 x 1935 doubles, 30 MB, with a box of 400) and
+ * stays in L2 from its tile scans to its box sums.
+ */
 constexpr long rms_part_size = 1536;
 
-/// Where gpu_rms_noise_map's scratch holds each array, sized for the largest part's region: part_prefix, then above,
-/// left, corner and last_cols.
+/**
+ * \brief Where gpu_rms_noise_map's scratch holds each array, sized for the largest part's region.
+ *
+ * In order: part_prefix, then above, left, corner and last_cols.
+ */
 struct RmsScratchLayout
 {
   long max_rows;

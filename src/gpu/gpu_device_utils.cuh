@@ -13,26 +13,44 @@
 
 namespace breifast::gpu
 {
-/// Threads per block of every kernel launched through the helpers below; block_reduce is specialised for it.
+/**
+ * \brief Threads per block of every kernel launched through the helpers below; block_reduce is specialised for it.
+ */
 inline constexpr unsigned int block_size = 256;
 
-/// Index of the calling thread in a one-dimensional grid, computed in size_t so that it cannot overflow.
+/**
+ * \brief Index of the calling thread in a one-dimensional grid, computed in size_t so that it cannot overflow.
+ *
+ * \return the thread's global index
+ */
 __device__ inline std::size_t global_index()
 {
   return static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 }
 
-/// Column of the calling thread in a two-dimensional grid. 32-bit: one side of a 2D grid stays far below 2^32 threads.
+/**
+ * \brief Column of the calling thread in a two-dimensional grid.
+ *
+ * 32-bit: one side of a 2D grid stays far below 2^32 threads.
+ *
+ * \return the thread's global column
+ */
 __device__ inline unsigned int global_index_x()
 {
   return blockIdx.x * blockDim.x + threadIdx.x;
 }
 
-/// fminf and fmaxf as function objects, for atomic_update and block_reduce. A NaN operand yields the other one.
+/**
+ * \brief fminf as a function object, for atomic_update and block_reduce. A NaN operand yields the other one.
+ */
 struct FloatMin
 {
   __device__ float operator()(const float a, const float b) const { return fminf(a, b); }
 };
+
+/**
+ * \brief fmaxf as a function object, for atomic_update and block_reduce. A NaN operand yields the other one.
+ */
 struct FloatMax
 {
   __device__ float operator()(const float a, const float b) const { return fmaxf(a, b); }
@@ -42,8 +60,15 @@ struct UintMax
   __device__ uint32_t operator()(const uint32_t a, const uint32_t b) const { return a > b ? a : b; }
 };
 
-/// Atomically replaces `*address` by `op(value, *address)` with a compare-and-swap loop, for float operations that
-/// have no hardware atomic (FloatMin, FloatMax).
+/**
+ * \brief Atomically replaces `*address` by `op(value, *address)` with a compare-and-swap loop.
+ *
+ * For float operations that have no hardware atomic (FloatMin, FloatMax).
+ *
+ * \param address  the float to update
+ * \param value    the operand
+ * \param op       the operation, such as FloatMin or FloatMax
+ */
 template <typename Op> __device__ void atomic_update(float *const address, const float value, const Op op)
 {
   int *const address_as_int = reinterpret_cast<int *>(address);
@@ -56,9 +81,16 @@ template <typename Op> __device__ void atomic_update(float *const address, const
   } while (assumed != old);
 }
 
-/// Reduces `value` over the block with `op` and returns the result to every thread. Every thread of a block of
-/// block_size threads must call it. The leading barrier makes back-to-back calls safe: a call cannot overwrite the
-/// shared memory that threads are still reading from the previous one.
+/**
+ * \brief Reduces `value` over the block with `op` and returns the result to every thread.
+ *
+ * Every thread of a block of block_size threads must call it. The leading barrier makes back-to-back calls safe: a
+ * call cannot overwrite the shared memory that threads are still reading from the previous one.
+ *
+ * \param value  the calling thread's value
+ * \param op     the reduction operation, such as FloatMin or UintMax
+ * \return the reduction of the values of all the threads of the block
+ */
 template <typename T, typename Op> __device__ T block_reduce(const T value, const Op op)
 {
   using BlockReduce = cub::BlockReduce<T, block_size>;
@@ -74,7 +106,15 @@ template <typename T, typename Op> __device__ T block_reduce(const T value, cons
   return result;
 }
 
-/// Launches `kernel` with `grid` blocks of `block` threads on `stream`, then checks the launch.
+/**
+ * \brief Launches `kernel` with `grid` blocks of `block` threads on `stream`, then checks the launch.
+ *
+ * \param kernel  the kernel to launch
+ * \param grid    number of blocks
+ * \param block   threads per block
+ * \param stream  stream to launch on
+ * \param args    arguments of the kernel
+ */
 template <typename... Params, typename... Args>
 void launch(void (*kernel)(Params...), unsigned int grid, unsigned int block, cudaStream_t stream, Args &&...args)
 {
@@ -82,7 +122,14 @@ void launch(void (*kernel)(Params...), unsigned int grid, unsigned int block, cu
   CHECK_GPU(cudaGetLastError());
 }
 
-/// One thread per element of [0, n).
+/**
+ * \brief Launches `kernel` with one thread per element of [0, n), in blocks of block_size, then checks the launch.
+ *
+ * \param kernel  the kernel to launch
+ * \param n       number of elements, positive
+ * \param stream  stream to launch on
+ * \param args    arguments of the kernel
+ */
 template <typename... Params, typename... Args>
 void launch_per_element(void (*kernel)(Params...), std::size_t n, cudaStream_t stream, Args &&...args)
 {
@@ -91,7 +138,14 @@ void launch_per_element(void (*kernel)(Params...), std::size_t n, cudaStream_t s
          std::forward<Args>(args)...);
 }
 
-/// One block of block_size threads per island.
+/**
+ * \brief Launches `kernel` with one block of block_size threads per island, then checks the launch.
+ *
+ * \param kernel      the kernel to launch
+ * \param n_islands   number of islands, positive
+ * \param stream      stream to launch on
+ * \param args        arguments of the kernel
+ */
 template <typename... Params, typename... Args>
 void launch_per_island(void (*kernel)(Params...), unsigned int n_islands, cudaStream_t stream, Args &&...args)
 {
@@ -99,8 +153,12 @@ void launch_per_island(void (*kernel)(Params...), unsigned int n_islands, cudaSt
   launch(kernel, n_islands, block_size, stream, std::forward<Args>(args)...);
 }
 
-/// One island's stamp, read in place from the plane as StampWindows describes it: cell i of the (2 * radius + 1)^2
-/// window, row major, is the plane value, or 0 outside the plane or inside the inner box.
+/**
+ * \brief One island's stamp, read in place from the plane as StampWindows describes it.
+ *
+ * Cell i of the (2 * radius + 1)^2 window, row major, is the plane value, or 0 outside the plane or inside the inner
+ * box.
+ */
 class Stamp
 {
 public:

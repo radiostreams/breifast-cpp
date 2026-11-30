@@ -1,4 +1,8 @@
-// pybind11 binding of spectron::process_plane: zero-copy views of procres' numpy arrays, GIL released for the plane.
+/**
+ * \file spectron_bindings.cpp
+ * \brief pybind11 binding of spectron::process_plane: zero-copy views of procres' numpy arrays, GIL released for the
+ * plane.
+ */
 #include "spectron_bindings.hpp"
 #include "spectron_plane.hpp"
 
@@ -28,7 +32,14 @@ std::string where(const char *name)
   return std::string("process_plane_spectron: ") + name;
 }
 
-/// Checks that the last two axes of `a` are (ny, nx).
+/**
+ * \brief Checks that the last two axes of `a` are (ny, nx).
+ *
+ * \param a     the array to check
+ * \param ny    expected size of the second to last axis
+ * \param nx    expected size of the last axis
+ * \param name  the argument's name, for the error message
+ */
 void check_shape(const py::array &a, long ny, long nx, const char *name)
 {
   const auto nd = a.ndim();
@@ -36,7 +47,12 @@ void check_shape(const py::array &a, long ny, long nx, const char *name)
     throw std::invalid_argument(where(name) + ": planes must be (ny, nx)");
 }
 
-/// Whether the last two axes of `a` are a C-contiguous (ny, nx) plane.
+/**
+ * \brief Whether the last two axes of `a` are a C-contiguous (ny, nx) plane.
+ *
+ * \param a  the array to test
+ * \return true when its planes are C-contiguous
+ */
 bool contiguous_planes(const py::array &a)
 {
   const auto nd = a.ndim();
@@ -44,8 +60,16 @@ bool contiguous_planes(const py::array &a)
          a.strides(nd - 2) == a.shape(nd - 1) * static_cast<long>(a.itemsize());
 }
 
-/// Checks that the last two axes of `a` are a C-contiguous (ny, nx) plane: for caller-owned arrays the kernel
-/// writes into (the accumulators), which procres allocates in C order.
+/**
+ * \brief Checks that the last two axes of `a` are a C-contiguous (ny, nx) plane.
+ *
+ * For caller-owned arrays the kernel writes into (the accumulators), which procres allocates in C order.
+ *
+ * \param a     the array to check
+ * \param ny    expected size of the second to last axis
+ * \param nx    expected size of the last axis
+ * \param name  the argument's name, for the error message
+ */
 void check_planes(const py::array &a, long ny, long nx, const char *name)
 {
   check_shape(a, ny, nx, name);
@@ -53,9 +77,21 @@ void check_planes(const py::array &a, long ny, long nx, const char *name)
     throw std::invalid_argument(where(name) + ": planes must be C-contiguous");
 }
 
-/// Copies `nb` strided (ny, nx) planes into C-contiguous `dst` (nb * ny * nx), in 64 x 64 tiles so that a
-/// transposed source -- a store kept in (l, m) order read in (m, l) order -- is read cache-friendly.
-/// Strides in bytes.
+/**
+ * \brief Copies `nb` strided (ny, nx) planes into C-contiguous `dst` (nb * ny * nx).
+ *
+ * It works in 64 x 64 tiles so that a transposed source -- a store kept in (l, m) order read in (m, l) order -- is
+ * read cache-friendly. Strides in bytes.
+ *
+ * \param src  first element of the source planes
+ * \param nb   number of planes (bands)
+ * \param sb   byte stride between planes of the source
+ * \param sy   byte stride between rows of the source
+ * \param sx   byte stride between columns of the source
+ * \param ny   rows per plane
+ * \param nx   columns per plane
+ * \param dst  [out] C-contiguous destination, nb * ny * nx elements
+ */
 template <typename T>
 void gather_planes(const char *src, long nb, long sb, long sy, long sx, long ny, long nx, T *dst)
 {
@@ -72,7 +108,18 @@ void gather_planes(const char *src, long nb, long sb, long sy, long sx, long ny,
         }
 }
 
-/// The reverse of gather_planes: C-contiguous `src` back into strided planes.
+/**
+ * \brief The reverse of gather_planes: C-contiguous `src` back into strided planes.
+ *
+ * \param src  C-contiguous source, nb * ny * nx elements
+ * \param nb   number of planes (bands)
+ * \param dst  [out] first element of the destination planes
+ * \param sb   byte stride between planes of the destination
+ * \param sy   byte stride between rows of the destination
+ * \param sx   byte stride between columns of the destination
+ * \param ny   rows per plane
+ * \param nx   columns per plane
+ */
 template <typename T>
 void scatter_planes(const T *src, long nb, char *dst, long sb, long sy, long sx, long ny, long nx)
 {
@@ -90,10 +137,13 @@ void scatter_planes(const T *src, long nb, char *dst, long sb, long sy, long sx,
 }
 } // namespace
 
-/// C-contiguous copies of per-run input images that came with planes in another memory order (the current
-/// forward-difference and convolution stores keep (l, m) last; procres reads them by name as (m, l), which
-/// gives a transposed view). Keyed by buffer address, shape and strides; each entry holds a reference to its
-/// source array, so the address cannot be reused by another array while the run lasts.
+/**
+ * \brief C-contiguous copies of per-run input images that came with planes in another memory order.
+ *
+ * The current forward-difference and convolution stores keep (l, m) last; procres reads them by name as (m, l), which
+ * gives a transposed view. Keyed by buffer address, shape and strides; each entry holds a reference to its source
+ * array, so the address cannot be reused by another array while the run lasts.
+ */
 struct InputCache
 {
   struct Entry
@@ -107,9 +157,16 @@ struct InputCache
 
 namespace
 {
-/// The C-contiguous data of a per-run (nb, ny, nx) or (ny, nx) image: its own buffer when its planes are
-/// C-contiguous, else a copy made once per run and kept on the Config. Sets `band_stride` (elements; 0 for a
-/// single or broadcast band).
+/**
+ * \brief The C-contiguous data of a per-run (nb, ny, nx) or (ny, nx) image.
+ *
+ * Its own buffer when its planes are C-contiguous, else a copy made once per run and kept on the Config.
+ *
+ * \param config       the run's settings, which hold the copies
+ * \param a            the image
+ * \param band_stride  [out] stride between bands in elements; 0 for a single or broadcast band
+ * \return the C-contiguous data
+ */
 template <typename T> const T *run_image(const Config &config, const py::array &a, long &band_stride)
 {
   const long nd = a.ndim();
@@ -154,7 +211,17 @@ template <typename T> const T *plane2(const Config &config, const py::object &o,
   return run_image<T>(config, a, unused);
 }
 
-/// A 2D float32 or float64 array: exactly one of the two pointers is set (or neither, for None).
+/**
+ * \brief A 2D float32 or float64 array: exactly one of the two pointers is set (or neither, for None).
+ *
+ * \param config  the run's settings, which hold the copies of non-contiguous images
+ * \param o       the array, or None
+ * \param ny      expected rows
+ * \param nx      expected columns
+ * \param name    the argument's name, for the error messages
+ * \param p32     [out] the data when `o` is float32, else nullptr
+ * \param p64     [out] the data when `o` is float64, else nullptr
+ */
 void plane2f(const Config &config, const py::object &o, long ny, long nx, const char *name, const float *&p32,
              const double *&p64)
 {
@@ -213,7 +280,13 @@ template <typename T> std::vector<T> vec1(const py::object &o, long n, const cha
   return v;
 }
 
-/// Hand a vector over to numpy without a copy.
+/**
+ * \brief Hands a vector over to numpy without a copy.
+ *
+ * \param v      the vector, moved from; numpy owns it from then on
+ * \param shape  the shape of the array
+ * \return the array viewing the vector's data
+ */
 template <typename T> py::array to_numpy(std::vector<T> &&v, std::vector<py::ssize_t> shape)
 {
   auto *heap = new std::vector<T>(std::move(v));

@@ -9,8 +9,12 @@
 
 #include "gpu_runtime.hpp"
 
-/// Host-device copies for the GPU tests. Uploads are in place before any stream can read them (DeviceVector::from_host);
-/// downloads wait for the work enqueued on their stream so far.
+/**
+ * \brief Host-device copies for the GPU tests.
+ *
+ * Uploads are in place before any stream can read them (DeviceVector::from_host); downloads wait for the work enqueued
+ * on their stream so far.
+ */
 namespace breifast::gpu::test
 {
 template <typename T> DeviceVector<T> upload(const std::vector<T> &host)
@@ -18,7 +22,14 @@ template <typename T> DeviceVector<T> upload(const std::vector<T> &host)
   return DeviceVector<T>::from_host(host.data(), host.size());
 }
 
-/// std::vector<bool> is bit-packed: unpacked to one byte per element first.
+/**
+ * \brief Uploads a `std::vector<bool>`.
+ *
+ * A `std::vector<bool>` is bit-packed: unpacked to one byte per element first.
+ *
+ * \param host  the values to upload
+ * \return a device vector holding one byte per element of `host`
+ */
 inline DeviceVector<bool> upload(const std::vector<bool> &host)
 {
   const auto staging = std::make_unique<bool[]>(host.size());
@@ -26,7 +37,14 @@ inline DeviceVector<bool> upload(const std::vector<bool> &host)
   return DeviceVector<bool>::from_host(staging.get(), host.size());
 }
 
-/// The `n` elements at `device`.
+/**
+ * \brief Downloads the `n` elements at `device`.
+ *
+ * \param device  device pointer to the first element
+ * \param n  number of elements to copy
+ * \param stream  stream the copy is enqueued on and then waited for
+ * \return the `n` elements as a host vector
+ */
 template <typename T> std::vector<T> download(const T *device, std::size_t n, cudaStream_t stream)
 {
   std::vector<T> host(n);
@@ -38,7 +56,16 @@ template <typename T> std::vector<T> download(const T *device, std::size_t n, cu
   return host;
 }
 
-/// std::vector<bool> has no contiguous storage to copy into: staged through one byte per element.
+/**
+ * \brief Downloads `n` bools into a `std::vector<bool>`.
+ *
+ * A `std::vector<bool>` has no contiguous storage to copy into: staged through one byte per element.
+ *
+ * \param device  device pointer to the first element
+ * \param n  number of elements to copy
+ * \param stream  stream the copy is enqueued on and then waited for
+ * \return the `n` elements as a host vector
+ */
 inline std::vector<bool> download(const bool *device, std::size_t n, cudaStream_t stream)
 {
   const auto staging = std::make_unique<bool[]>(n);

@@ -3,7 +3,9 @@
 namespace breifast::common
 {
 
-/// Scalars of the SNR and mask-cascade kernel, shared by the CPU oracle and the GPU twin.
+/**
+ * \brief Scalars of the SNR and mask-cascade kernel, shared by the CPU oracle and the GPU twin.
+ */
 struct SnrFilterParams
 {
   float median_noise = 0.F;  ///< median of the noise map, scales `reject_noise_threshold`
@@ -16,7 +18,9 @@ struct SnrFilterParams
   float threshold = 0.F;              ///< final mask: abs(snr) >= threshold
 };
 
-/// Min and max of the SNR over the pixels that pass the third mask; `+inf` and `lowest` when none does.
+/**
+ * \brief Min and max of the SNR over the pixels that pass the third mask; `+inf` and `lowest` when none does.
+ */
 struct SnrFilterSummary
 {
   float min_sigma;

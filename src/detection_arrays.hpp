@@ -1,6 +1,6 @@
 /**
- * @file detection_arrays.hpp
- * @brief Detection table columns shared by the CPU and GPU plane-processing paths.
+ * \file detection_arrays.hpp
+ * \brief Detection table columns shared by the CPU and GPU plane-processing paths.
  */
 #pragma once
 
@@ -11,7 +11,7 @@
 namespace breifast
 {
 /**
- * @brief Detection table columns, one entry per island found across every band of a plane — the C++ analog of
+ * \brief Detection table columns, one entry per island found across every band of a plane — the C++ analog of
  *        breifast.py's `DetectionTable`.
  */
 struct DetectionArrays

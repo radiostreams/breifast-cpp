@@ -14,12 +14,23 @@ namespace breifast::gpu
 namespace
 {
 
-// One radix select pass over the nonzero pixels of every stamp, for gpu_donut_median_abs: stamp_blocks
-// consecutive blocks per stamp, striding over its pixels. A block counts the digit at `shift` of the abs keys that
-// match the prefix into a histogram of its own in shared memory, then adds it to its stamp's. The last block of a stamp
-// picks the digit for the next pass (finish_radix_pass), and after the last pass writes `scale * median`. The first
-// pass sees every nonzero pixel, so its last block also records their count, the median's n; a stamp with none gets 0
-// and the later passes skip it.
+/**
+ * \brief One radix select pass over the nonzero pixels of every stamp, for gpu_donut_median_abs.
+ *
+ * stamp_blocks consecutive blocks per stamp, striding over its pixels. A block counts the digit at `shift` of the abs
+ * keys that match the prefix into a histogram of its own in shared memory, then adds it to its stamp's. The last block
+ * of a stamp picks the digit for the next pass (finish_radix_pass), and after the last pass writes `scale * median`.
+ * The first pass sees every nonzero pixel, so its last block also records their count, the median's n; a stamp with
+ * none gets 0 and the later passes skip it.
+ *
+ * \param windows   the stamps, one per island
+ * \param shift     bit position of the digit of this pass
+ * \param mask      mask of the digit, applied after the shift
+ * \param scale     factor applied to the median that is written
+ * \param states    [in,out] radix select state of every stamp
+ * \param out_lmad  [out] `scale * median` of the absolute values of the nonzero pixels of every stamp, written by the
+ *                  last pass
+ */
 __global__ void donut_median_abs_kernel(const StampWindows windows, int shift, uint32_t mask, float scale,
                                         DonutMedianState *states, float *out_lmad)
 {
@@ -121,9 +132,16 @@ __global__ void donut_median_abs_kernel(const StampWindows windows, int shift, u
                     &state.done, scale, &out_lmad[i_stamp]);
 }
 
-// min and max over every stamp, for gpu_stamp_abs_extreme: stamp_blocks consecutive blocks per stamp, striding over
-// its pixels. Each block stores its min and max in its stamp's state; the last block merges them in block order and
-// writes `max(|min|, |max|)`.
+/**
+ * \brief Min and max over every stamp, for gpu_stamp_abs_extreme.
+ *
+ * stamp_blocks consecutive blocks per stamp, striding over its pixels. Each block stores its min and max in its
+ * stamp's state; the last block merges them in block order and writes `max(|min|, |max|)`.
+ *
+ * \param windows      the stamps, one per island
+ * \param states       [in,out] partial min and max of every stamp
+ * \param out_extreme  [out] `max(|min|, |max|)` of every stamp
+ */
 __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtremeState *states, float *out_extreme)
 {
   const unsigned int i_stamp = blockIdx.x / stamp_blocks;
@@ -194,7 +212,9 @@ __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_ma
   selfnoise_at_peak[island] = selfnoise_raw[pixel];
 }
 
-/// Sum, sum of squares and count of the nonzero pixels of a stamp.
+/**
+ * \brief Sum, sum of squares and count of the nonzero pixels of a stamp.
+ */
 struct Moments
 {
   double sum;
@@ -207,9 +227,17 @@ __host__ __device__ Moments operator+(const Moments &a, const Moments &b)
   return {a.sum + b.sum, a.sum_squares + b.sum_squares, a.count + b.count};
 }
 
-// Moments of the nonzero pixels of every stamp, for gpu_donut_std: stamp_blocks consecutive blocks per stamp, striding
-// over its pixels. Each block stores its sum, sum of squares and count in its stamp's state; the last block merges them
-// in block order and writes the population standard deviation, or 0 when the stamp has no nonzero pixel.
+/**
+ * \brief Moments of the nonzero pixels of every stamp, for gpu_donut_std.
+ *
+ * stamp_blocks consecutive blocks per stamp, striding over its pixels. Each block stores its sum, sum of squares and
+ * count in its stamp's state; the last block merges them in block order and writes the population standard deviation,
+ * or 0 when the stamp has no nonzero pixel.
+ *
+ * \param windows  the stamps, one per island
+ * \param states   [in,out] partial moments of every stamp
+ * \param out_std  [out] population standard deviation of the nonzero pixels of every stamp
+ */
 __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviationState *states, float *out_std)
 {
   const unsigned int i_stamp = blockIdx.x / stamp_blocks;

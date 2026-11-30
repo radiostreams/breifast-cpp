@@ -11,19 +11,26 @@
 
 namespace breifast::gpu
 {
-/// Blocks of a radix select pass at most: a few waves on any current GPU.
+/**
+ * \brief Blocks of a radix select pass at most: a few waves on any current GPU.
+ */
 inline constexpr unsigned int select_max_blocks = 1024;
 
-/// The median's radix select: three digits of 11, 11 and 10 bits, most significant first.
+/**
+ * \brief The median's radix select: three digits of 11, 11 and 10 bits, most significant first.
+ */
 inline constexpr uint32_t select_bins = 2048;
 inline constexpr int select_shifts[] = {21, 10, 0};
 inline constexpr uint32_t select_masks[] = {0x7FFU, 0x7FFU, 0x3FFU};
-inline constexpr uint32_t bins_per_thread = select_bins / block_size; // the last block scans 8 bins per thread
+inline constexpr uint32_t bins_per_thread = select_bins / block_size; ///< the last block scans 8 bins per thread
 static_assert(MedianScratch::histogram_bins == select_bins);
 
-/// The values a radix select pass counts: `load4(i4)` gives values 4 * i4 to 4 * i4 + 3, `operator()(i)` value i. This
-/// one reads them from memory. A kernel that produces the values folds the first pass in through a source that
-/// computes them.
+/**
+ * \brief The values a radix select pass counts: `load4(i4)` gives values 4 * i4 to 4 * i4 + 3, `operator()(i)` value i.
+ *
+ * This one reads them from memory. A kernel that produces the values folds the first pass in through a source that
+ * computes them.
+ */
 struct RadixValues
 {
   const float *values;
@@ -31,10 +38,28 @@ struct RadixValues
   __device__ float operator()(const size_t i) const { return values[i]; }
 };
 
-// Run by every thread of the block that finishes a radix select pass last, once every block's counts are in
-// `histogram`: finds the bin that holds rank n/2 of the `n` keys and records it in `state` (below, prefix, coverage) for
-// the next pass; after the last pass (shift 0), writes the median times `scale` to `out_median`. `below`, `prefix` and
-// `coverage` are the state the pass started from. Clears the histogram and `done` for the next pass.
+/**
+ * \brief Run by every thread of the block that finishes a radix select pass last, once every block's counts are in
+ * `histogram`.
+ *
+ * Finds the bin that holds rank n/2 of the `n` keys and records it in `state` (below, prefix, coverage) for the next
+ * pass; after the last pass (shift 0), writes the median times `scale` to `out_median`. `below`, `prefix` and
+ * `coverage` are the state the pass started from. Clears the histogram and `done` for the next pass.
+ *
+ * \param histogram   [in,out] counts of the current digit of the keys that match the prefix; cleared
+ * \param n           number of keys
+ * \param shift       bit position of the current digit
+ * \param mask        mask of the current digit, applied after the shift
+ * \param abs_mode    whether the keys are abs_key()s (else signed_key()s)
+ * \param below       count of the keys ordered before the prefix, at the start of the pass
+ * \param prefix      digits of the selected key found before this pass
+ * \param coverage    bits of `prefix` that are known before this pass
+ * \param state       [in,out] below, prefix, coverage: the state for the next pass
+ * \param lower_max   largest key below the 22-bit prefix, when tracked (last pass, even `n`)
+ * \param done        [out] blocks finished with the pass; reset to 0
+ * \param scale       factor applied to the median
+ * \param out_median  [out] the median times `scale`, written after the last pass
+ */
 __device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, const int shift, const uint32_t mask,
                                          const bool abs_mode, const uint32_t below, const uint32_t prefix,
                                          const uint32_t coverage, uint32_t *state, const uint32_t *lower_max,
@@ -101,15 +126,14 @@ __device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, co
   }
 }
 
-// One pass of the radix select over the keys whose resolved high digits equal the prefix. A block counts into a
-// histogram of its own in shared memory, then adds it to the device-wide one once; the grid is capped and strides over
-// the values, so that the merge costs one atomic per bin per block. Scratch: histogram[select_bins], then state =
-// below, prefix, coverage, then lower_max and done (blocks finished with this pass). The last block to finish picks the
-// digit for the next pass and, after the last pass, writes the median; it clears the histogram and the counter behind
-// it.
-/// Blocks of radix_select_pass_kernel that must fit on an SM for `Source`: its `min_blocks_per_sm` when it declares one,
-/// else 8, what the 32 registers of the plain pass already allow. A source that computes the values can use many
-/// registers, and too few warps then leave its loads uncovered.
+/**
+ * \brief Blocks of radix_select_pass_kernel that must fit on an SM for `Source`.
+ *
+ * Its `min_blocks_per_sm` when it declares one, else 8, what the 32 registers of the plain pass already allow. A source
+ * that computes the values can use many registers, and too few warps then leave its loads uncovered.
+ *
+ * \return the minimum number of blocks per SM
+ */
 template <typename Source> constexpr unsigned int radix_min_blocks()
 {
   if constexpr (requires { Source::min_blocks_per_sm; })
@@ -122,6 +146,27 @@ template <typename Source> constexpr unsigned int radix_min_blocks()
   }
 }
 
+/**
+ * \brief One pass of the radix select over the keys whose resolved high digits equal the prefix.
+ *
+ * A block counts into a histogram of its own in shared memory, then adds it to the device-wide one once; the grid is
+ * capped and strides over the values, so that the merge costs one atomic per bin per block. Scratch:
+ * histogram[select_bins], then state = below, prefix, coverage, then lower_max and done (blocks finished with this
+ * pass). The last block to finish picks the digit for the next pass and, after the last pass, writes the median; it
+ * clears the histogram and the counter behind it.
+ *
+ * \param source      the values to count, see RadixValues
+ * \param n           number of values
+ * \param histogram   [in,out] counts of the current digit of the keys that match the prefix
+ * \param shift       bit position of the current digit
+ * \param mask        mask of the current digit, applied after the shift
+ * \param abs_mode    whether the keys are abs_key()s (else signed_key()s)
+ * \param state       [in,out] below, prefix, coverage: the radix select state
+ * \param lower_max   [in,out] largest key below the 22-bit prefix, tracked on the last pass for even `n`
+ * \param done        [in,out] blocks finished with this pass
+ * \param scale       factor applied to the median
+ * \param out_median  [out] the median times `scale`, written after the last pass
+ */
 template <typename Source>
 __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>()) radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, int shift, uint32_t mask,
                                          bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done,
@@ -213,9 +258,22 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>()) radix_
                     out_median);
 }
 
-/// Median of the `n` values of `values` (of their absolute values in `abs_mode`), times `scale`, into `out_median`: three
-/// radix select passes on `stream`. The first pass reads the values through `first`, so that the kernel producing them
-/// can be the first pass; the other two read `values`, where `first` must have left them.
+/**
+ * \brief Median of the `n` values of `values` (of their absolute values in `abs_mode`), times `scale`, into
+ * `out_median`: three radix select passes on `stream`.
+ *
+ * The first pass reads the values through `first`, so that the kernel producing them can be the first pass; the other
+ * two read `values`, where `first` must have left them.
+ *
+ * \param first       source of the values of the first pass, see RadixValues
+ * \param values      the `n` values, 16-byte aligned; where `first` must have left them for the other two passes
+ * \param n           number of values, at least 1
+ * \param abs_mode    whether to take the median of the absolute values
+ * \param scale       factor applied to the median
+ * \param out_median  [out] one device float
+ * \param scratch     [in,out] device scratch of the radix select
+ * \param stream      stream the passes are enqueued on
+ */
 template <typename First>
 void radix_median(const First &first, const float *values, size_t n, bool abs_mode, float scale, float *out_median,
                   MedianScratch &scratch, cudaStream_t stream)

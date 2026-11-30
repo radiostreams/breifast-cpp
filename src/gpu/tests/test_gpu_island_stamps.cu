@@ -34,8 +34,12 @@ namespace
 {
 constexpr float lmad_scale = 1.4826F;
 
-// Square stamps of odd side laid side by side on a plane, each window centred on its stamp and inside the plane, so
-// that the windows read exactly the stamps (inner_half -1: nothing zeroed).
+/**
+ * \brief Square stamps of odd side laid side by side on a plane.
+ *
+ * Each window is centred on its stamp and inside the plane, so that the windows read exactly the stamps (inner_half -1:
+ * nothing zeroed).
+ */
 struct StampLayout
 {
   DeviceVector<float> plane;
@@ -78,7 +82,12 @@ struct StampLayout
   }
 };
 
-// Pads a short list of values with zeros to a 3x3 stamp.
+/**
+ * \brief Pads a short list of values with zeros to a 3x3 stamp.
+ *
+ * \param values  the leading values of the stamp, at most nine
+ * \return the nine values of the stamp
+ */
 std::vector<float> pad_to_3x3(std::vector<float> values)
 {
   values.resize(9, 0.F);
@@ -103,8 +112,16 @@ float run_donut(const std::vector<float> &stamp, float scale)
   return run_donut(std::vector<std::vector<float>>{stamp}, scale)[0];
 }
 
-// Independent host oracle: sort the absolute values of the nonzero pixels and take the middle rank, averaged with rank
-// m/2 - 1 for even m, times scale.
+/**
+ * \brief Independent host oracle for the donut median of absolute values (lmad).
+ *
+ * Sorts the absolute values of the nonzero pixels and takes the middle rank, averaged with rank m/2 - 1 for even m,
+ * times scale.
+ *
+ * \param stamp  the pixels of the stamp, zero pixels are ignored
+ * \param scale  factor the median is multiplied by
+ * \return the scaled median, 0 when no pixel is nonzero
+ */
 float host_lmad(const std::vector<float> &stamp, float scale)
 {
   std::vector<float> nonzero;
@@ -126,7 +143,11 @@ float host_lmad(const std::vector<float> &stamp, float scale)
   return scale * (m % 2 == 1 ? hi : (lo + hi) / 2.F);
 }
 
-// plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see. 6 rows, 7 columns.
+/**
+ * \brief plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see.
+ *
+ * 6 rows, 7 columns.
+ */
 const std::vector<float> stamp_plane = {
     100.F, 101.F, 102.F, 103.F, 104.F, 105.F, 106.F, 110.F, 111.F, 112.F, 113.F, 114.F, 115.F, 116.F,
     120.F, 121.F, 122.F, 123.F, 124.F, 125.F, 126.F, 130.F, 131.F, 132.F, 133.F, 134.F, 135.F, 136.F,
@@ -135,7 +156,13 @@ const std::vector<float> stamp_plane = {
 constexpr size_t stamp_plane_n_y = 6;
 constexpr size_t stamp_plane_n_x = 7;
 
-// 21x21 stamp from the LCG, with the central (2 * inner_half + 1)^2 block zeroed.
+/**
+ * \brief 21x21 stamp from the LCG, with the central (2 * inner_half + 1)^2 block zeroed.
+ *
+ * \param seed  initial state of the LCG
+ * \param inner_half  half side of the central block that is zeroed
+ * \return the 441 pixels of the stamp, row major
+ */
 std::vector<float> lcg_stamp(uint32_t seed, long inner_half)
 {
   constexpr size_t side = 21;
@@ -176,7 +203,12 @@ float run_abs_extreme(const std::vector<float> &stamp)
   return run_abs_extreme(std::vector<std::vector<float>>{stamp})[0];
 }
 
-// Copies the cells of each island's stamp out, to check what the stamp kernels read.
+/**
+ * \brief Copies the cells of each island's stamp out, to check what the stamp kernels read.
+ *
+ * \param windows  the stamp windows, one block per island
+ * \param stamps  [out] the stamps one after the other, `stamp.size()` cells each
+ */
 __global__ void read_stamps_kernel(const StampWindows windows, float *stamps)
 {
   const Stamp stamp(windows, blockIdx.x);
@@ -229,7 +261,12 @@ float run_donut_std(const std::vector<float> &stamp)
   return run_donut_std(std::vector<std::vector<float>>{stamp})[0];
 }
 
-// Independent host oracle: population standard deviation of the nonzero pixels.
+/**
+ * \brief Independent host oracle: population standard deviation of the nonzero pixels.
+ *
+ * \param stamp  the pixels of the stamp, zero pixels are ignored
+ * \return the standard deviation, 0 when no pixel is nonzero
+ */
 double host_std(const std::vector<float> &stamp)
 {
   double sum = 0.;

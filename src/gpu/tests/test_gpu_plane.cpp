@@ -27,7 +27,9 @@ constexpr std::size_t n_y = 3;
 constexpr std::size_t n_x = 4;
 constexpr std::size_t n_channels = 2;
 
-// A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+/**
+ * \brief A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+ */
 struct Plane
 {
   PlaneBatchItem item;
