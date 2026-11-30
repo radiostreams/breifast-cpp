@@ -1,5 +1,5 @@
 project('breifast-helpers-cpp', 'cpp',
-  version : '0.1.0',
+  version : '0.1.1',
   default_options : ['cpp_std=c++23', 'buildtype=release', 'debug=true', 'b_ndebug=true',
                       'cpp_args=-B/usr/bin', 'cpp_link_args=-B/usr/bin',
                       'cuda_std=c++20', 'cuda_ccbindir=/usr/bin'])
