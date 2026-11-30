@@ -101,9 +101,9 @@ TEST_CASE("gpu_process_band runs the RMS noise stage and reports no detections",
   gpu_process_band(fixture.plane, fixture.band, fixture.workspace, fixture.result, fixture.stream);
   CHECK(fixture.result.label_count == 0U);
 
-  CHECK_THAT(download_scalar(fixture.result.rms_floor.data(), fixture.stream), WithinRel(1.F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
+  CHECK_THAT(download_scalar(fixture.result.rms_floor.data(), fixture.stream), WithinRel(1.F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
 
   const auto histogram = download(fixture.result.histogram0, fixture.stream);
   REQUIRE(histogram.size() == Fixture::histogram_bins);
@@ -119,8 +119,8 @@ TEST_CASE("gpu_process_band runs the MAD noise stage and reports no detections",
   gpu_process_band(fixture.plane, fixture.band, fixture.workspace, fixture.result, fixture.stream);
   CHECK(fixture.result.label_count == 0U);
 
-  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
+  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
 }
 
 TEST_CASE("gpu_process_band reaches the detection stage", "[gpu][process_band]")
