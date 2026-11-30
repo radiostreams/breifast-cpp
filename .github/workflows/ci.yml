@@ -1,0 +1,93 @@
+# Build and test in the nix dev shell, as in local development (see README). The GitHub-hosted runners have no GPU:
+# there the CUDA targets are only compiled. gpu-tests runs the whole suite, GPU tests included, on the dgx (a
+# self-hosted runner, GB10).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: CPU build and tests
+    # /usr/bin/gcc is gcc 13 here, the newest host compiler nvcc 12.6 takes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.astro-nix.space/
+            extra-trusted-public-keys = astro-nix-secret:QASg0gb6rH/PxxthSsoGvw739dyKwEIVnhhhD7wA02A=
+      - name: Fetch the dev shell
+        run: nix develop --command true
+      - name: Configure
+        run: nix develop --command meson setup build
+      - name: Build
+        run: nix develop --command meson compile -C build
+      - name: Test
+        # meson's 30 s default per test is tight on a 4-core runner
+        run: nix develop --command meson test -C build --print-errorlogs --timeout-multiplier 10
+      - name: Upload the meson logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meson-logs-cpu
+          path: build/meson-logs/
+
+  gpu-build:
+    name: GPU build (compile only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.astro-nix.space/
+            extra-trusted-public-keys = astro-nix-secret:QASg0gb6rH/PxxthSsoGvw739dyKwEIVnhhhD7wA02A=
+      - name: Fetch the dev shell
+        run: nix develop --command true
+      - name: Configure
+        run: nix develop --command meson setup build-gpu -Dgpu=enabled
+      - name: Build
+        run: nix develop --command meson compile -C build-gpu
+      - name: Upload the meson logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meson-logs-gpu
+          path: build-gpu/meson-logs/
+
+  gpu-tests:
+    name: GPU tests (dgx GB10)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # ~/dgx-flake: the aarch64 dev shell over the system CUDA 13, as scripts/dgx.sh uses it
+      - name: Configure
+        run: nix develop ~/dgx-flake --command meson setup build-gpu -Dgpu=enabled -Dgpu_arch=sm_121
+      - name: Build
+        run: nix develop ~/dgx-flake --command meson compile -C build-gpu
+      - name: Test
+        run: >-
+          nix develop ~/dgx-flake --command env LD_LIBRARY_PATH="$HOME/libcuda-only" LC_ALL=C
+          meson test -C build-gpu --print-errorlogs --timeout-multiplier 10
+      - name: Upload the meson logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meson-logs-dgx
+          path: build-gpu/meson-logs/
