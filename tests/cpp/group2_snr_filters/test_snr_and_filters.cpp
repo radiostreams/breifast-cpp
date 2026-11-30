@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_range_equals.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers_vector.hpp>
@@ -138,7 +139,8 @@ TEST_CASE("snr_and_filters matches a seeded-random 37-pixel plane with every sta
   // numpy in float32: snr = plane / noise where the noise is nonzero and finite, else 0; four cumulative masks with
   // the cutoffs averaged over channels 1 and 2 (times 1 / 2), noise <= 1.0 * 1.2, then abs(snr) >= 1.0; histograms of
   // floor(snr + 5) into 10 bins under the first three masks. Every operation is a single IEEE float32 operation, so
-  // the comparison is exact. The masks keep 30, 16, 13 and 6 of the 37 pixels.
+  // the masks and histograms are exact; the SNR values are compared to a relative 1e-6, like the other SNR tests,
+  // because on aarch64 some of them come out one ulp from numpy's. The masks keep 30, 16, 13 and 6 of the 37 pixels.
   const std::vector<float> expected_snr = {
     0.642894924F, -2.18333697F, 1.0757786F, 1.3219682F, -2.86296701F, 0.F,
     0.20137921F, -0.512131393F, -0.0265503656F, -1.16741097F, 1.38807166F, 0.F,
@@ -157,7 +159,12 @@ TEST_CASE("snr_and_filters matches a seeded-random 37-pixel plane with every sta
 
   const auto out = run_snr_and_filters(0.F, 0);
 
-  CHECK_THAT(out.snr, Equals(expected_snr));
+  CHECK_THAT(out.snr, RangeEquals(expected_snr,
+                                  [](const float actual, const float expected)
+                                  {
+                                    return Catch::Matchers::WithinRel(static_cast<double>(expected), 1e-6)
+                                        .match(static_cast<double>(actual));
+                                  }));
   CHECK_THAT(out.mask, Equals(expected_mask));
   CHECK_THAT(out.histograms, RangeEquals(expected_histograms));
   CHECK(out.summary.min_sigma == -2.18333697F);
