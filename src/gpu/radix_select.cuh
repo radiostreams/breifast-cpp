@@ -133,23 +133,41 @@ __device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, co
 }
 
 /**
+ * \brief Threads an SM can hold on the architecture being compiled.
+ *
+ * 1536 on sm_86, sm_87, sm_89 and sm_12x (GB10 and the consumer Blackwells), 2048 on the data-centre parts the caps
+ * were tuned on (sm_80, sm_90, sm_100). The host pass, which only parses the launch bounds, takes 2048.
+ *
+ * \return the maximum number of resident threads per SM
+ */
+constexpr unsigned int max_threads_per_sm()
+{
+#if defined(__CUDA_ARCH__) &&                                                                                          \
+    (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 870 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ >= 1200)
+  return 1536;
+#else
+  return 2048;
+#endif
+}
+
+/**
  * \brief Blocks of radix_select_pass_kernel that must fit on an SM for `Source`.
  *
  * Its `min_blocks_per_sm` when it declares one, else 8, what the 32 registers of the plain pass already allow. A source
- * that computes the values can use many registers, and too few warps then leave its loads uncovered.
+ * that computes the values can use many registers, and too few warps then leave its loads uncovered. Capped at what
+ * the SM holds, so that ptxas does not drop the bound on architectures with fewer threads per SM.
  *
  * \return the minimum number of blocks per SM
  */
 template <typename Source> constexpr unsigned int radix_min_blocks()
 {
+  unsigned int blocks = 8;
   if constexpr (requires { Source::min_blocks_per_sm; })
   {
-    return Source::min_blocks_per_sm;
+    blocks = Source::min_blocks_per_sm;
   }
-  else
-  {
-    return 8;
-  }
+  const unsigned int fitting = max_threads_per_sm() / block_size;
+  return blocks < fitting ? blocks : fitting;
 }
 
 /**
