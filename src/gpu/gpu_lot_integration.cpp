@@ -41,9 +41,9 @@ std::vector<ProcessPlaneResult> run_batch_core_gpu(std::vector<PlaneBatchItem> &
   shared.assign(groups, config);
 
   // At most slot_count planes are on the GPU at once. TODO: choose the count from the device memory a slot needs.
-  // BREIFAST_GPU_SLOTS overrides the 16, for experiments.
+  // BREIFAST_GPU_SLOTS overrides the 16, for experiments; at least one slot, else no plane would run.
   const char *const slots_env = std::getenv("BREIFAST_GPU_SLOTS");
-  const std::size_t max_slots = slots_env != nullptr ? std::stoul(slots_env) : 16;
+  const std::size_t max_slots = slots_env != nullptr ? std::max<std::size_t>(1, std::stoul(slots_env)) : 16;
   const std::size_t slot_count = std::min<std::size_t>(max_slots, items.size());
   if (slots.size() < slot_count)
   {
