@@ -326,8 +326,10 @@ __global__ void part_carries(const double *part_prefix, const double *last_cols,
 
   if (block < above_blocks)
   {
-    // A tile row's last row at column x: part_prefix[(32 tile_row + 31) * region_cols + x].
-    carry_lines(part_prefix + 31 * region_cols, 32 * region_cols, above, region_cols, block * 32, region_cols, tiles_y);
+    // A tile row's last row at column x: part_prefix[(32 tile_row + 31) * region_cols + x]. With one tile row nothing
+    // is counted and row 31 may not exist, so the clamped loads read row 0 instead.
+    carry_lines(part_prefix + (tiles_y > 1 ? 31 * region_cols : 0), 32 * region_cols, above, region_cols, block * 32,
+                region_cols, tiles_y);
   }
   else if (block < above_blocks + left_blocks)
   {
