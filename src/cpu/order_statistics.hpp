@@ -1,6 +1,6 @@
 /**
- * @file order_statistics.hpp
- * @brief Exact medians over float arrays.
+ * \file order_statistics.hpp
+ * \brief Exact medians over float arrays.
  *
  * radix_median_of()/radix_median_of_abs() are used in production: two read-only passes, no copy of the input.
  * median_of()/median_of_abs() are the nth_element versions, kept as the reference for the tests.
@@ -12,32 +12,36 @@
 namespace breifast::detail::median
 {
 /**
- * @brief Exact median of `values`, same result as median_of().
- * @param values Input, left unmodified.
- * @return Median, NaN for empty input.
+ * \brief Exact median of `values`, same result as median_of().
+ *
+ * \param values  input, left unmodified
+ * \return the median, NaN for empty input
  */
 float radix_median_of(std::span<const float> values);
 
 /**
- * @brief Exact median of `|values|`, same result as median_of_abs().
- * @param values Input, left unmodified.
- * @return Median of the absolute values, NaN for empty input.
+ * \brief Exact median of `|values|`, same result as median_of_abs().
+ *
+ * \param values  input, left unmodified
+ * \return the median of the absolute values, NaN for empty input
  */
 float radix_median_of_abs(std::span<const float> values);
 
 /**
- * @brief Reference median of `|values|`: copies `|values|` into `scratch`, then std::nth_element.
- * @param values Input, left unmodified.
- * @param scratch Buffer resized to `values.size()` and overwritten.
- * @return Median of the absolute values.
+ * \brief Reference median of `|values|`: copies `|values|` into `scratch`, then std::nth_element.
+ *
+ * \param values   input, left unmodified
+ * \param scratch  [out] buffer resized to `values.size()` and overwritten
+ * \return the median of the absolute values
  */
 template <typename T> float median_of_abs(std::span<const T> values, std::vector<T> &scratch);
 
 /**
- * @brief Reference median of `values`: copies `values` into `scratch`, then std::nth_element.
- * @param values Input, left unmodified.
- * @param scratch Buffer resized to `values.size()` and overwritten.
- * @return Median.
+ * \brief Reference median of `values`: copies `values` into `scratch`, then std::nth_element.
+ *
+ * \param values   input, left unmodified
+ * \param scratch  [out] buffer resized to `values.size()` and overwritten
+ * \return the median
  */
 template <typename T> float median_of(std::span<const T> values, std::vector<T> &scratch);
 

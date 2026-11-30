@@ -1,12 +1,17 @@
-// Standalone executable that replays one real process_lot()/run_batch_core() call. Loads a lot dumped by breifast.py's
-// BREIFAST_DUMP_LOT hook and converted to a manifest.json + raw-array directory by small_test/dump_lot_for_cpp.py.
-//
-// Usage: bench <manifest_dir> [num_threads] [repeat] [max_items] [gpu] [pinned]
-//   num_threads: number of threads to bused by compute loops, <=0 means automatic (all CPUs). Default 0.
-//   repeat: number of times to re-run run_batch_core().
-//   max_items: keep only the first max_items planes, <=0 means all. Default 0.
-//   gpu: run run_batch_core_gpu() instead of the CPU path. Only in the bench_gpu build (-DBREIFAST_BENCH_GPU).
-//   pinned: with gpu, take the cubes from the pinned host memory pool, as the extension module does.
+/**
+ * \file bench.cpp
+ * \brief Standalone executable that replays one real process_lot()/run_batch_core() call.
+ *
+ * Loads a lot dumped by breifast.py's BREIFAST_DUMP_LOT hook and converted to a manifest.json + raw-array directory by
+ * small_test/dump_lot_for_cpp.py.
+ *
+ * Usage: bench \<manifest_dir\> [num_threads] [repeat] [max_items] [gpu] [pinned]
+ *   num_threads: number of threads to be used by compute loops, <=0 means automatic (all CPUs). Default 0.
+ *   repeat: number of times to re-run run_batch_core().
+ *   max_items: keep only the first max_items planes, <=0 means all. Default 0.
+ *   gpu: run run_batch_core_gpu() instead of the CPU path. Only in the bench_gpu build (-DBREIFAST_BENCH_GPU).
+ *   pinned: with gpu, take the cubes from the pinned host memory pool, as the extension module does.
+ */
 
 #include <algorithm>
 #include <chrono>
@@ -173,7 +178,16 @@ double to_seconds(const timeval &tv)
   return static_cast<double>(tv.tv_sec) + static_cast<double>(tv.tv_usec) * 1e-6;
 }
 
-// vmstat counters are system-wide; on an exclusive node they are effectively this process's.
+/**
+ * \brief Prints the CPU and vmstat counters accumulated between two read_proc_counters() snapshots.
+ *
+ * The vmstat counters are system-wide; on an exclusive node they are effectively this process's.
+ *
+ * \param before   counters read before the measured region
+ * \param after    counters read after the measured region
+ * \param elapsed  wall-clock duration of the measured region, in seconds
+ * \param threads  number of threads available to the region, for the CPU utilisation
+ */
 void print_proc_counters_delta(const ProcCounters &before, const ProcCounters &after, double elapsed, int threads)
 {
   const double user = to_seconds(after.usage.ru_utime) - to_seconds(before.usage.ru_utime);

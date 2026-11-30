@@ -13,7 +13,14 @@ using namespace breifast;
 
 namespace
 {
-// make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+/**
+ * \brief make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+ *
+ * \param scratch  per-thread scratch buffers used by compute_rms_noise_map
+ * \param plane  the image plane to compute the noise map of
+ * \param boxsize  side of the window of the rms
+ * \return the rms noise map, every value raised to at least the map's own median
+ */
 xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
                                             long boxsize)
 {

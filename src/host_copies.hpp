@@ -9,8 +9,11 @@
 
 namespace breifast
 {
-/// Host copies collected while the GIL is held and run in parallel once it is released: the source arrays belong to
-/// Python, so the caller keeps them alive until run() returns. Touches no Python state.
+/**
+ * \brief Host copies collected while the GIL is held and run in parallel once it is released.
+ *
+ * The source arrays belong to Python, so the caller keeps them alive until run() returns. Touches no Python state.
+ */
 class HostCopies
 {
 public:
@@ -19,7 +22,11 @@ public:
     jobs_.push_back({static_cast<const std::byte *>(source), static_cast<std::byte *>(destination), bytes});
   }
 
-  /// Copies everything, split into chunks of `chunk_bytes` spread over the TBB threads.
+  /**
+   * \brief Copies everything, split into chunks of `chunk_bytes` spread over the TBB threads.
+   *
+   * \param chunk_bytes  size of one chunk, in bytes
+   */
   void run(std::size_t chunk_bytes = std::size_t{4} << 20) const
   {
     struct Chunk

@@ -27,7 +27,16 @@ PlaneBatchGroup make_group(size_t n_y, size_t n_x, float selfnoise_raw_value)
   return group;
 }
 
-// Background noise in [-1, 1] plus `num_peaks` random-sign peaks of magnitude 20-80.
+/**
+ * \brief Builds a plane of background noise in [-1, 1] plus `num_peaks` random-sign peaks of magnitude 20-80.
+ *
+ * \param n_y          plane height
+ * \param n_x          plane width
+ * \param num_peaks    number of peaks to place
+ * \param group_index  index of the group the item refers to
+ * \param rng          random number generator, advanced by the call
+ * \return the batch item
+ */
 PlaneBatchItem make_random_item(size_t n_y, size_t n_x, size_t num_peaks, size_t group_index, std::mt19937 &rng)
 {
   std::uniform_real_distribution<float> noise(-1.F, 1.F);

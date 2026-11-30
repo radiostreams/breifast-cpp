@@ -10,7 +10,7 @@ namespace breifast::plane_lot::detail
 void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size, const long boxsize,
                    std::span<float> row_window_sums, std::span<double> column_accumulators, std::span<float> out_rms)
 {
-  const size_t n_pixels = n_y_size * n_x_size;
+  [[maybe_unused]] const size_t n_pixels = n_y_size * n_x_size;
   assert(plane.size() == n_pixels);
   assert(row_window_sums.size() == n_pixels);
   assert(column_accumulators.size() == n_x_size);

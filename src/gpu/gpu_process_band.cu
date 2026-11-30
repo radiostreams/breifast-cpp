@@ -19,7 +19,14 @@ unsigned int read_count(const unsigned int *count, cudaStream_t stream)
   return host_count;
 }
 
-/// Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+/**
+ * \brief Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+ *
+ * \param device  the device column, at least `count` entries
+ * \param host    [out] the host column, resized to `count`
+ * \param count   number of entries to copy
+ * \param stream  stream of the asynchronous copy
+ */
 template <typename T>
 void copy_column(const DeviceVector<T> &device, std::vector<T> &host, std::size_t count, cudaStream_t stream)
 {
@@ -71,9 +78,8 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     const float *base_noise = result.global_mad;
     if (plane.use_rms_noise_estimator)
     {
-      gpu_rms_noise_map(workspace.plane, plane.n_y, plane.n_x, plane.boxsize, workspace.row_sums, workspace.row_prefix,
-                        workspace.row_prefix_scan_storage, workspace.rms_map, result.rms_floor,
-                        workspace.median_scratch, stream);
+      gpu_rms_noise_map(workspace.plane, plane.n_y, plane.n_x, plane.boxsize, workspace.rms_scratch, workspace.rms_map,
+                        result.rms_floor, workspace.median_scratch, stream);
       rms = workspace.rms_map;
       base_noise = result.rms_floor;
     }
@@ -129,6 +135,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
 
   {
     const NvtxRange range{"island stats"};
+    gpu_number_islands(workspace.mask, n_pixels, workspace.labels, workspace.label_scratch, stream);
     gpu_label_stats(workspace.labels, workspace.snr, workspace.noise_map, n_pixels, plane.n_x, n_islands,
                     result.islands.peak_value, result.islands.peak_local_noise, result.islands.peak_y,
                     result.islands.peak_x, result.islands.island_size, workspace.island_scratch, stream);
@@ -143,9 +150,9 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
         .radius = plane.boxsize / 2,
         .inner_half = plane.inner_boxsize,
     };
-    gpu_stamp_abs_extreme(donut, n_islands, result.islands.stamp_extreme, stream);
-    gpu_donut_std(donut, n_islands, result.islands.donut_std, stream);
-    gpu_donut_median_abs(donut, n_islands, 1.4826F, result.islands.donut_lmad, stream);
+    gpu_stamp_abs_extreme(donut, n_islands, result.islands.stamp_extreme, workspace.island_scratch, stream);
+    gpu_donut_std(donut, n_islands, result.islands.donut_std, workspace.island_scratch, stream);
+    gpu_donut_median_abs(donut, n_islands, 1.4826F, result.islands.donut_lmad, workspace.island_scratch, stream);
 
     if (band.beam_kernel != nullptr)
     {
@@ -184,8 +191,7 @@ void GpuBandWorkspace::ensure(const GpuPlaneInput &input)
   noise_map.ensure(n_pixels);
   snr.ensure(n_pixels);
   mask.ensure(n_pixels);
-  row_sums.ensure(n_pixels);
-  row_prefix.ensure(n_pixels);
+  rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
   rms_map.ensure(n_pixels);
 
   labels.ensure(n_pixels);

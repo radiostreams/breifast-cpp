@@ -1,16 +1,19 @@
+#include <algorithm>
 #include <cassert>
 #include <cfloat>
 #include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
 
-#include <cooperative_groups.h>
 #include <cub/device/device_scan.cuh>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
 
 #include "gpu_band.hpp"
 #include "gpu_kernels.hpp"
 
 #include "gpu_device_utils.cuh"
-
-namespace cg = cooperative_groups;
 
 namespace breifast::gpu
 {
@@ -26,84 +29,166 @@ __global__ void init_labels_kernel(const bool *const mask, const size_t n, unsig
   }
 }
 
-__global__ void converge_labels_kernel(const bool *const mask, const size_t n_y, const size_t n_x,
-                                       unsigned int *const labels, unsigned int *const changed)
-{
-  const cg::grid_group grid = cg::this_grid();
-  const size_t n = n_y * n_x;
+// The labels form a forest during labelling: a masked pixel's label is the flat index of its parent, a smaller index
+// or its own, and a root is a pixel that is its own parent. Every write keeps a parent below its child, so following
+// the parents always ends.
 
+/**
+ * \brief Root of the tree of masked pixel `pixel`: follows the parents until a pixel whose label is its own index.
+ *
+ * Reads from L2: other blocks rewrite parents meanwhile, and a stale L1 copy would only lengthen the walk.
+ *
+ * \param labels  the parent (flat index) of every masked pixel
+ * \param pixel   flat index of the masked pixel to start from
+ * \return the flat index of the root of the tree of `pixel`
+ */
+__device__ unsigned int find_root(const unsigned int *const labels, unsigned int pixel)
+{
+  unsigned int parent = __ldcg(&labels[pixel]);
+  while (parent != pixel)
+  {
+    pixel = parent;
+    parent = __ldcg(&labels[pixel]);
+  }
+  return pixel;
+}
+
+/**
+ * \brief Puts masked pixels `i` and `j` in the same tree.
+ *
+ * Hooks the larger of their roots under the smaller, so that each component's root ends as its smallest index whatever
+ * the order of the joins. If another thread re-hooked that root between the walks and the atomic, `old` is where it had
+ * put it, and the loop joins that tree too.
+ *
+ * \param labels  [in,out] the parent (flat index) of every masked pixel
+ * \param i       flat index of the first masked pixel
+ * \param j       flat index of the second masked pixel
+ */
+__device__ void join(unsigned int *const labels, unsigned int i, unsigned int j)
+{
   while (true)
   {
-    if (blockIdx.x == 0 && threadIdx.x == 0)
+    auto root_i = find_root(labels, i);
+    auto root_j = find_root(labels, j);
+    if (root_i == root_j)
     {
-      *changed = 0U;
+      return;
     }
-    grid.sync();
 
-    for (size_t index = global_index(); index < n; index += static_cast<size_t>(blockDim.x) * gridDim.x)
+    if (root_i > root_j)
     {
-      if (!mask[index])
-      {
-        continue;
-      }
+      root_i = root_i ^ root_j;
+      root_j = root_i ^ root_j;
+      root_i = root_i ^ root_j;
+    }
 
-      const size_t i_y = index / n_x;
-      const size_t i_x = index % n_x;
+    const auto old = atomicMin(&labels[root_j], root_i);
+    if (old == root_j)
+    {
+      return;
+    }
 
-      unsigned int best = labels[index];
-      if (i_x > 0 && labels[index - 1] < best)
-      {
-        best = labels[index - 1];
-      }
-      if (i_x + 1 < n_x && labels[index + 1] < best)
-      {
-        best = labels[index + 1];
-      }
-      if (i_y > 0 && labels[index - n_x] < best)
-      {
-        best = labels[index - n_x];
-      }
-      if (i_y + 1 < n_y && labels[index + n_x] < best)
-      {
-        best = labels[index + n_x];
-      }
+    i = root_i;
+    j = old;
+  }
+}
 
-      if (best < labels[index])
+/**
+ * \brief Pixels per step of the union-find kernels: one 16-byte load of the mask, skipped whole when all background.
+ */
+constexpr unsigned int mask_group = 16;
+
+/**
+ * \brief Upper bound on the grid of the union-find kernels.
+ *
+ * The threads stride over the mask, so that the blocks' cost does not grow with the plane, whose pixels are mostly
+ * background.
+ */
+constexpr unsigned int union_find_max_blocks = 1024;
+
+/**
+ * \brief Calls `visit(i)` for every masked pixel i of [0, n), striding over the mask 16 bytes at a time.
+ *
+ * `mask` must be 16-byte aligned.
+ *
+ * \param mask   the mask, one byte per pixel
+ * \param n      number of pixels of the mask
+ * \param visit  called with the flat index of every masked pixel
+ */
+template <typename Visit>
+__device__ void for_each_masked(const bool *const mask, const unsigned int n, const Visit &visit)
+{
+  const unsigned int first = blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stride = gridDim.x * blockDim.x;
+  const unsigned int groups = n / mask_group;
+  for (unsigned int group = first; group < groups; group += stride)
+  {
+    const uint4 bytes = reinterpret_cast<const uint4 *>(mask)[group];
+    if ((bytes.x | bytes.y | bytes.z | bytes.w) == 0U)
+    {
+      continue;
+    }
+    const unsigned int words[4] = {bytes.x, bytes.y, bytes.z, bytes.w};
+#pragma unroll
+    for (unsigned int k = 0; k < mask_group; ++k)
+    {
+      if (((words[k / 4] >> (8 * (k % 4))) & 0xFFU) != 0U)
       {
-        labels[index] = best;
-        atomicOr(changed, 1U);
+        visit(group * mask_group + k);
       }
     }
-    grid.sync();
-
-    // Every block must read `changed` before the next iteration resets it: a block that
-    // read the reset value would leave the loop while the others call grid.sync() again.
-    const unsigned int changed_now = *changed;
-    grid.sync();
-
-    if (changed_now == 0U)
+  }
+  for (unsigned int i = groups * mask_group + first; i < n; i += stride) // the last n % 16 pixels
+  {
+    if (mask[i])
     {
-      break;
+      visit(i);
     }
   }
 }
 
-__global__ void mark_roots_kernel(const size_t n, const unsigned int *const labels, unsigned int *const root_ranks)
+/**
+ * \brief Union-find step of gpu_label_islands: each masked pixel joins its left and upper masked neighbours.
+ *
+ * The right and lower links are theirs. Only the masked pixels read labels.
+ *
+ * \param mask    the mask, one byte per pixel
+ * \param n_y     number of rows of the plane
+ * \param n_x     number of columns of the plane
+ * \param labels  [in,out] the parent (flat index) of every masked pixel
+ */
+__global__ void merge_labels_kernel(const bool *const mask, const unsigned int n_y, const unsigned int n_x,
+                                    unsigned int *const labels)
 {
-  const size_t index = global_index();
-  if (index < n)
-  {
-    root_ranks[index] = labels[index] == static_cast<unsigned int>(index) ? 1U : 0U;
-  }
+  for_each_masked(mask, n_y * n_x,
+                  [&](const unsigned int i)
+                  {
+                    if (i % n_x > 0 && mask[i - 1])
+                    {
+                      join(labels, i, i - 1);
+                    }
+                    if (i >= n_x && mask[i - n_x])
+                    {
+                      join(labels, i, i - n_x);
+                    }
+                  });
+}
+
+/**
+ * \brief Last step of the union-find: every masked pixel's label becomes its root, its component's smallest index.
+ *
+ * \param mask    the mask, one byte per pixel
+ * \param n       number of pixels of the plane
+ * \param labels  [in,out] the parent (flat index) of every masked pixel; the root afterwards
+ */
+__global__ void flatten_labels_kernel(const bool *const mask, const unsigned int n, unsigned int *const labels)
+{
+  for_each_masked(mask, n, [&](const unsigned int i) { labels[i] = find_root(labels, i); });
 }
 
 __global__ void scatter_labels_kernel(const bool *const mask, const size_t n, unsigned int *const labels,
-                                      const unsigned int *const root_ranks, unsigned int *const out_count)
+                                      const unsigned int *const root_ranks)
 {
-  if (blockIdx.x == 0 && threadIdx.x == 0)
-  {
-    *out_count = root_ranks[n - 1];
-  }
   const size_t i = global_index();
   if (i < n)
   {
@@ -236,6 +321,71 @@ __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const s
   peak_y[label] = static_cast<long>(index / n_x);
   peak_x[label] = static_cast<long>(index % n_x);
 }
+
+/**
+ * \brief Input of the root scan: 1 where pixel i is the root of its component (its label is its own index), else 0.
+ */
+struct IsRoot
+{
+  const unsigned int *labels;
+  __host__ __device__ unsigned int operator()(const unsigned int i) const
+  {
+    return labels[i] == i ? 1U : 0U;
+  }
+};
+
+/**
+ * \brief Output of the root scan: keeps the inclusive count only at roots, as the component's rank (1-based), and the
+ * total at the last pixel.
+ *
+ * Its own reference type: `out[i] = rank` writes through operator=.
+ */
+struct RootRankOutput
+{
+  using value_type = unsigned int;
+  using difference_type = std::ptrdiff_t;
+  using pointer = void;
+  using reference = RootRankOutput;
+  using iterator_category = std::random_access_iterator_tag;
+
+  const unsigned int *labels;
+  unsigned int *ranks;
+  unsigned int *out_count;
+  unsigned int last; ///< n - 1
+  unsigned int i = 0;
+
+  __host__ __device__ RootRankOutput operator+(const difference_type k) const
+  {
+    RootRankOutput moved = *this;
+    moved.i += static_cast<unsigned int>(k);
+    return moved;
+  }
+  __host__ __device__ RootRankOutput operator[](const difference_type k) const
+  {
+    return *this + k;
+  }
+  // Part of the output-iterator interface, though the scan here never dereferences: nvcc would warn it is unused.
+#pragma nv_diag_suppress 177
+  __host__ __device__ RootRankOutput operator*() const
+  {
+    return *this;
+  }
+#pragma nv_diag_default 177
+
+  __device__ const RootRankOutput &operator=(const unsigned int rank) const
+  {
+    if (labels[i] == i)
+    {
+      ranks[i] = rank;
+    }
+    if (i == last)
+    {
+      *out_count = rank;
+    }
+    return *this;
+  }
+};
+
 } // namespace
 
 void LabelScratch::ensure(const std::size_t n_pixels)
@@ -243,7 +393,9 @@ void LabelScratch::ensure(const std::size_t n_pixels)
   assert(n_pixels <= static_cast<std::size_t>(INT_MAX));
   root_ranks.ensure(n_pixels);
   std::size_t bytes = 0;
-  CHECK_GPU(cub::DeviceScan::InclusiveSum(nullptr, bytes, root_ranks.data(), root_ranks.data(),
+  // Sized with gpu_label_islands' iterator types; nothing is dereferenced.
+  const auto flags = thrust::make_transform_iterator(thrust::make_counting_iterator(0U), IsRoot{nullptr});
+  CHECK_GPU(cub::DeviceScan::InclusiveSum(nullptr, bytes, flags, RootRankOutput{nullptr, nullptr, nullptr, 0U},
                                           static_cast<int>(n_pixels)));
   scan_storage.ensure(bytes);
 }
@@ -255,15 +407,31 @@ void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_
 
   const size_t n = n_y * n_x;
   assert(scratch.root_ranks.size() >= n);
-  launch_cooperative(converge_labels_kernel, n, stream, mask, n_y, n_x, labels, scratch.changed.data());
+  // Union-find: join the neighbouring masked pixels' trees, then point every masked pixel at its root.
+  assert(reinterpret_cast<std::uintptr_t>(mask) % alignof(uint4) == 0); // whole buffers: 256-byte aligned
+  const std::size_t groups = (n + mask_group - 1) / mask_group;
+  const auto union_find_grid =
+      static_cast<unsigned int>(std::min<std::size_t>((groups + block_size - 1) / block_size, union_find_max_blocks));
+  launch(merge_labels_kernel, union_find_grid, block_size, stream, mask, static_cast<unsigned int>(n_y),
+         static_cast<unsigned int>(n_x), labels);
+  launch(flatten_labels_kernel, union_find_grid, block_size, stream, mask, static_cast<unsigned int>(n), labels);
 
-  // Rank each component's root among the roots: an inclusive scan, in place.
+  // Rank each component's root among the roots: an inclusive scan of the root flags that keeps the count at the roots
+  // only, and the total in out_count.
   unsigned int *const ranks = scratch.root_ranks.data();
-  launch_per_element(mark_roots_kernel, n, stream, n, labels, ranks);
+  const auto root_flags = thrust::make_transform_iterator(thrust::make_counting_iterator(0U), IsRoot{labels});
+  const auto root_ranks_output = RootRankOutput{labels, ranks, out_count, static_cast<unsigned int>(n - 1)};
   std::size_t scan_bytes = scratch.scan_storage.size();
-  CHECK_GPU(cub::DeviceScan::InclusiveSum(scratch.scan_storage.data(), scan_bytes, ranks, ranks, static_cast<int>(n),
-                                          stream));
-  launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, ranks, out_count);
+  CHECK_GPU(cub::DeviceScan::InclusiveSum(scratch.scan_storage.data(), scan_bytes, root_flags, root_ranks_output,
+                                          static_cast<int>(n), stream));
+}
+
+void gpu_number_islands(const bool *const mask, const size_t n, unsigned int *const labels, const LabelScratch &scratch,
+                        cudaStream_t stream)
+{
+  assert(n > 0);
+  assert(scratch.root_ranks.size() >= n);
+  launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, scratch.root_ranks.data());
 }
 
 void gpu_init_labels(const bool *const mask, const size_t n, unsigned int *const labels, cudaStream_t stream)

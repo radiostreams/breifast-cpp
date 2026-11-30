@@ -38,12 +38,26 @@ struct ProfileRange
 };
 #endif
 
-/// Arrays that must outlive the registered copies: an input that is not C-contiguous or not of the expected dtype is
-/// first converted by numpy, into a temporary that lives here.
+/**
+ * \brief Arrays that must outlive the registered copies.
+ *
+ * An input that is not C-contiguous or not of the expected dtype is first converted by numpy, into a temporary that
+ * lives here.
+ */
 using KeepAlive = std::vector<pybind11::array>;
 
-/// An xtensor with the shape of `object`, allocated but not filled: the copy of its elements is registered in `copies`,
-/// to run later in parallel without the GIL. Moving the result keeps its buffer, which the copy targets.
+/**
+ * \brief An xtensor with the shape of `object`, allocated but not filled.
+ *
+ * The copy of its elements is registered in `copies`, to run later in parallel without the GIL. Moving the result keeps
+ * its buffer, which the copy targets.
+ *
+ * \param object      the Python array to copy from
+ * \param key         name of the input, for the error messages
+ * \param copies      [in,out] receives the registered copy of the elements
+ * \param keep_alive  [in,out] receives the array when numpy had to convert it, to keep the source alive
+ * \return the allocated, not yet filled, tensor
+ */
 template <typename T, size_t N, typename Tensor = xt::xtensor<T, N>>
 Tensor to_xtensor(const pybind11::object &object, const char *key, HostCopies &copies, KeepAlive &keep_alive)
 {
@@ -187,10 +201,41 @@ pybind11::object to_python_result(const ProcessPlaneResult &result)
   return out;
 }
 
-// Replaces breifast.py:1173-1192 (minus the prefetch, see plane_lot_dispatch.hpp's header comment):
-// `planes` is one entry per (interval, stokes) pair in the lot, `stokes_groups` is the shared
-// per-Stokes arrays those planes reference by index -- same two-level shape as process_plane_batch's
-// existing `stokes_groups` contract, just with the per-plane items pulled out to their own list.
+/**
+ * \brief Replaces breifast.py:1173-1192 (minus the prefetch, see plane_lot_dispatch.hpp's header comment).
+ *
+ * `planes` is one entry per (interval, stokes) pair in the lot, `stokes_groups` is the shared per-Stokes arrays those
+ * planes reference by index -- same two-level shape as process_plane_batch's existing `stokes_groups` contract, just
+ * with the per-plane items pulled out to their own list.
+ *
+ * \param planes                    list of plane dicts, one per (interval, stokes) pair in the lot
+ * \param stokes_groups             list of group dicts, the shared per-Stokes arrays the planes reference by index
+ * \param band_slices               list of band dicts (`start`, `stop`, `selfnoise_scale_factor`, `label`)
+ * \param baseline_flux_obj         2D baseline flux map the islands' boost is computed from; None means no boost
+ * \param subtract_mean             whether the group's mean image is subtracted in the weighted band image; ignored
+ *                                  when the group has none
+ * \param use_rms_noise_estimator   local RMS noise estimate when true, global MAD noise otherwise
+ * \param boxsize                   side of the local RMS noise box and of the postage-stamp window around each island
+ *                                  (stamp radius boxsize / 2), in pixels
+ * \param inner_boxsize             half-width of the block zeroed at the centre of each stamp, which is
+ *                                  (2 * inner_boxsize + 1)^2 pixels
+ * \param ddenoise_scaling_factor   factor on the DDE noise term added to the noise map
+ * \param full_bandwidth            full bandwidth, for the self-noise scaling
+ * \param reject_noise_threshold    pixels whose noise is above this multiple of the median noise are left out of the
+ *                                  image mask; 0 disables the filter
+ * \param histogram_detail          how many SNR histograms are filled: 0 none, 1 histogram 2 only, 2 or more all three
+ * \param max_sigma_bin             the SNR histograms cover -max_sigma_bin to +max_sigma_bin sigma in bins of 1 sigma
+ *                                  (2 * max_sigma_bin bins each)
+ * \param threshold                 detection threshold: a pixel is detected when abs(SNR) >= threshold
+ * \param save_stat_cubes           accepted for compatibility with the Python call; not used by the C++ code
+ * \param beam_size_enabled         whether each band gets a beam kernel, for the stamps' beam chi2
+ * \param fixed_beam_kernel_obj     2D array: a beam kernel used for every band; None builds a Gaussian one per band from
+ *                                  the weighted beam axes and position angle
+ * \param fixed_beam_halfsize       half-size of `fixed_beam_kernel_obj`
+ * \param num_threads               number of threads of the CPU path, `<= 0` means automatic
+ * \param use_gpu                   run on the GPU instead of the CPU
+ * \return one result dict per plane, in the order of `planes`
+ */
 pybind11::list process_lot(pybind11::list planes, pybind11::list stokes_groups, pybind11::list band_slices,
                            pybind11::object baseline_flux_obj, bool subtract_mean, bool use_rms_noise_estimator,
                            int boxsize, int inner_boxsize, float ddenoise_scaling_factor, float full_bandwidth,

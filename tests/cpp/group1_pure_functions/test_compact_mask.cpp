@@ -11,7 +11,14 @@ using Catch::Matchers::Equals;
 
 namespace
 {
-// The mask is a byte per value (0 or 1), reinterpreted as bool for the span.
+/**
+ * \brief Runs `compact_mask` on a byte mask.
+ *
+ * The mask is a byte per value (0 or 1), reinterpreted as bool for the span.
+ *
+ * \param mask  one byte per pixel, 0 or 1
+ * \return the indices of the nonzero entries of `mask`, in increasing order
+ */
 std::vector<size_t> run_compact(const std::vector<unsigned char> &mask)
 {
   std::vector<size_t> out(mask.size());

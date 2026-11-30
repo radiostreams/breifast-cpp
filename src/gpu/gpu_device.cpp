@@ -29,8 +29,11 @@ GpuDeviceSummary gpu_device_summary(int device_id)
 
 namespace
 {
-// The nix Python interpreter uses nix's glibc, which does not search the host driver
-// directories. Load libcuda explicitly so the static CUDA runtime can resolve it.
+/**
+ * \brief The nix Python interpreter uses nix's glibc, which does not search the host driver directories.
+ *
+ * Load libcuda explicitly so the static CUDA runtime can resolve it.
+ */
 void preload_cuda_driver()
 {
 #ifdef __linux__

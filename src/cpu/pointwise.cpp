@@ -8,7 +8,16 @@ namespace breifast::plane_lot::detail
 {
 namespace
 {
-// Shared loop of the two combine_noise_map variants: `base_at(i)` is the base noise of pixel i.
+/**
+ * \brief Shared loop of the two combine_noise_map variants.
+ *
+ * \param base_at           `base_at(i)` is the base noise of pixel i
+ * \param selfnoise_offset  self-noise offset map
+ * \param dde_noise         direction-dependent-effects noise map
+ * \param selfnoise_scale   factor of `selfnoise_offset`
+ * \param dde_scale         factor of `dde_noise`
+ * \param out_noise_map     [out] the noise map
+ */
 template <typename BaseAt>
 inline void combine_noise_map_loop(BaseAt base_at, std::span<const float> selfnoise_offset,
                                    std::span<const float> dde_noise, const float selfnoise_scale, const float dde_scale,

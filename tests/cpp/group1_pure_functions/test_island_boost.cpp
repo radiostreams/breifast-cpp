@@ -13,8 +13,12 @@ using Catch::Approx;
 
 namespace
 {
-// A 6x7 label image with three islands, and a baseline flux image, generated with numpy (default_rng seed 5: normal(0, 1)
-// with the values below 0.3 in magnitude replaced by 0.5).
+/**
+ * \brief A 6x7 label image with three islands, and a baseline flux image.
+ *
+ * The baseline is generated with numpy (default_rng seed 5: normal(0, 1) with the values below 0.3 in magnitude
+ * replaced by 0.5).
+ */
 constexpr size_t n_y = 6;
 constexpr size_t n_x = 7;
 

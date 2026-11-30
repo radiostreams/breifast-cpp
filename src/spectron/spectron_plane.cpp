@@ -19,13 +19,24 @@ inline double f32(double v)
   return static_cast<double>(static_cast<float>(v));
 }
 
-/// Python's round() of a float: half to even.
+/**
+ * \brief Python's round() of a float: half to even.
+ *
+ * \param v  the value to round
+ * \return the nearest integer to `v`
+ */
 inline long py_round(double v)
 {
   return static_cast<long>(std::nearbyint(v));
 }
 
-/// numpy's pairwise summation (as add.reduce does over a contiguous run), in T.
+/**
+ * \brief numpy's pairwise summation (as add.reduce does over a contiguous run), in T.
+ *
+ * \param a  the values
+ * \param n  number of values
+ * \return their sum
+ */
 template <typename T> T pairwise_sum(const T *a, size_t n)
 {
   if (n < 8)
@@ -54,7 +65,14 @@ template <typename T> T pairwise_sum(const T *a, size_t n)
   return pairwise_sum(a, n2) + pairwise_sum(a + n2, n - n2);
 }
 
-/// np.median of `v` (destroyed), in T: NaN if any NaN, the mean of the two middle values for an even count.
+/**
+ * \brief np.median of `v` (destroyed), in T.
+ *
+ * NaN if any NaN, the mean of the two middle values for an even count.
+ *
+ * \param v  [in,out] the values; reordered
+ * \return the median
+ */
 template <typename T> double np_median(std::vector<T> &v)
 {
   const size_t n = v.size();
@@ -72,14 +90,24 @@ template <typename T> double np_median(std::vector<T> &v)
   return static_cast<T>((lo + hi) / static_cast<T>(2));
 }
 
-/// np.nanmedian of `v` (destroyed): NaNs dropped first, NaN if nothing is left.
+/**
+ * \brief np.nanmedian of `v` (destroyed): NaNs dropped first, NaN if nothing is left.
+ *
+ * \param v  [in,out] the values; the NaNs are removed and the rest reordered
+ * \return the median
+ */
 template <typename T> double np_nanmedian(std::vector<T> &v)
 {
   v.erase(std::remove_if(v.begin(), v.end(), [](T x) { return std::isnan(x); }), v.end());
   return np_median(v);
 }
 
-/// np.std of float32 values (ddof 0), computed as numpy does: float32 pairwise sums.
+/**
+ * \brief np.std of float32 values (ddof 0), computed as numpy does: float32 pairwise sums.
+ *
+ * \param d  the values
+ * \return their standard deviation, NaN when there are none
+ */
 double np_std_f32(const std::vector<float> &d)
 {
   if (d.empty())
@@ -95,7 +123,14 @@ double np_std_f32(const std::vector<float> &d)
   return std::sqrt(pairwise_sum(sq.data(), sq.size()) / n);
 }
 
-/// Mean over the slice's usable bands of a (band, y, x) array, axis 0, as numpy computes it in T.
+/**
+ * \brief Mean over the slice's usable bands of a (band, y, x) array, axis 0, as numpy computes it in T.
+ *
+ * \param arr    the (band, y, x) array
+ * \param bands  the slice's usable bands
+ * \param npix   pixels per plane
+ * \param out    [out] the mean plane, resized to `npix`
+ */
 template <typename T>
 void band_mean(const BandArray<T> &arr, const std::vector<long> &bands, size_t npix, std::vector<double> &out)
 {
@@ -123,7 +158,9 @@ void band_mean_any(const BandArrayF &arr, const std::vector<long> &bands, size_t
     band_mean(arr.f32, bands, npix, out);
 }
 
-/// 4-connected labelling as scipy.ndimage.label: labels in raster order of each island's first pixel.
+/**
+ * \brief 4-connected labelling as scipy.ndimage.label: labels in raster order of each island's first pixel.
+ */
 struct Labels
 {
   std::vector<int32_t> lab;
@@ -188,8 +225,18 @@ void label4(const std::vector<uint8_t> &mask, long ny, long nx, Labels &out)
   out.n = n;
 }
 
-/// Gaussian kernel as cubes.create_multidimensional_gaussian_kernel(sigma, [size]*2, rotate, centred=True), odd size.
-/// `sigma_f32`: the sigmas came as a float32 array, so 2*sig**2 is computed in float32.
+/**
+ * \brief Gaussian kernel as cubes.create_multidimensional_gaussian_kernel(sigma, [size]*2, rotate, centred=True).
+ *
+ * The size is odd.
+ *
+ * \param size       side of the kernel
+ * \param sig0       sigma along the first axis
+ * \param sig1       sigma along the second axis
+ * \param rotate     rotation angle
+ * \param sigma_f32  the sigmas came as a float32 array, so 2*sig**2 is computed in float32
+ * \return the size x size kernel, row-major, normalised to unit sum
+ */
 std::vector<double> gaussian_kernel(long size, double sig0, double sig1, double rotate, bool sigma_f32)
 {
   const long h = size / 2;
@@ -228,7 +275,17 @@ std::vector<double> gaussian_kernel(long size, double sig0, double sig1, double 
   return k;
 }
 
-/// The (2h+1)^2 window of `plane` centred on (cy, cx), zeros outside: a slice of procres' zero-padded `padimg`.
+/**
+ * \brief The (2h+1)^2 window of `plane` centred on (cy, cx), zeros outside: a slice of procres' zero-padded `padimg`.
+ *
+ * \param plane  the (ny, nx) plane
+ * \param ny     rows of the plane
+ * \param nx     columns of the plane
+ * \param cy     row of the window's centre
+ * \param cx     column of the window's centre
+ * \param h      half size of the window
+ * \param out    [out] the window, row-major
+ */
 void stamp(const std::vector<float> &plane, long ny, long nx, long cy, long cx, long h, std::vector<float> &out)
 {
   const long w = 2 * h + 1;
@@ -252,7 +309,13 @@ double sign(double v)
   return v > 0 ? 1. : (v < 0 ? -1. : (v == 0 ? 0. : NaN));
 }
 
-/// Pearson correlation as np.corrcoef(a, b)[0, 1], clipped to [-1, 1].
+/**
+ * \brief Pearson correlation as np.corrcoef(a, b)[0, 1], clipped to [-1, 1].
+ *
+ * \param a  the first series
+ * \param b  the second series, as long as `a`
+ * \return the correlation coefficient
+ */
 double corrcoef(const std::vector<double> &a, const std::vector<double> &b)
 {
   const size_t n = a.size();
@@ -276,7 +339,14 @@ double corrcoef(const std::vector<double> &a, const std::vector<double> &b)
   return std::isnan(r) ? r : std::clamp(r, -1., 1.);
 }
 
-/// L1 dilation of `m` (w x w) by `k` steps, as scipy binary_dilation(m, iterations=k) with the default cross.
+/**
+ * \brief L1 dilation of `m` (w x w) by `k` steps, as scipy binary_dilation(m, iterations=k) with the default cross.
+ *
+ * \param m  the (w, w) mask, row-major
+ * \param w  side of the mask
+ * \param k  number of dilation steps
+ * \return the dilated mask
+ */
 std::vector<uint8_t> dilate_l1(const std::vector<uint8_t> &m, long w, long k)
 {
   const long big = 1L << 40;
@@ -307,9 +377,17 @@ std::vector<uint8_t> dilate_l1(const std::vector<uint8_t> &m, long w, long k)
   return out;
 }
 
-/// scipy.ndimage.uniform_filter1d(mode='constant', cval=0) along a line, as scipy computes it: a double running sum,
-/// updated by (in[i + size - 1] - in[i - 1]) / size, the window [i - size/2, i + size - 1 - size/2].
-/// `at(k)` reads input k of the line (0 outside), `put(k, v)` stores output k.
+/**
+ * \brief scipy.ndimage.uniform_filter1d(mode='constant', cval=0) along a line, as scipy computes it.
+ *
+ * A double running sum, updated by (in[i + size - 1] - in[i - 1]) / size, the window [i - size/2, i + size - 1 -
+ * size/2].
+ *
+ * \param length  number of points of the line
+ * \param size    width of the window
+ * \param at      `at(k)` reads input k of the line (0 outside)
+ * \param put     `put(k, v)` stores output k
+ */
 template <typename In, typename Out>
 void uniform_line(long length, long size, const In &at, const Out &put)
 {
@@ -327,9 +405,19 @@ void uniform_line(long length, long size, const In &at, const Out &put)
   }
 }
 
-/// breifast.make_noise_map(plane, boxsize, method='std') into `noise` (float32): sqrt(uniform_filter(plane^2)) over
-/// sqrt(uniform_filter(ones)), both filters as scipy runs them (axis 0, then axis 1, each pass stored in the array's
-/// type), then the median floor.
+/**
+ * \brief breifast.make_noise_map(plane, boxsize, method='std') into `noise` (float32).
+ *
+ * sqrt(uniform_filter(plane^2)) over sqrt(uniform_filter(ones)), both filters as scipy runs them (axis 0, then axis 1,
+ * each pass stored in the array's type), then the median floor.
+ *
+ * \param plane    the (ny, nx) plane
+ * \param ny       rows of the plane
+ * \param nx       columns of the plane
+ * \param box      boxsize
+ * \param noise    [out] the noise map (float32), resized to ny * nx
+ * \param scratch  [out] scratch buffer for the median; overwritten
+ */
 void make_noise_map_std(const std::vector<float> &plane, long ny, long nx, long box, std::vector<float> &noise,
                         std::vector<float> &scratch)
 {
@@ -391,7 +479,13 @@ void make_noise_map_std(const std::vector<float> &plane, long ny, long nx, long 
         v = med;
 }
 
-/// np.histogram(values, bins=arange(-M, M+1)) accumulated into `hist`.
+/**
+ * \brief np.histogram(values, bins=arange(-M, M+1)) accumulated into `hist`.
+ *
+ * \param hist  [in,out] the 2 * M bin counts
+ * \param v     the value to add; values outside [-M, M] are ignored
+ * \param M     half the number of bins
+ */
 inline void hist_add(std::vector<long> &hist, double v, long M)
 {
   if (!(v >= -M && v <= M))

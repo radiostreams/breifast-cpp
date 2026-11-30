@@ -47,7 +47,7 @@ struct Fixture
   GpuBandResult result;
   GpuPlaneInput plane;
   GpuBand band{.start = 0, .stop = 2};
-  // Declared after the buffers: destroyed first, it waits for their work.
+  /** \brief Declared after the buffers: destroyed first, it waits for their work. */
   Stream stream;
 
   Fixture(bool accept_value, bool use_rms)
@@ -82,7 +82,12 @@ struct Fixture
   }
 };
 
-// Replaces the accept mask, and points the plane input at the new buffer.
+/**
+ * \brief Replaces the accept mask, and points the band input at the new buffer.
+ *
+ * \param fixture  [in,out] the fixture whose accept mask is replaced
+ * \param mask     the new accept mask, one value per pixel
+ */
 void set_accept_mask(Fixture &fixture, const std::vector<bool> &mask)
 {
   fixture.accept_mask = upload(mask);
@@ -96,9 +101,9 @@ TEST_CASE("gpu_process_band runs the RMS noise stage and reports no detections",
   gpu_process_band(fixture.plane, fixture.band, fixture.workspace, fixture.result, fixture.stream);
   CHECK(fixture.result.label_count == 0U);
 
-  CHECK_THAT(download_scalar(fixture.result.rms_floor.data(), fixture.stream), WithinRel(1.F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
+  CHECK_THAT(download_scalar(fixture.result.rms_floor.data(), fixture.stream), WithinRel(1.F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
 
   const auto histogram = download(fixture.result.histogram0, fixture.stream);
   REQUIRE(histogram.size() == Fixture::histogram_bins);
@@ -114,8 +119,8 @@ TEST_CASE("gpu_process_band runs the MAD noise stage and reports no detections",
   gpu_process_band(fixture.plane, fixture.band, fixture.workspace, fixture.result, fixture.stream);
   CHECK(fixture.result.label_count == 0U);
 
-  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
-  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.4826F, 1e-6));
+  CHECK_THAT(download_scalar(fixture.result.global_mad.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
+  CHECK_THAT(download_scalar(fixture.result.median_noise.data(), fixture.stream), WithinRel(1.4826F, 1e-6F));
 }
 
 TEST_CASE("gpu_process_band reaches the detection stage", "[gpu][process_band]")
@@ -134,13 +139,14 @@ TEST_CASE("gpu_process_band reaches the detection stage", "[gpu][process_band]")
 
 namespace band_workspace_tests
 {
+using breifast::gpu::gpu_rms_noise_map_scratch_size;
 using breifast::gpu::GpuBandResult;
 using breifast::gpu::GpuBandWorkspace;
 using breifast::gpu::GpuPlaneInput;
 
 namespace
 {
-// A 64 x 128 plane. ensure only reads the sizes, so the pointers stay null.
+/** \brief A 64 x 128 plane. ensure only reads the sizes, so the pointers stay null. */
 constexpr std::size_t n_pixels = 64 * 128;
 
 GpuPlaneInput make_plane()
@@ -163,7 +169,7 @@ TEST_CASE("GpuBandWorkspace grows every buffer to what the plane needs", "[gpu][
   CHECK(workspace.noise_map.size() == n_pixels);
   CHECK(workspace.snr.size() == n_pixels);
   CHECK(workspace.mask.size() == n_pixels);
-  CHECK(workspace.row_sums.size() == n_pixels);
+  CHECK(workspace.rms_scratch.size() == gpu_rms_noise_map_scratch_size(64, 128, 5)); // make_plane()'s size and box
   CHECK(workspace.rms_map.size() == n_pixels);
   CHECK(workspace.labels.size() == n_pixels);
   CHECK(workspace.label_scratch.root_ranks.size() == n_pixels);

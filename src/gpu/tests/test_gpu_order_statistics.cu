@@ -46,8 +46,16 @@ float run_median(const std::vector<float> &values, bool abs_mode, float abs_scal
   return run_median(values, abs_mode, abs_scale, scratch);
 }
 
-// Same LCG as the Python reference and the CPU test, so both sides build bit-identical float32 inputs. Every value is an
-// integer in [-10000, 10000] divided by 64, which is exact in float32, and the 20001-value range forces many ties.
+/**
+ * \brief Same LCG as the Python reference and the CPU test, so both sides build bit-identical float32 inputs.
+ *
+ * Every value is an integer in [-10000, 10000] divided by 64, which is exact in float32, and the 20001-value range
+ * forces many ties.
+ *
+ * \param n     number of values
+ * \param seed  initial state of the LCG
+ * \return the `n` values
+ */
 std::vector<float> lcg_values(size_t n, uint32_t seed)
 {
   std::vector<float> values(n);

@@ -1,6 +1,6 @@
 /**
- * @file beam_kernel.hpp
- * @brief Shared Gaussian beam-kernel construction for the CPU and GPU host paths.
+ * \file beam_kernel.hpp
+ * \brief Shared Gaussian beam-kernel construction for the CPU and GPU host paths.
  */
 #pragma once
 
@@ -12,16 +12,17 @@
 namespace breifast
 {
 /**
- * @brief Build a centred, rotated, unit-sum-normalized 2D anisotropic Gaussian kernel.
+ * \brief Builds a centred, rotated, unit-sum-normalized 2D anisotropic Gaussian kernel.
  *
  * Specializes `cubes.py`'s `create_multidimensional_gaussian_kernel` for the `centred=True`, odd-square-size case
  * used for beam fitting: axis offsets run `-halfsize..halfsize`, are rotated CCW by `rotate` before evaluating the
  * Gaussian, and the result is normalized to sum to 1.
- * @param halfsize Kernel half-width; full size is `2*halfsize+1` on each axis.
- * @param sigma_major Gaussian sigma along the pre-rotation first axis.
- * @param sigma_minor Gaussian sigma along the pre-rotation second axis.
- * @param rotate Counter-clockwise rotation, in radians.
- * @return `(2*halfsize+1) x (2*halfsize+1)` kernel, normalized so its elements sum to 1.
+ *
+ * \param halfsize     kernel half-width; full size is `2*halfsize+1` on each axis
+ * \param sigma_major  Gaussian sigma along the pre-rotation first axis
+ * \param sigma_minor  Gaussian sigma along the pre-rotation second axis
+ * \param rotate       counter-clockwise rotation, in radians
+ * \return `(2*halfsize+1) x (2*halfsize+1)` kernel, normalized so its elements sum to 1
  */
 inline xt::xtensor<float, 2> build_gaussian_beam_kernel(long halfsize, float sigma_major, float sigma_minor,
                                                          float rotate)

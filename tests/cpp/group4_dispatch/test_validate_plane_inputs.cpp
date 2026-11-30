@@ -16,8 +16,11 @@ constexpr size_t n_channels = 2;
 constexpr size_t n_y = 4;
 constexpr size_t n_x = 5;
 
-// A consistent batch: two planes of 2 x 4 x 5 sharing one group, one band over both channels. Each section breaks one
-// thing; the shapes are all that matters, so the arrays are left uninitialised.
+/**
+ * \brief A consistent batch: two planes of 2 x 4 x 5 sharing one group, one band over both channels.
+ *
+ * Each section breaks one thing; the shapes are all that matters, so the arrays are left uninitialised.
+ */
 struct Batch
 {
   std::vector<PlaneBatchItem> items;

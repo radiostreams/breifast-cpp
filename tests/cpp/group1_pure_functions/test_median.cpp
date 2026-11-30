@@ -18,7 +18,15 @@ bool same_value(float a, float b)
   return (std::isnan(a) && std::isnan(b)) || a == b;
 }
 
-// Both helpers also run the radix version and require it to agree, so every value pinned below covers both.
+/**
+ * \brief Median of `values` with median_of, also checked against the radix version.
+ *
+ * Both helpers also run the radix version and require it to agree, so every value pinned below covers both.
+ *
+ * \param values  the values to take the median of
+ * \param scratch  reusable working buffer of median_of
+ * \return the median of `values`
+ */
 float median(const std::vector<float> &values, std::vector<float> &scratch)
 {
   const float nth = median_of<float>({values.data(), values.size()}, scratch);
@@ -55,8 +63,16 @@ TEST_CASE("median_of and median_of_abs pick the middle value for odd n and avera
 
 namespace
 {
-// Same LCG as the Python reference, so both sides build bit-identical float32 inputs. Every value is an integer in
-// [-10000, 10000] divided by 64, which is exact in float32, and the 20001-value range forces many ties.
+/**
+ * \brief Same LCG as the Python reference, so both sides build bit-identical float32 inputs.
+ *
+ * Every value is an integer in [-10000, 10000] divided by 64, which is exact in float32, and the 20001-value range
+ * forces many ties.
+ *
+ * \param n  number of values
+ * \param seed  initial state of the generator
+ * \return the `n` generated values
+ */
 std::vector<float> lcg_values(size_t n, uint32_t seed)
 {
   std::vector<float> values(n);

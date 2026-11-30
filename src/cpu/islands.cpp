@@ -1,6 +1,6 @@
 /**
- * @file islands.cpp
- * @brief Two-pass union-find implementation of label_islands().
+ * \file islands.cpp
+ * \brief Two-pass union-find implementation of label_islands().
  *
  * - Pass 1 walks the mask in raster order, assigning each `true` pixel a provisional label by looking at its
  *   already-visited up/left neighbors, and recording equivalences (via union-find) whenever two differently-labeled

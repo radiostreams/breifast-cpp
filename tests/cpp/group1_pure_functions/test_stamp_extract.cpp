@@ -14,7 +14,7 @@ namespace
 constexpr size_t n_y = 6;
 constexpr size_t n_x = 7;
 
-// plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see.
+/** \brief plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see. */
 const std::vector<float> plane = {
     100.F, 101.F, 102.F, 103.F, 104.F, 105.F, 106.F,
     110.F, 111.F, 112.F, 113.F, 114.F, 115.F, 116.F,

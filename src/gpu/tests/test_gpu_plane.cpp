@@ -27,7 +27,9 @@ constexpr std::size_t n_y = 3;
 constexpr std::size_t n_x = 4;
 constexpr std::size_t n_channels = 2;
 
-// A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+/**
+ * \brief A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+ */
 struct Plane
 {
   PlaneBatchItem item;
@@ -79,23 +81,23 @@ TEST_CASE("gpu_process_plane produces the expected plane result", "[gpu][integra
   CHECK(result.detections.peak_y()[0] == 0);
   CHECK(result.detections.peak_x()[0] == 0);
   CHECK(result.detections.island_size()[0] == 1);
-  CHECK_THAT(result.detections.flux()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.local_noise()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.local_noise_median_ratio()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.signal_to_noise()[0], WithinRel(1.F, 1e-6));
+  CHECK_THAT(result.detections.flux()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.local_noise()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.local_noise_median_ratio()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.signal_to_noise()[0], WithinRel(1.F, 1e-6F));
   CHECK_THAT(result.detections.signal_to_noise_rms()[0], WithinAbs(0.F, 1e-6));
   CHECK_THAT(result.detections.signal_to_noise_extended_box()[0], WithinRel(expected_extended_box_snr, 1e-6));
   CHECK_THAT(result.detections.signal_to_noise_local_mad()[0], WithinRel(1.0 / 1.4826, 1e-6));
-  CHECK_THAT(result.detections.signal_to_noise_global_mad()[0], WithinRel(1.F / 1.4826F, 1e-6));
-  CHECK_THAT(result.detections.self_noise()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.excess_noise_factor()[0], WithinRel(1.F, 1e-6));
+  CHECK_THAT(result.detections.signal_to_noise_global_mad()[0], WithinRel(1.F / 1.4826F, 1e-6F));
+  CHECK_THAT(result.detections.self_noise()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.excess_noise_factor()[0], WithinRel(1.F, 1e-6F));
   CHECK_THAT(result.detections.beam_chi2()[0], WithinAbs(0.F, 1e-6));
   CHECK_THAT(result.detections.boost()[0], WithinAbs(0.F, 1e-6));
 
   REQUIRE(result.min_sigma.has_value() == true);
   REQUIRE(result.max_sigma.has_value() == true);
-  CHECK_THAT(*result.min_sigma, WithinRel(1.F, 1e-6));
-  CHECK_THAT(*result.max_sigma, WithinRel(1.F, 1e-6));
+  CHECK_THAT(*result.min_sigma, WithinRel(1.F, 1e-6F));
+  CHECK_THAT(*result.max_sigma, WithinRel(1.F, 1e-6F));
   CHECK(result.histograms[2][6] == 1L);
   REQUIRE(result.median_noises.size() == 1);
   CHECK_THAT(result.median_noises[0], WithinRel(1.0, 1e-9));

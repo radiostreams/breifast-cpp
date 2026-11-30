@@ -29,7 +29,9 @@ __global__ void mask_or_kernel(const bool *accept_mask, size_t n_pixels, long ba
   }
 }
 
-// The weighted band image, stored as the first pass of its median reads it.
+/**
+ * \brief The weighted band image, stored as the first pass of its median reads it.
+ */
 struct WeightedBand
 {
   const float *cube;
@@ -41,8 +43,21 @@ struct WeightedBand
   long band_stop;
   float inv_band_size;
 
-  // Summed here rather than passed in, so that a captured CUDA graph replays for another plane's weights. Same
-  // sequential order as the host std::accumulate, so the same float.
+  /**
+   * \brief At least 4 blocks per SM (64 registers) for its radix pass.
+   *
+   * Left free, it took 98 registers and 2 blocks, too few warps to cover its loads.
+   */
+  static constexpr unsigned int min_blocks_per_sm = 4;
+
+  /**
+   * \brief Inverse of the sum of the weights of the band.
+   *
+   * Summed here rather than passed in, so that a captured CUDA graph replays for another plane's weights. Same
+   * sequential order as the host std::accumulate, so the same float.
+   *
+   * \return 1 / (sum of `weights[band_start, band_stop)`)
+   */
   __device__ float inv_weights_sum() const
   {
     float weights_sum = 0.F;

@@ -1,8 +1,10 @@
 /**
- * @file spectron_plane.hpp
- * @brief C++ port of process_plane() as it stands on breifast's spectron branch (ratt-ru/breifast,
- *        spectron-master-merge): one (interval, Stokes) plane, every band slice, island measurement and the
- *        spectral-variance moments, with the same results as the Python code.
+ * \file spectron_plane.hpp
+ * \brief C++ port of process_plane() as it stands on breifast's spectron branch (ratt-ru/breifast,
+ * spectron-master-merge).
+ *
+ * The port covers one (interval, Stokes) plane, every band slice, island measurement and the spectral-variance
+ * moments, with the same results as the Python code.
  *
  * The plane loop of upstream breifast (src/plane_lot_dispatch.*) ports the October 2026 master code. Spectron's
  * process_plane has grown a good deal since: usable-band gating, the noise-model and noise-scale terms, Stokes P, the
@@ -31,7 +33,9 @@
 namespace breifast::spectron
 {
 
-/// A (band, y, x) array whose planes are C-contiguous; `band_stride` is in elements, 0 for a broadcast band axis.
+/**
+ * \brief A (band, y, x) array whose planes are C-contiguous; `band_stride` is in elements, 0 for a broadcast band axis.
+ */
 template <typename T> struct BandArray
 {
   const T *data = nullptr;
@@ -46,7 +50,9 @@ template <typename T> struct BandArray
   }
 };
 
-/// A float32-or-float64 (band, y, x) array: numpy's dtype decides the arithmetic, so both are kept.
+/**
+ * \brief A float32-or-float64 (band, y, x) array: numpy's dtype decides the arithmetic, so both are kept.
+ */
 struct BandArrayF
 {
   BandArray<float> f32;
@@ -61,14 +67,21 @@ struct BandArrayF
   }
 };
 
-/// Opaque per-run store the binding keeps its C-contiguous copies of non-contiguous input images in.
+/**
+ * \brief Opaque per-run store the binding keeps its C-contiguous copies of non-contiguous input images in.
+ */
 struct InputCache;
 
-/// Per-run settings: the closure variables of process_plane that do not change from plane to plane.
+/**
+ * \brief Per-run settings: the closure variables of process_plane that do not change from plane to plane.
+ */
 struct Config
 {
-  /// C-contiguous copies of per-run input images that arrived with other memory layouts, made once per run
-  /// (see spectron_bindings.cpp). Lives and dies with the run's Config.
+  /**
+   * \brief C-contiguous copies of per-run input images that arrived with other memory layouts, made once per run.
+   *
+   * See spectron_bindings.cpp. Lives and dies with the run's Config.
+   */
   mutable std::shared_ptr<InputCache> input_cache;
 
   long ny = 0, nx = 0, nfreq = 0;
@@ -111,7 +124,9 @@ struct Config
   double dipole_radius = 0.;
 };
 
-/// Per-plane inputs. Arrays are indexed by the Stokes slot procres uses for this plane (Q's for P).
+/**
+ * \brief Per-plane inputs. Arrays are indexed by the Stokes slot procres uses for this plane (Q's for P).
+ */
 struct PlaneInputs
 {
   // (nfreq, ny, nx) float32 views of the plane's cube slots, modified in place as procres does
@@ -140,7 +155,9 @@ struct PlaneInputs
   const double *selfnoise_f64 = nullptr;
   const float *baseline_flux = nullptr; ///< float32
 
-  // per-plane beam (float32, one per band), when beam_size and no fixed beam
+  /**
+   * \brief Per-plane beam (float32, one per band), when beam_size and no fixed beam.
+   */
   std::vector<float> bmaj, bmin, bpa;
 
   std::vector<double> slice_threshold; ///< detection threshold in force per band slice (forward order)
@@ -149,8 +166,12 @@ struct PlaneInputs
   double *pb_ivar = nullptr;
   std::mutex *pb_ivar_lock = nullptr;
 
-  /// procres' spectral-variance accumulators, folded here (what process_plane_result does with variance_stats) so
-  /// that procres' main thread does not have to: per-Stokes slices except the maxima, which take every slot
+  /**
+   * \brief procres' spectral-variance accumulators, folded here so that procres' main thread does not have to.
+   *
+   * This is what process_plane_result does with variance_stats: per-Stokes slices except the maxima, which take every
+   * slot.
+   */
   struct Accumulators
   {
     double *spvar_sum = nullptr, *spskew_sum = nullptr, *spkurt_sum = nullptr; ///< (ny, nx)
@@ -165,7 +186,9 @@ struct PlaneInputs
   std::optional<Accumulators> accumulate;
 };
 
-/// What process_plane returns, minus what the caller already has.
+/**
+ * \brief What process_plane returns, minus what the caller already has.
+ */
 struct PlaneResult
 {
   bool returned_early = false; ///< no usable band: process_plane returned before the band loop
@@ -185,8 +208,11 @@ struct PlaneResult
   std::vector<double> sigma, sigma_ext, enf, beamchi2, psf_iso, psf_iso_x, psf_corr, dip_src, dip_mirror, dip_sep,
       localnoise, boost;
 
-  // nominal-threshold islands, by band label: (peak |sigma|, y, x) per island, flattened, the position being the
-  // first pixel in raster order at the peak (the tail calibration counts distinct positions)
+  /**
+   * \brief Nominal-threshold islands, by band label: (peak |sigma|, y, x) per island, flattened.
+   *
+   * The position is the first pixel in raster order at the peak (the tail calibration counts distinct positions).
+   */
   std::vector<std::pair<std::string, std::vector<double>>> nominal_peaks;
 
   // counters the caller adds to its own
@@ -202,12 +228,23 @@ struct PlaneResult
 };
 
 /**
- * @brief Process one plane exactly as spectron's process_plane does, from the point where the cube slice is loaded
- *        and the plane known to be gated in (the caller does the nonzero gate and the loading).
+ * \brief Processes one plane exactly as spectron's process_plane does.
+ *
+ * It starts from the point where the cube slice is loaded and the plane known to be gated in (the caller does the
+ * nonzero gate and the loading).
+ *
+ * \param config  the run's settings
+ * \param in      the plane's inputs; [in,out] the cube slots (and the accumulators, when set) are modified in place
+ * \param out     [out] the plane's result
  */
 void process_plane(const Config &config, PlaneInputs &in, PlaneResult &out);
 
-/// breifast.max_to_std_ratio(n), cached.
+/**
+ * \brief breifast.max_to_std_ratio(n), cached.
+ *
+ * \param n  the argument of breifast.max_to_std_ratio
+ * \return the ratio for `n`
+ */
 double max_to_std_ratio(long n);
 
 } // namespace breifast::spectron
