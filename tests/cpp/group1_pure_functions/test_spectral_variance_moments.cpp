@@ -1,4 +1,6 @@
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -10,6 +12,7 @@
 #include "cpu/channel_reductions.hpp"
 
 using breifast::plane_lot::detail::spectral_variance_moments;
+using breifast::plane_lot::detail::VarianceAccumulators;
 using Catch::Approx;
 using Catch::Matchers::Equals;
 
@@ -128,4 +131,56 @@ TEST_CASE("spectral_variance_moments leaves every sum at 0 when no channel is fl
   CHECK_THAT(sums.sum2, Equals(zeros));
   CHECK_THAT(sums.sum3, Equals(zeros));
   CHECK_THAT(sums.sum4, Equals(zeros));
+}
+
+TEST_CASE("spectral_variance_moments adds the plane into the run's accumulators", "[spectral_variance_moments]")
+{
+  // Two pixels, three channels: {1, 2}, {3, -1}, and a last channel that is NaN and flagged false, so the folding must
+  // happen in the pass of channel 1. Plane sums: v^2 {10, 5}, v^3 {28, 7}, v^4 {82, 17}.
+  constexpr size_t pixels = 2;
+  const std::vector<float> cube = {1.F, 2.F, 3.F, -1.F, std::numeric_limits<float>::quiet_NaN(),
+                                   std::numeric_limits<float>::quiet_NaN()};
+  const std::array<bool, 3> nonzero = {true, true, false};
+  std::vector<float> sum2(pixels), sum3(pixels), sum4(pixels);
+
+  // the accumulators already hold earlier planes
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::vector<double> run_sum2 = {100., 100.}, run_sum3 = {0., 0.}, run_sum4 = {1., 1.};
+  std::vector<std::int64_t> counts = {5, 5};
+  std::vector<double> max2 = {50., 1., nan, 0.}; // two slots
+  std::vector<double> max4 = {0., 100., 0., 0.};
+  std::vector<double> band_sum2(3 * pixels, 1.);
+  std::vector<std::int64_t> band_counts(3, 0);
+  VarianceAccumulators accumulators{.sum2 = run_sum2,
+                                    .sum3 = run_sum3,
+                                    .sum4 = run_sum4,
+                                    .counts = counts,
+                                    .max2 = max2,
+                                    .max4 = max4,
+                                    .n_slots = 2,
+                                    .band_sum2 = band_sum2,
+                                    .band_counts = band_counts};
+
+  spectral_variance_moments(cube, nonzero, pixels, sum2, sum3, sum4, accumulators);
+
+  // the plane's own sums are unchanged by the folding
+  CHECK_THAT(sum2, Equals(std::vector<float>{10.F, 5.F}));
+  CHECK_THAT(sum3, Equals(std::vector<float>{28.F, 7.F}));
+  CHECK_THAT(sum4, Equals(std::vector<float>{82.F, 17.F}));
+
+  CHECK_THAT(run_sum2, Equals(std::vector<double>{110., 105.}));
+  CHECK_THAT(run_sum3, Equals(std::vector<double>{28., 7.}));
+  CHECK_THAT(run_sum4, Equals(std::vector<double>{83., 18.}));
+  CHECK_THAT(counts, Equals(std::vector<std::int64_t>{7, 7}));
+
+  // max with the plane's sums, in every slot; a NaN stays NaN
+  CHECK(max2[0] == 50.);
+  CHECK(max2[1] == 5.);
+  CHECK(std::isnan(max2[2]));
+  CHECK(max2[3] == 5.);
+  CHECK_THAT(max4, Equals(std::vector<double>{82., 100., 82., 17.}));
+
+  // v^2 of each usable channel; the skipped channel is left alone
+  CHECK_THAT(band_sum2, Equals(std::vector<double>{2., 5., 10., 2., 1., 1.}));
+  CHECK_THAT(band_counts, Equals(std::vector<std::int64_t>{1, 1, 0}));
 }

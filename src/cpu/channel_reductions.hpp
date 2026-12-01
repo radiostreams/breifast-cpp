@@ -1,5 +1,7 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <span>
 
 namespace breifast::plane_lot::detail
@@ -42,6 +44,19 @@ void weighted_band_image(std::span<const float> cube, std::span<const float> wei
                          const float inv_weights_sum, const float inv_band_size, std::span<float> out_plane);
 
 /**
+ * \brief The run's spectral-variance accumulators, which spectral_variance_moments adds a plane into.
+ */
+struct VarianceAccumulators
+{
+  std::span<double> sum2, sum3, sum4;  ///< [in,out] [n_pixels] += the plane's sums of the powers
+  std::span<std::int64_t> counts;      ///< [in,out] [n_pixels] += number of usable channels
+  std::span<double> max2, max4;        ///< [in,out] [n_slots, n_pixels] max with the plane's sums of v^2 and v^4
+  size_t n_slots = 0;                  ///< number of slots of max2 and max4
+  std::span<double> band_sum2;         ///< [in,out] [n_channels, n_pixels] += v^2 of each usable channel
+  std::span<std::int64_t> band_counts; ///< [in,out] [n_channels] += 1 for each usable channel
+};
+
+/**
  * \brief Per-pixel sums of the second, third and fourth powers over the valid channels.
  *
  * `out_sum_k[p] = sum over channels c with nonzero_channels[c] of cube[c, p]^k`, k = 2, 3, 4.
@@ -54,9 +69,9 @@ void weighted_band_image(std::span<const float> cube, std::span<const float> wei
  * \param out_sum2          [out] `[n_pixels]` sums of the squares
  * \param out_sum3          [out] `[n_pixels]` sums of the cubes
  * \param out_sum4          [out] `[n_pixels]` sums of the fourth powers
+ * \param accumulators      [in,out] the run's accumulators to add the plane into (spectron), or nullopt
  */
-void spectral_variance_moments(std::span<const float> cube, std::span<const bool> nonzero_channels,
-                               const size_t n_pixels, std::span<float> out_sum2, std::span<float> out_sum3,
-                               std::span<float> out_sum4);
-
+void spectral_variance_moments(std::span<const float> cube, std::span<const bool> nonzero_channels, size_t n_pixels,
+                               std::span<float> out_sum2, std::span<float> out_sum3, std::span<float> out_sum4,
+                               const std::optional<VarianceAccumulators> &accumulators = std::nullopt);
 } // namespace breifast::plane_lot::detail
