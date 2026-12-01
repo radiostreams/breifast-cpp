@@ -1,3 +1,4 @@
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -9,6 +10,7 @@
 
 using breifast::plane_lot::detail::combine_noise_map_constant;
 using breifast::plane_lot::detail::combine_noise_map_rms;
+using breifast::plane_lot::detail::InverseVarianceSums;
 using breifast::plane_lot::detail::NoiseTerms;
 using Catch::Approx;
 using Catch::Matchers::Equals;
@@ -202,4 +204,80 @@ TEST_CASE("combine_noise_map combines every term", "[combine_noise_map]")
   combine_noise_map_constant(1.F, terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{2.5F}));
+}
+
+TEST_CASE("combine_noise_map adds the inverse variance and the model excess to the sums and writes band_iv",
+          "[combine_noise_map]")
+{
+  // selfnoise term 4 * 1 = 4, DDE term 1 * 2 = 2, model 6.
+  // Pixel 0: base 2, noise sqrt(4 + 4 + 2 + 6) = 4: iv = 1/4, model excess 1/4 * 12 = 3.
+  // Pixel 1: base 4, no other term, noise 4: iv = 1/16, model excess 0.
+  // Pixel 2: base 0, so no inverse variance although the noise is sqrt(12).
+  // Pixel 3: base 2, but a scale of 0 makes the noise 0: no inverse variance.
+  const std::vector<float> rms_values = {2.F, 4.F, 0.F, 2.F};
+  const std::vector<float> selfnoise_values = {1.F, 0.F, 1.F, 1.F};
+  const std::vector<float> dde_values = {2.F, 0.F, 2.F, 2.F};
+  const std::vector<double> model = {6., 0., 6., 6.};
+  const std::vector<double> scale = {1., 1., 1., 0.};
+  NoiseTerms terms{
+      .selfnoise_offset = selfnoise_values, .selfnoise_scale = 4.F, .dde_noise = dde_values, .dde_scale = 1.F};
+  terms.model = model;
+  terms.scale = scale;
+  // the sums already hold a previous slice's contribution
+  std::vector<double> inverse_variance(rms_values.size(), 1.);
+  std::vector<double> model_excess(rms_values.size(), 10.);
+  std::vector<double> band_iv(rms_values.size(), -1.);
+  std::vector<float> out_noise_map(rms_values.size(), -1.F);
+
+  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map,
+                        InverseVarianceSums{inverse_variance, model_excess, band_iv});
+
+  CHECK_THAT(out_noise_map, Equals(std::vector<float>{4.F, 4.F, std::sqrt(12.F), 0.F}));
+  CHECK_THAT(inverse_variance, Equals(std::vector<double>{1.25, 1.0625, 1., 1.}));
+  CHECK_THAT(model_excess, Equals(std::vector<double>{13., 10., 10., 10.}));
+  CHECK_THAT(band_iv, Equals(std::vector<double>{0.25, 0.0625, 0., 0.}));
+}
+
+TEST_CASE("combine_noise_map uses the band-model term in the model excess and accepts an empty band_iv",
+          "[combine_noise_map]")
+{
+  // Constant base 2; model term 0.5 * 8 + 0.25 * 8 = 6 from the band models; selfnoise and DDE terms 0.
+  // noise sqrt(4 + 6) = sqrt(10), iv = 1/4, model excess 1/4 * 6 = 1.5.
+  const std::vector<float> zeros(2, 0.F);
+  const std::vector<double> band_models = {8., 8., 8., 8.};
+  const std::vector<double> band_coefficients = {0.5, 0.25};
+  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  terms.band_models = band_models;
+  terms.band_coefficients = band_coefficients;
+  std::vector<double> inverse_variance(2, 0.);
+  std::vector<double> model_excess(2, 0.);
+  std::vector<float> out_noise_map(2, -1.F);
+
+  combine_noise_map_constant(2.F, terms, out_noise_map, InverseVarianceSums{inverse_variance, model_excess, {}});
+
+  CHECK_THAT(out_noise_map, Equals(std::vector<float>{std::sqrt(10.F), std::sqrt(10.F)}));
+  CHECK_THAT(inverse_variance, Equals(std::vector<double>{0.25, 0.25}));
+  CHECK_THAT(model_excess, Equals(std::vector<double>{1.5, 1.5}));
+}
+
+TEST_CASE("combine_noise_map leaves the sums unchanged where the noise is infinite", "[combine_noise_map]")
+{
+  // An infinite noise model makes the noise infinite: iv = 0, and the sums must not become 0 * inf = NaN.
+  const std::vector<float> rms_values = {2.F};
+  const std::vector<float> zeros(1, 0.F);
+  const std::vector<double> model = {std::numeric_limits<double>::infinity()};
+  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  terms.model = model;
+  std::vector<double> inverse_variance(1, 1.);
+  std::vector<double> model_excess(1, 10.);
+  std::vector<double> band_iv(1, -1.);
+  std::vector<float> out_noise_map(1, -1.F);
+
+  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map,
+                        InverseVarianceSums{inverse_variance, model_excess, band_iv});
+
+  CHECK(std::isinf(out_noise_map[0]));
+  CHECK_THAT(inverse_variance, Equals(std::vector<double>{1.}));
+  CHECK_THAT(model_excess, Equals(std::vector<double>{10.}));
+  CHECK_THAT(band_iv, Equals(std::vector<double>{0.}));
 }

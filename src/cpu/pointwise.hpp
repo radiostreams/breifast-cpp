@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <optional>
 #include <span>
 
 namespace breifast::plane_lot::detail
@@ -25,6 +26,19 @@ struct NoiseTerms
 };
 
 /**
+ * \brief Per-pixel sums of the inverse variance, filled by the noise-map combination for single-band slices.
+ *
+ * iv = 1 / base^2 (float) where the noise map is non-zero and finite and base > 0, else 0. `inverse_variance` and
+ * `model_excess` hold one value per pixel; `band_iv` too, or is empty.
+ */
+struct InverseVarianceSums
+{
+  std::span<double> inverse_variance; ///< [in,out] += iv
+  std::span<double> model_excess;     ///< [in,out] += iv * (selfnoise term + dde term + noise-model term)
+  std::span<double> band_iv;          ///< [out] iv itself, for the caller's per-band accumulator, or empty
+};
+
+/**
  * \brief Noise map from a local RMS map.
  *
  * The formula of NoiseTerms with `base = max(rms, rms_floor)`: pixels of `rms` below `rms_floor` are raised to it.
@@ -34,9 +48,11 @@ struct NoiseTerms
  * \param rms_floor      lower bound of the RMS
  * \param noise_terms    the other terms of the noise map
  * \param out_noise_map  [out] the noise map
+ * \param sums           [in,out] the inverse-variance sums to add to (single-band slices), or nullopt
  */
-void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, const NoiseTerms &noise_terms,
-                           std::span<float> out_noise_map);
+void combine_noise_map_rms(std::span<const float> rms, float rms_floor, const NoiseTerms &noise_terms,
+                           std::span<float> out_noise_map,
+                           const std::optional<InverseVarianceSums> &sums = std::nullopt);
 
 /**
  * \brief Noise map from one base noise for every pixel (the global MAD).
@@ -46,8 +62,10 @@ void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, co
  * \param base_noise     the noise shared by all the pixels
  * \param noise_terms    the other terms of the noise map
  * \param out_noise_map  [out] the noise map
+ * \param sums           [in,out] the inverse-variance sums to add to (single-band slices), or nullopt
  */
-void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map);
+void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
+                                const std::optional<InverseVarianceSums> &sums = std::nullopt);
 
 /**
  * \brief Linearly polarized intensity (Stokes P): `out = sqrt(q^2 + u^2)`, value by value.

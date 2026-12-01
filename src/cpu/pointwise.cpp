@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <optional>
 
 namespace breifast::plane_lot::detail
 {
@@ -14,9 +15,11 @@ namespace
  * \param base_at        `base_at(i)` is the base noise of pixel i
  * \param noise_terms    the other terms of the noise map
  * \param out_noise_map  [out] the noise map
+ * \param sums           [in,out] the inverse-variance sums to add to, or nullopt
  */
 template <typename BaseAt>
-inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms, std::span<float> out_noise_map)
+inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
+                                   const std::optional<InverseVarianceSums> &sums)
 {
   const size_t n_pixels = out_noise_map.size();
   const size_t n_bands = noise_terms.band_coefficients.size();
@@ -24,6 +27,8 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms
   assert(noise_terms.model.empty() || noise_terms.model.size() == n_pixels);
   assert(noise_terms.band_models.size() == n_bands * n_pixels);
   assert(noise_terms.scale.empty() || noise_terms.scale.size() == n_pixels);
+  assert(!sums || (sums->inverse_variance.size() == n_pixels && sums->model_excess.size() == n_pixels));
+  assert(!sums || sums->band_iv.empty() || sums->band_iv.size() == n_pixels);
 
   float *const __restrict out = out_noise_map.data();
   const float *const __restrict selfnoise = noise_terms.selfnoise_offset.data();
@@ -36,8 +41,9 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
   {
     const float base = base_at(i_pixel);
-    const float sum = base * base * base_factor + noise_terms.selfnoise_scale * selfnoise[i_pixel] +
-                      noise_terms.dde_scale * dde[i_pixel];
+    const float dde_term = noise_terms.dde_scale * dde[i_pixel];
+    const float selfnoise_term = noise_terms.selfnoise_scale * selfnoise[i_pixel];
+    const float sum = base * base * base_factor + selfnoise_term + dde_term;
 
     double model_term = 0.;
     if (n_bands)
@@ -58,23 +64,41 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms
       noise *= scale[i_pixel];
     }
 
-    out[i_pixel] = static_cast<float>(noise);
+    const auto result = static_cast<float>(noise);
+    out[i_pixel] = result;
+
+    if (sums.has_value())
+    {
+      const double inverse_variance =
+          (result != 0.F && std::isfinite(result) && base > 0.F) ? static_cast<double>(1.F / (base * base)) : 0.;
+
+      if (!sums->band_iv.empty())
+      {
+        sums->band_iv[i_pixel] = inverse_variance;
+      }
+      if (inverse_variance != 0.)
+      {
+        sums->inverse_variance[i_pixel] += inverse_variance;
+        sums->model_excess[i_pixel] += inverse_variance * (static_cast<double>(selfnoise_term) + dde_term + model_term);
+      }
+    }
   }
 }
 } // namespace
 
 void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, const NoiseTerms &noise_terms,
-                           std::span<float> out_noise_map)
+                           std::span<float> out_noise_map, const std::optional<InverseVarianceSums> &sums)
 {
   assert(rms.size() == out_noise_map.size());
   const float *const __restrict rms_ptr = rms.data();
   combine_noise_map_loop([&](size_t i_pixel) { return std::max(rms_ptr[i_pixel], rms_floor); }, noise_terms,
-                         out_noise_map);
+                         out_noise_map, sums);
 }
 
-void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map)
+void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
+                                const std::optional<InverseVarianceSums> &sums)
 {
-  combine_noise_map_loop([&](size_t) { return base_noise; }, noise_terms, out_noise_map);
+  combine_noise_map_loop([&](size_t) { return base_noise; }, noise_terms, out_noise_map, sums);
 }
 
 void linear_polarized_intensity(std::span<const float> q, std::span<const float> u, std::span<float> out)
