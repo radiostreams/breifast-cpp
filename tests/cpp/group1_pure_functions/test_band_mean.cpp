@@ -1,0 +1,115 @@
+#include <cmath>
+#include <limits>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_template_test_macros.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <xtensor/containers/xtensor.hpp>
+
+#include "cpu/channel_reductions.hpp"
+
+using breifast::plane_lot::detail::band_mean;
+using Catch::Approx;
+
+namespace
+{
+constexpr size_t n_pixels = 7;
+
+/**
+ * \brief Runs band_mean on a channel-major array, `out` prefilled with `prefill` like per-thread scratch.
+ *
+ * \param band_array  `[usable.size(), n_pixels]` values, channel major
+ * \param usable      one flag per channel
+ * \param band_start  first channel of the band
+ * \param band_stop   one past the last channel of the band
+ * \param prefill     value every element of `out` starts with
+ * \return the mean plane
+ */
+template <typename T>
+std::vector<double> run_band_mean(const std::vector<T> &band_array, const xt::xtensor<bool, 1> &usable, long band_start,
+                                  long band_stop, double prefill = 0.)
+{
+  std::vector<double> out(n_pixels, prefill);
+  band_mean<T>(band_array, {usable.data(), usable.size()}, n_pixels, band_start, band_stop, out);
+  return out;
+}
+
+/**
+ * \brief Six channels of `n_pixels`: channels 0, 1 and 5 hold NaN, channels 2, 3 and 4 hold small integers.
+ */
+template <typename T> std::vector<T> poisoned_array()
+{
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  return {
+      nan, nan, nan, nan, nan, nan, nan, // 0: outside the band
+      nan, nan, nan, nan, nan, nan, nan, // 1: not usable
+      1,   2,   3,   -4,  5,   0,   100, // 2
+      4,   -2,  6,   -4,  7,   0,   -50, // 3
+      -2,  9,   0,   -4,  8,   0,   25,  // 4
+      nan, nan, nan, nan, nan, nan, nan, // 5: not usable
+  };
+}
+} // namespace
+
+TEMPLATE_TEST_CASE("band_mean averages the usable channels of the band only", "[band_mean]", float, double)
+{
+  // Band [1, 6) with usable channels 2, 3 and 4. Channel 0 is usable but outside the band; channels 1 and 5 are in the
+  // band but not usable. All three hold NaN, so reading any of them would make every pixel NaN.
+  const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
+  const auto array = poisoned_array<TestType>();
+
+  const auto out = run_band_mean(array, usable, 1, 6);
+
+  const std::vector<double> sums = {3., 9., 9., -12., 20., 0., 75.};
+  REQUIRE(out.size() == n_pixels);
+  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+  {
+    INFO("pixel " << i_pixel);
+    CHECK(out[i_pixel] == Approx(sums[i_pixel] / 3.).epsilon(1e-15));
+  }
+}
+
+TEMPLATE_TEST_CASE("band_mean on a single usable channel returns that channel exactly", "[band_mean]", float, double)
+{
+  const xt::xtensor<bool, 1> usable = {false, false, false, true, false, false};
+  const auto array = poisoned_array<TestType>();
+
+  const auto out = run_band_mean(array, usable, 1, 6);
+
+  REQUIRE(out.size() == n_pixels);
+  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+  {
+    INFO("pixel " << i_pixel);
+    CHECK(out[i_pixel] == static_cast<double>(array[3 * n_pixels + i_pixel]));
+  }
+}
+
+TEMPLATE_TEST_CASE("band_mean overwrites the stale values of out", "[band_mean]", float, double)
+{
+  const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
+  const auto array = poisoned_array<TestType>();
+
+  const auto from_nan = run_band_mean(array, usable, 1, 6, std::numeric_limits<double>::quiet_NaN());
+  const auto from_garbage = run_band_mean(array, usable, 1, 6, 1.0e300);
+  const auto from_zero = run_band_mean(array, usable, 1, 6, 0.);
+
+  CHECK(from_nan == from_zero);
+  CHECK(from_garbage == from_zero);
+}
+
+TEST_CASE("band_mean keeps the double precision of a double array", "[band_mean]")
+{
+  // 1 + 2^-40 is not representable in float: a float accumulator or cast would round the mean to 1.
+  const double value = 1. + std::ldexp(1., -40);
+  std::vector<double> array(2 * n_pixels, value);
+  const xt::xtensor<bool, 1> usable = {true, true};
+
+  const auto out = run_band_mean(array, usable, 0, 2);
+
+  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+  {
+    INFO("pixel " << i_pixel);
+    CHECK(out[i_pixel] == value);
+  }
+}

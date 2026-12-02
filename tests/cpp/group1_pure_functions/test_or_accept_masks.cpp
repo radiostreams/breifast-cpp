@@ -27,10 +27,11 @@ struct Result
  * \param band_start  first channel of the band
  * \param band_stop  one past the last channel of the band
  * \param prefill  value every element of `out_mask` starts with
+ * \param usable  one flag per channel, or empty to use every channel
  * \return whether any pixel is set, and the output mask as a string of '0' and '1'
  */
 Result run_or_accept_masks(const std::vector<std::string> &channels, long band_start, long band_stop,
-                           bool prefill = false)
+                           bool prefill = false, const xt::xtensor<bool, 1> &usable = {})
 {
   const size_t n_pixels = channels.front().size();
   xt::xtensor<bool, 1> accept_mask;
@@ -49,7 +50,7 @@ Result run_or_accept_masks(const std::vector<std::string> &channels, long band_s
   out_mask.fill(prefill);
 
   const bool any = or_accept_masks({accept_mask.data(), accept_mask.size()}, n_pixels, band_start, band_stop,
-                                   {out_mask.data(), out_mask.size()});
+                                   {out_mask.data(), out_mask.size()}, {usable.data(), usable.size()});
 
   std::string mask;
   for (size_t i = 0; i < n_pixels; ++i)
@@ -123,4 +124,34 @@ TEST_CASE("or_accept_masks sees a true pixel in the last channel and the last pi
 
   CHECK(result.any);
   CHECK_THAT(result.mask, Equals("000000000000000000000000000000001"));
+}
+
+TEST_CASE("or_accept_masks skips the channels that are not usable", "[or_accept_masks]")
+{
+  // Band [0, 5) with usable channels 1 and 3 only. Channels 0 (the first of the band), 2 (a gap) and 4 (the last) are
+  // all true: any of them leaking in would set every pixel.
+  const std::vector<std::string> channels = {
+      "1111111111111111111", "1000000001000000000", "1111111111111111111", "0000100000000000001", "1111111111111111111",
+  };
+
+  const auto result = run_or_accept_masks(channels, 0, 5, true, {false, true, false, true, false});
+
+  CHECK(result.any);
+  CHECK_THAT(result.mask, Equals("1000100001000000001"));
+}
+
+TEST_CASE("or_accept_masks returns false and an all-false mask when no channel of the band is usable",
+          "[or_accept_masks]")
+{
+  // Channel 0 is usable but outside the band [1, 3), whose channels are true but not usable. out_mask starts all true.
+  const std::vector<std::string> channels = {
+      "1111111111111111",
+      "1111111111111111",
+      "1111111111111111",
+  };
+
+  const auto result = run_or_accept_masks(channels, 1, 3, true, {true, false, false});
+
+  CHECK_FALSE(result.any);
+  CHECK_THAT(result.mask, Equals("0000000000000000"));
 }

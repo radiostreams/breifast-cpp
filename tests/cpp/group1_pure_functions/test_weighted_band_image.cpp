@@ -1,9 +1,11 @@
+#include <cmath>
 #include <limits>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_vector.hpp>
+#include <xtensor/containers/xtensor.hpp>
 
 #include "cpu/channel_reductions.hpp"
 
@@ -70,20 +72,26 @@ const std::vector<float> weights = {0.5F, 1.F, 2.F, 1.5F};
  * \param band_start  first channel of the band
  * \param band_stop  one past the last channel of the band
  * \param prefill  value every element of `out_plane` starts with
+ * \param usable  one flag per channel, or empty to use every channel; the sums run over the usable channels
  * \return the weighted band image
  */
-std::vector<float> run_weighted_band_image(const std::vector<float> &cube_values,
-                                           const std::vector<float> &mean_values, long band_start, long band_stop,
-                                           float prefill = 0.F)
+std::vector<float> run_weighted_band_image(const std::vector<float> &cube_values, const std::vector<float> &mean_values,
+                                           long band_start, long band_stop, float prefill = 0.F,
+                                           const xt::xtensor<bool, 1> &usable = {})
 {
   float weights_sum = 0.F;
+  long n_used = 0;
   for (long c = band_start; c < band_stop; ++c)
   {
-    weights_sum += weights[c];
+    if (usable.size() == 0 || usable(c))
+    {
+      weights_sum += weights[c];
+      ++n_used;
+    }
   }
   std::vector<float> out_plane(n_pixels, prefill);
   weighted_band_image(cube_values, weights, mean_values, n_pixels, band_start, band_stop, 1.F / weights_sum,
-                      1.F / static_cast<float>(band_stop - band_start), out_plane);
+                      1.F / static_cast<float>(n_used), out_plane, {usable.data(), usable.size()});
   return out_plane;
 }
 } // namespace
@@ -144,4 +152,36 @@ TEST_CASE("weighted_band_image overwrites the stale values of out_plane", "[weig
 
   CHECK_THAT(from_nan, Equals(from_zero));
   CHECK_THAT(from_garbage, Equals(from_zero));
+}
+
+TEST_CASE("weighted_band_image skips the channels that are not usable", "[weighted_band_image]")
+{
+  // Band [0, 4) with usable channels 1 and 3 only. Channels 0 (the first of the band) and 2 hold NaN in the cube and in
+  // the mean image, so reading either would make the pixel NaN.
+  const xt::xtensor<bool, 1> usable = {false, true, false, true};
+  std::vector<float> poisoned_cube = cube;
+  std::vector<float> poisoned_mean = mean_image;
+  for (const size_t c : {0UL, 2UL})
+  {
+    for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+    {
+      poisoned_cube[c * n_pixels + i_pixel] = std::numeric_limits<float>::quiet_NaN();
+      poisoned_mean[c * n_pixels + i_pixel] = std::numeric_limits<float>::quiet_NaN();
+    }
+  }
+
+  const auto out_plane = run_weighted_band_image(poisoned_cube, poisoned_mean, 0, 4, 0.F, usable);
+
+  // Reference in double over channels 1 and 3: sum(cube * w) / sum(w) - sum(mean) / 2.
+  const double weights_sum = double(weights[1]) + double(weights[3]);
+  REQUIRE(out_plane.size() == n_pixels);
+  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+  {
+    const double weighted =
+        double(cube[n_pixels + i_pixel]) * weights[1] + double(cube[3 * n_pixels + i_pixel]) * weights[3];
+    const double mean = double(mean_image[n_pixels + i_pixel]) + double(mean_image[3 * n_pixels + i_pixel]);
+    const double expected = weighted / weights_sum - mean / 2.;
+    INFO("pixel " << i_pixel);
+    CHECK(out_plane[i_pixel] == Approx(expected).epsilon(1e-5).margin(1e-6));
+  }
 }

@@ -8,26 +8,30 @@ namespace breifast::plane_lot::detail
 {
 
 /**
- * \brief ORs the accept masks of the channels `[band_start, band_stop)`, and tells whether any pixel ends up true.
+ * \brief ORs the accept masks of the usable channels of `[band_start, band_stop)`, and tells whether any pixel ends up
+ * true.
  *
- * Copies the first channel into `out_mask` and ORs the others, so it writes `out_mask` completely.
+ * Copies the first usable channel into `out_mask` and ORs the others, so it writes `out_mask` completely (all false
+ * when the band has no usable channel).
  *
  * \param accept_mask  `[n_channels, n_pixels]` bools, channel major
  * \param n_pixels     number of pixels per channel
  * \param band_start   first channel of the band
  * \param band_stop    one past the last channel of the band
  * \param out_mask     [out] `[n_pixels]` bools
+ * \param usable       one flag per channel, indexed by the absolute channel, or empty to use every channel
  * \return true when any pixel of `out_mask` is true
  */
 bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, const long band_start,
-                     const long band_stop, std::span<bool> out_mask);
+                     const long band_stop, std::span<bool> out_mask, std::span<const bool> usable = {});
 
 /**
- * \brief Weighted mean of the band's channels, minus their mean image when one is given.
+ * \brief Weighted mean of the band's usable channels, minus their mean image when one is given.
  *
- * `out[p] = sum_c cube[c, p] * weights[c] * inv_weights_sum - sum_c mean_image[c, p] * inv_band_size`.
- * The first channel assigns and the others add, and the mean term follows each channel's value, so the rounding is the
- * same as a per-pixel loop over the channels. Writes `out_plane` completely.
+ * `out[p] = sum_c cube[c, p] * weights[c] * inv_weights_sum - sum_c mean_image[c, p] * inv_band_size`, c over the
+ * usable channels of `[band_start, band_stop)`. The first usable channel assigns and the others add, and the mean term
+ * follows each channel's value, so the rounding is the same as a per-pixel loop over the channels. Writes `out_plane`
+ * completely.
  *
  * \param cube              `[n_channels, n_pixels]` values, channel major
  * \param weights           one weight per channel, indexed by the absolute channel
@@ -35,13 +39,33 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, c
  * \param n_pixels          number of pixels per channel
  * \param band_start        first channel of the band
  * \param band_stop         one past the last channel of the band
- * \param inv_weights_sum   1 / sum of the band's weights
- * \param inv_band_size     1 / number of channels of the band
+ * \param inv_weights_sum   1 / sum of the weights of the band's usable channels
+ * \param inv_band_size     1 / number of usable channels of the band
  * \param out_plane         [out] `[n_pixels]` weighted band image
+ * \param usable            one flag per channel, indexed by the absolute channel, or empty to use every channel; the
+ *                          band needs at least one usable channel
  */
 void weighted_band_image(std::span<const float> cube, std::span<const float> weights, std::span<const float> mean_image,
                          const size_t n_pixels, const long band_start, const long band_stop,
-                         const float inv_weights_sum, const float inv_band_size, std::span<float> out_plane);
+                         const float inv_weights_sum, const float inv_band_size, std::span<float> out_plane,
+                         std::span<const bool> usable = {});
+
+/**
+ * \brief Mean over the usable channels of `[band_start, band_stop)` of a `[n_channels, n_pixels]` array.
+ *
+ * Adds the channels in order into `out`, in double, then multiplies by 1 / number of usable channels. Writes `out`
+ * completely. Instantiated for float and double.
+ *
+ * \param band_array  `[n_channels, n_pixels]` values, channel major
+ * \param usable      one flag per channel, indexed by the absolute channel; the band needs at least one usable channel
+ * \param n_pixels    number of pixels per channel
+ * \param band_start  first channel of the band
+ * \param band_stop   one past the last channel of the band
+ * \param out         [out] `[n_pixels]` means
+ */
+template <typename T>
+void band_mean(std::span<const T> band_array, std::span<const bool> usable, const size_t n_pixels,
+               const long band_start, const long band_stop, std::span<double> out);
 
 /**
  * \brief The run's spectral-variance accumulators, which spectral_variance_moments adds a plane into.
