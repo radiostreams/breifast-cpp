@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <span>
 
 namespace breifast::plane_lot::detail
 {
@@ -14,5 +15,13 @@ namespace breifast::plane_lot::detail
  * \return true when any value is true
  */
 bool any_true(const bool *values, size_t n);
+
+/**
+ * \brief Whether `values` holds at least one finite value; stops at the first one.
+ *
+ * \param values  the values, e.g. one channel of a cube
+ * \return true if any value is finite
+ */
+bool any_finite(std::span<const float> values);
 
 } // namespace breifast::plane_lot::detail

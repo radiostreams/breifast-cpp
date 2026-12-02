@@ -202,6 +202,7 @@ bench = executable(
 )
 
 test_breifast_core_sources = cpu_sources + [
+  'tests/cpp/group1_pure_functions/test_any_finite.cpp',
   'tests/cpp/group1_pure_functions/test_build_gaussian_beam_kernel.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_rms_noise_map.cpp',
@@ -216,6 +217,7 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_stamp_donut_stats.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_beam_chi2.cpp',
   'tests/cpp/group1_pure_functions/test_label_islands.cpp',
+  'tests/cpp/group1_pure_functions/test_linear_polarized_intensity.cpp',
   'tests/cpp/group1_pure_functions/test_island_boost.cpp',
   'tests/cpp/group1_pure_functions/test_median.cpp',
   'tests/cpp/group1_pure_functions/test_host_copies.cpp',
