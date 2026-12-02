@@ -8,6 +8,7 @@
  * - Pass 2 resolves every pixel's provisional label to its canonical union-find root and compacts the (possibly sparse)
  *   root values into a dense `1..count` range.
  */
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <numeric>
@@ -168,5 +169,23 @@ float island_boost(std::span<const size_t> labels, std::span<const float> baseli
   assert(ratio.size() > 0);
   const auto max_abs_index = xt::argmax(xt::abs(ratio))();
   return ratio(max_abs_index);
+}
+
+size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
+                              size_t cell_max, std::span<std::int32_t> out_cell_counts)
+{
+  assert(cell_size > 0);
+  const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
+
+  std::fill(out_cell_counts.begin(), out_cell_counts.end(), 0);
+  for (const auto &peak : peaks)
+  {
+    const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
+    const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
+    assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < out_cell_counts.size());
+    ++out_cell_counts[cell_y * n_cells_x + cell_x];
+  }
+  return static_cast<size_t>(std::ranges::count_if(out_cell_counts, [&](std::int32_t count)
+                                                   { return static_cast<size_t>(count) > cell_max; }));
 }
 } // namespace breifast::islands

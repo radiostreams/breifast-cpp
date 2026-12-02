@@ -7,6 +7,7 @@
  */
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <xtensor/containers/xtensor.hpp>
@@ -81,4 +82,20 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
  */
 float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_y, size_t n_x,
                    size_t label, float flux);
+
+/**
+ * \brief Counts the islands whose bounding-box centre falls in each `cell_size x cell_size` cell of the plane.
+ *
+ * The cell of an island is `((y_begin + y_end) / 2 / cell_size, (x_begin + x_end) / 2 / cell_size)`. Writes
+ * `out_cell_counts` completely.
+ *
+ * \param peaks            the islands, from label_islands()
+ * \param n_x              number of columns of the plane
+ * \param cell_size        side of a cell, in pixels
+ * \param cell_max         a cell with more islands than this is flooded
+ * \param out_cell_counts  [out] `[ceil(n_y / cell_size), ceil(n_x / cell_size)]` counts, row major
+ * \return the number of flooded cells
+ */
+size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
+                              size_t cell_max, std::span<std::int32_t> out_cell_counts);
 } // namespace breifast::islands

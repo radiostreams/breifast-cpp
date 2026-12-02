@@ -1,3 +1,6 @@
+#include <cstdint>
+#include <vector>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -271,4 +274,76 @@ TEST_CASE("label_islands reports each island's bounding box, end exclusive", "[l
   CHECK(single.y_end == 4);
   CHECK(single.x_begin == 4);
   CHECK(single.x_end == 5);
+}
+
+namespace
+{
+/**
+ * \brief An island known only by its bounding box, end exclusive.
+ */
+IslandLabels::PeakInfo island_with_box(size_t y_begin, size_t y_end, size_t x_begin, size_t x_end)
+{
+  IslandLabels::PeakInfo peak;
+  peak.y_begin = y_begin;
+  peak.y_end = y_end;
+  peak.x_begin = x_begin;
+  peak.x_end = x_end;
+  return peak;
+}
+
+// A 9 x 10 plane with cells of 4 is a 3 x 3 grid whose last row and last column of cells are partial.
+constexpr size_t cells_n_x = 10;
+constexpr size_t cell_size = 4;
+constexpr size_t n_cells = 3 * 3;
+} // namespace
+
+TEST_CASE("count_islands_per_cell counts the islands of each cell and the flooded cells", "[count_islands_per_cell]")
+{
+  // Bounding-box centres (y, x) and their cells: (0, 0), (2, 3) and (3, 1) in cell (0, 0); (1, 9) in the partial
+  // column, cell (0, 2); (8, 9) in the partial corner, cell (2, 2).
+  const std::vector<IslandLabels::PeakInfo> peaks = {
+      island_with_box(0, 1, 0, 1),  island_with_box(1, 3, 2, 4), island_with_box(0, 2, 9, 10),
+      island_with_box(8, 9, 8, 10), island_with_box(3, 4, 1, 2),
+  };
+  std::vector<std::int32_t> counts(n_cells, 0);
+
+  const size_t n_flooded = count_islands_per_cell(peaks, cells_n_x, cell_size, 2, counts);
+
+  CHECK(counts == std::vector<std::int32_t>{3, 0, 1, 0, 0, 0, 0, 0, 1});
+  CHECK(n_flooded == 1); // only cell (0, 0) has more than 2 islands
+  CHECK(count_islands_per_cell(peaks, cells_n_x, cell_size, 0, counts) == 3);
+}
+
+TEST_CASE("count_islands_per_cell puts an island in the cell of its bounding-box centre", "[count_islands_per_cell]")
+{
+  // The box starts in cell (0, 0) and spans rows 2..6, columns 2..7: its centre (4, 5) is in cell (1, 1).
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(2, 7, 2, 8)};
+  std::vector<std::int32_t> counts(n_cells, 0);
+
+  count_islands_per_cell(peaks, cells_n_x, cell_size, 0, counts);
+
+  CHECK(counts == std::vector<std::int32_t>{0, 0, 0, 0, 1, 0, 0, 0, 0});
+}
+
+TEST_CASE("count_islands_per_cell overwrites the stale values of out_cell_counts", "[count_islands_per_cell]")
+{
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(0, 1, 0, 1), island_with_box(8, 9, 8, 10)};
+  std::vector<std::int32_t> from_zero(n_cells, 0);
+  std::vector<std::int32_t> from_garbage(n_cells, 1000);
+
+  const size_t n_from_zero = count_islands_per_cell(peaks, cells_n_x, cell_size, 0, from_zero);
+  const size_t n_from_garbage = count_islands_per_cell(peaks, cells_n_x, cell_size, 0, from_garbage);
+
+  CHECK(from_garbage == from_zero);
+  CHECK(n_from_garbage == n_from_zero);
+}
+
+TEST_CASE("count_islands_per_cell without islands gives empty cells and no flooded cell", "[count_islands_per_cell]")
+{
+  std::vector<std::int32_t> counts(n_cells, 5);
+
+  const size_t n_flooded = count_islands_per_cell({}, cells_n_x, cell_size, 0, counts);
+
+  CHECK(counts == std::vector<std::int32_t>(n_cells, 0));
+  CHECK(n_flooded == 0);
 }
