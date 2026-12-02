@@ -29,6 +29,8 @@ struct IslandLabels
     float local_noise = std::numeric_limits<float>::lowest();
     std::pair<size_t, size_t> coordinates;
     size_t island_size = 0;
+    size_t y_begin = 0, y_end = 0; ///< rows of the bounding box, end exclusive
+    size_t x_begin = 0, x_end = 0; ///< columns of the bounding box, end exclusive
   };
   std::vector<PeakInfo> peak_per_label;
 

@@ -245,3 +245,30 @@ TEST_CASE("label_islands matches a seeded-random 8x8 mask against a Python refer
     CHECK_THAT(peak.local_noise, Catch::Matchers::WithinRel(static_cast<double>(e.local_noise), 1e-4));
   }
 }
+
+TEST_CASE("label_islands reports each island's bounding box, end exclusive", "[label_islands]")
+{
+  // Island 1 is a U whose first pixel in raster order, (0, 3), is not its leftmost: the box must still reach column 1.
+  // Island 2 is the single pixel (3, 4).
+  const auto mask = make_mask({{false, false, false, true, false},
+                               {false, true, false, true, false},
+                               {false, true, true, true, false},
+                               {false, false, false, false, true}});
+  const auto image = make_plane(
+      {{0.F, 0.F, 0.F, 1.F, 0.F}, {0.F, 1.F, 0.F, 1.F, 0.F}, {0.F, 1.F, 1.F, 1.F, 0.F}, {0.F, 0.F, 0.F, 0.F, 1.F}});
+  const auto local_noise = image;
+
+  const auto result = label_islands(mask, image, local_noise);
+
+  REQUIRE(result.peak_per_label.size() == 2);
+  const auto &u_shape = result.peak_per_label[0];
+  CHECK(u_shape.y_begin == 0);
+  CHECK(u_shape.y_end == 3);
+  CHECK(u_shape.x_begin == 1);
+  CHECK(u_shape.x_end == 4);
+  const auto &single = result.peak_per_label[1];
+  CHECK(single.y_begin == 3);
+  CHECK(single.y_end == 4);
+  CHECK(single.x_begin == 4);
+  CHECK(single.x_end == 5);
+}

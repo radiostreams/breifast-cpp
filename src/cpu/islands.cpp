@@ -122,11 +122,17 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
       {
         peaks.emplace_back();
         root_to_compact_id[root] = peaks.size();
+        // raster order: an island's first pixel is on its first row
+        peaks.back().y_begin = i_y;
+        peaks.back().x_begin = i_x;
       }
       label = root_to_compact_id[root];
 
       auto &peak = peaks[label - 1];
       peak.island_size++;
+      peak.y_end = i_y + 1;
+      peak.x_begin = std::min(peak.x_begin, i_x);
+      peak.x_end = std::max(peak.x_end, i_x + 1);
       const auto abs_value = std::abs(image(i_y, i_x));
       peak.local_noise = std::max(peak.local_noise, local_noise(i_y, i_x));
       if (abs_value > peak.value)
