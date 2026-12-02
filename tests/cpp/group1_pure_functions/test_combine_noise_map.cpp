@@ -1,5 +1,6 @@
 #include <cmath>
 #include <limits>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -46,7 +47,7 @@ const std::vector<float> dde_noise = {
 };
 constexpr float rms_floor = 0.513206124F;
 constexpr float base_noise = 0.37F;
-const NoiseTerms noise_terms{.selfnoise_offset = selfnoise_offset,
+const NoiseTerms<float> noise_terms{.selfnoise_offset = selfnoise_offset,
                              .selfnoise_scale = selfnoise_scale,
                              .dde_noise = dde_noise,
                              .dde_scale = dde_scale};
@@ -62,7 +63,7 @@ TEST_CASE("combine_noise_map_rms matches a seeded-random 23-pixel map against a 
   };
   std::vector<float> out_noise_map(n_pixels, 0.F);
 
-  combine_noise_map_rms(rms, rms_floor, noise_terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms, rms_floor, noise_terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5));
 }
@@ -78,7 +79,7 @@ TEST_CASE("combine_noise_map_constant matches a seeded-random 23-pixel map again
   };
   std::vector<float> out_noise_map(n_pixels, 0.F);
 
-  combine_noise_map_constant(base_noise, noise_terms, out_noise_map);
+  combine_noise_map_constant<float, float>(base_noise, noise_terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5));
 }
@@ -90,9 +91,9 @@ TEST_CASE("combine_noise_map_rms raises the pixels below the floor to it and kee
   const std::vector<float> zeros(rms_values.size(), 0.F);
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  const NoiseTerms zero_terms{
+  const NoiseTerms<float> zero_terms{
       .selfnoise_offset = zeros, .selfnoise_scale = selfnoise_scale, .dde_noise = zeros, .dde_scale = dde_scale};
-  combine_noise_map_rms(rms_values, 2.F, zero_terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms_values, 2.F, zero_terms, out_noise_map);
 
   const std::vector<float> expected = {2.F, 2.F, 4.F, 2.F, 2.F, 2.F, 3.5F};
   CHECK_THAT(out_noise_map, Equals(expected));
@@ -104,13 +105,13 @@ TEST_CASE("combine_noise_map overwrites the stale values of out_noise_map", "[co
   const auto run_rms = [&](float prefill)
   {
     std::vector<float> out_noise_map(n_pixels, prefill);
-    combine_noise_map_rms(rms, rms_floor, noise_terms, out_noise_map);
+    combine_noise_map_rms<float, float>(rms, rms_floor, noise_terms, out_noise_map);
     return out_noise_map;
   };
   const auto run_constant = [&](float prefill)
   {
     std::vector<float> out_noise_map(n_pixels, prefill);
-    combine_noise_map_constant(base_noise, noise_terms, out_noise_map);
+    combine_noise_map_constant<float, float>(base_noise, noise_terms, out_noise_map);
     return out_noise_map;
   };
 
@@ -125,14 +126,14 @@ TEST_CASE("combine_noise_map multiplies the base noise squared by 1 + noise_floo
   // 1 + 3 = 4: the base noise is doubled, exactly.
   const std::vector<float> rms_values = {1.F, 2.F, 3.F};
   const std::vector<float> zeros(rms_values.size(), 0.F);
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.noise_floor_excess = 3.;
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map);
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{2.F, 4.F, 6.F}));
 
-  combine_noise_map_constant(1.5F, terms, out_noise_map);
+  combine_noise_map_constant<float, float>(1.5F, terms, out_noise_map);
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{3.F, 3.F, 3.F}));
 }
 
@@ -142,11 +143,11 @@ TEST_CASE("combine_noise_map adds the noise-model image", "[combine_noise_map]")
   const std::vector<float> rms_values = {3.F, 0.F, 1.F};
   const std::vector<float> zeros(rms_values.size(), 0.F);
   const std::vector<double> model = {16., 25., 0.};
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.model = model;
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{5.F, 5.F, 1.F}));
 }
@@ -160,13 +161,13 @@ TEST_CASE("combine_noise_map adds the weighted sum of the band models, which tak
   const std::vector<double> band_models = {24., 32., 16., 36.};
   const std::vector<double> band_coefficients = {0.5, 0.25};
   const std::vector<double> ignored_model = {1000., 1000.};
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.model = ignored_model;
   terms.band_models = band_models;
   terms.band_coefficients = band_coefficients;
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{5.F, 5.F}));
 }
@@ -177,12 +178,12 @@ TEST_CASE("combine_noise_map multiplies the noise map by the scale", "[combine_n
   const std::vector<float> zeros(rms_values.size(), 0.F);
   const std::vector<double> model = {16., 9.};
   const std::vector<double> scale = {0.5, 2.};
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.model = model;
   terms.scale = scale;
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map);
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{2.5F, 10.F}));
 }
@@ -194,14 +195,14 @@ TEST_CASE("combine_noise_map combines every term", "[combine_noise_map]")
   const std::vector<float> dde_values = {4.F};
   const std::vector<double> model = {9.};
   const std::vector<double> scale = {0.5};
-  NoiseTerms terms{
+  NoiseTerms<float> terms{
       .selfnoise_offset = selfnoise_values, .selfnoise_scale = 4.F, .dde_noise = dde_values, .dde_scale = 1.F};
   terms.model = model;
   terms.scale = scale;
   terms.noise_floor_excess = 3.;
   std::vector<float> out_noise_map(1, -1.F);
 
-  combine_noise_map_constant(1.F, terms, out_noise_map);
+  combine_noise_map_constant<float, float>(1.F, terms, out_noise_map);
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{2.5F}));
 }
@@ -219,7 +220,7 @@ TEST_CASE("combine_noise_map adds the inverse variance and the model excess to t
   const std::vector<float> dde_values = {2.F, 0.F, 2.F, 2.F};
   const std::vector<double> model = {6., 0., 6., 6.};
   const std::vector<double> scale = {1., 1., 1., 0.};
-  NoiseTerms terms{
+  NoiseTerms<float> terms{
       .selfnoise_offset = selfnoise_values, .selfnoise_scale = 4.F, .dde_noise = dde_values, .dde_scale = 1.F};
   terms.model = model;
   terms.scale = scale;
@@ -229,8 +230,8 @@ TEST_CASE("combine_noise_map adds the inverse variance and the model excess to t
   std::vector<double> band_iv(rms_values.size(), -1.);
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map,
-                        InverseVarianceSums{inverse_variance, model_excess, band_iv});
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map,
+                                      InverseVarianceSums{inverse_variance, model_excess, band_iv});
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{4.F, 4.F, std::sqrt(12.F), 0.F}));
   CHECK_THAT(inverse_variance, Equals(std::vector<double>{1.25, 1.0625, 1., 1.}));
@@ -246,14 +247,15 @@ TEST_CASE("combine_noise_map uses the band-model term in the model excess and ac
   const std::vector<float> zeros(2, 0.F);
   const std::vector<double> band_models = {8., 8., 8., 8.};
   const std::vector<double> band_coefficients = {0.5, 0.25};
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.band_models = band_models;
   terms.band_coefficients = band_coefficients;
   std::vector<double> inverse_variance(2, 0.);
   std::vector<double> model_excess(2, 0.);
   std::vector<float> out_noise_map(2, -1.F);
 
-  combine_noise_map_constant(2.F, terms, out_noise_map, InverseVarianceSums{inverse_variance, model_excess, {}});
+  combine_noise_map_constant<float, float>(2.F, terms, out_noise_map,
+                                           InverseVarianceSums{inverse_variance, model_excess, {}});
 
   CHECK_THAT(out_noise_map, Equals(std::vector<float>{std::sqrt(10.F), std::sqrt(10.F)}));
   CHECK_THAT(inverse_variance, Equals(std::vector<double>{0.25, 0.25}));
@@ -266,18 +268,70 @@ TEST_CASE("combine_noise_map leaves the sums unchanged where the noise is infini
   const std::vector<float> rms_values = {2.F};
   const std::vector<float> zeros(1, 0.F);
   const std::vector<double> model = {std::numeric_limits<double>::infinity()};
-  NoiseTerms terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.model = model;
   std::vector<double> inverse_variance(1, 1.);
   std::vector<double> model_excess(1, 10.);
   std::vector<double> band_iv(1, -1.);
   std::vector<float> out_noise_map(1, -1.F);
 
-  combine_noise_map_rms(rms_values, 0.F, terms, out_noise_map,
-                        InverseVarianceSums{inverse_variance, model_excess, band_iv});
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map,
+                                      InverseVarianceSums{inverse_variance, model_excess, band_iv});
 
   CHECK(std::isinf(out_noise_map[0]));
   CHECK_THAT(inverse_variance, Equals(std::vector<double>{1.}));
   CHECK_THAT(model_excess, Equals(std::vector<double>{10.}));
   CHECK_THAT(band_iv, Equals(std::vector<double>{0.}));
+}
+
+TEST_CASE("combine_noise_map with float terms and a double map keeps the double square root", "[combine_noise_map]")
+{
+  // Float self-noise and DDE terms, a double model term: the map holds sqrt(float sum + model) in double, without the
+  // rounding to float the <float, float> map applies.
+  const std::vector<float> rms_values = {1.F, 1.3F, 0.7F};
+  const std::vector<float> selfnoise = {0.1F, 0.2F, 0.3F};
+  const std::vector<float> dde = {0.05F, 0.07F, 0.11F};
+  const std::vector<double> model = {1e-3, 2e-3, 3e-3};
+  NoiseTerms<float> terms{.selfnoise_offset = selfnoise, .selfnoise_scale = 1.5F, .dde_noise = dde, .dde_scale = 0.5F};
+  terms.model = model;
+  std::vector<double> out_double(3, -1.);
+  std::vector<float> out_float(3, -1.F);
+
+  combine_noise_map_rms<float, double>(rms_values, 0.F, terms, std::span<double>(out_double));
+  combine_noise_map_rms<float, float>(rms_values, 0.F, terms, std::span<float>(out_float));
+
+  for (size_t i = 0; i < 3; ++i)
+  {
+    const float sum = rms_values[i] * rms_values[i] * 1.F + 1.5F * selfnoise[i] + 0.5F * dde[i];
+    const double expected = std::sqrt(static_cast<double>(sum) + model[i]);
+    INFO("pixel " << i);
+    CHECK(out_double[i] == expected);
+    CHECK(out_float[i] == static_cast<float>(expected));
+    CHECK(static_cast<double>(static_cast<float>(expected)) != expected); // the double map carries more bits
+  }
+}
+
+TEST_CASE("combine_noise_map with double terms adds them in double", "[combine_noise_map]")
+{
+  // Self-noise and DDE values float cannot represent: the sum and the map are computed in double throughout.
+  const std::vector<double> selfnoise = {0.1, 0.1 + 1e-12, 0.3};
+  const std::vector<double> dde = {0.05, 0.07, 0.11 + 1e-12};
+  const NoiseTerms<double> terms{.selfnoise_offset = selfnoise,
+                                 .selfnoise_scale = 1.5,
+                                 .dde_noise = dde,
+                                 .dde_scale = 0.5,
+                                 .noise_floor_excess = 0.25};
+  std::vector<double> out_noise_map(3, -1.);
+
+  combine_noise_map_constant<double, double>(1.5F, terms, std::span<double>(out_noise_map));
+
+  for (size_t i = 0; i < 3; ++i)
+  {
+    const double expected = std::sqrt(1.5 * 1.5 * 1.25 + 1.5 * selfnoise[i] + 0.5 * dde[i]);
+    const float float_sum =
+        1.5F * 1.5F * 1.25F + 1.5F * static_cast<float>(selfnoise[i]) + 0.5F * static_cast<float>(dde[i]);
+    INFO("pixel " << i);
+    CHECK(out_noise_map[i] == expected);
+    CHECK(out_noise_map[i] != std::sqrt(static_cast<double>(float_sum))); // the terms were not added in float
+  }
 }

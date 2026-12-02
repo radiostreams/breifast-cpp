@@ -193,7 +193,7 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   noise_map.resize({n_y, n_x});
   const std::span<float> noise_map_span(noise_map.data(), noise_map.size());
   float rms_floor = 0.F;
-  const plane_lot::detail::NoiseTerms noise_terms{.selfnoise_offset = selfnoise_span,
+  const plane_lot::detail::NoiseTerms<float> noise_terms{.selfnoise_offset = selfnoise_span,
                                                   .selfnoise_scale = band.selfnoise_scale_factor,
                                                   .dde_noise = dde_span,
                                                   .dde_scale = config.ddenoise_scaling_factor};

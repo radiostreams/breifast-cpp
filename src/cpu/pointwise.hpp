@@ -10,14 +10,16 @@ namespace breifast::plane_lot::detail
  *
  * `noise = sqrt((1 + noise_floor_excess) * base^2 + selfnoise_scale * selfnoise_offset + dde_scale * dde_noise +
  * model_term) * scale`, where `model_term` is `model`, or `sum_k band_coefficients[k] * band_models[k]` when
- * `band_models` is set, or 0 when neither is.
+ * `band_models` is set, or 0 when neither is. The first three terms are added in `T`, the rest in double.
+ *
+ * \tparam T  float or double: the type of `selfnoise_offset` and `dde_noise`
  */
-struct NoiseTerms
+template <typename T> struct NoiseTerms
 {
-  std::span<const float> selfnoise_offset;   ///< [n_pixels] self-noise offset map
-  float selfnoise_scale = 0.F;               ///< factor of `selfnoise_offset`
-  std::span<const float> dde_noise;          ///< [n_pixels] direction-dependent-effects noise map
-  float dde_scale = 0.F;                     ///< factor of `dde_noise`
+  std::span<const T> selfnoise_offset;       ///< [n_pixels] self-noise offset map
+  T selfnoise_scale = 0;                     ///< factor of `selfnoise_offset`
+  std::span<const T> dde_noise;              ///< [n_pixels] direction-dependent-effects noise map
+  T dde_scale = 0;                           ///< factor of `dde_noise`
   std::span<const double> model;             ///< [n_pixels] noise-model image, or empty
   std::span<const double> band_models;       ///< [n_bands, n_pixels] per-band noise models of the slice, or empty
   std::span<const double> band_coefficients; ///< [n_bands] w_k^2 / (sum w)^2; 0 for a band that is not usable
@@ -42,29 +44,37 @@ struct InverseVarianceSums
  * \brief Noise map from a local RMS map.
  *
  * The formula of NoiseTerms with `base = max(rms, rms_floor)`: pixels of `rms` below `rms_floor` are raised to it.
- * Writes `out_noise_map` completely; every span holds one value per pixel.
+ * Writes `out_noise_map` completely; every span holds one value per pixel. Instantiated for (T, OutT) = (float,
+ * float), (float, double) and (double, double).
  *
  * \param rms            local RMS map
  * \param rms_floor      lower bound of the RMS
  * \param noise_terms    the other terms of the noise map
  * \param out_noise_map  [out] the noise map
  * \param sums           [in,out] the inverse-variance sums to add to (single-band slices), or nullopt
+ * \tparam T              float or double: the type of the self-noise and DDE maps
+ * \tparam OutT           float or double: the type of the noise map
  */
-void combine_noise_map_rms(std::span<const float> rms, float rms_floor, const NoiseTerms &noise_terms,
-                           std::span<float> out_noise_map,
+template <typename T, typename OutT>
+void combine_noise_map_rms(std::span<const float> rms, float rms_floor, const NoiseTerms<T> &noise_terms,
+                           std::span<OutT> out_noise_map,
                            const std::optional<InverseVarianceSums> &sums = std::nullopt);
 
 /**
  * \brief Noise map from one base noise for every pixel (the global MAD).
  *
- * The formula of NoiseTerms with `base = base_noise`. Writes `out_noise_map` completely.
+ * The formula of NoiseTerms with `base = base_noise`. Writes `out_noise_map` completely. Instantiated as
+ * combine_noise_map_rms().
  *
  * \param base_noise     the noise shared by all the pixels
  * \param noise_terms    the other terms of the noise map
  * \param out_noise_map  [out] the noise map
  * \param sums           [in,out] the inverse-variance sums to add to (single-band slices), or nullopt
+ * \tparam T              float or double: the type of the self-noise and DDE maps
+ * \tparam OutT           float or double: the type of the noise map
  */
-void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
+template <typename T, typename OutT>
+void combine_noise_map_constant(const float base_noise, const NoiseTerms<T> &noise_terms, std::span<OutT> out_noise_map,
                                 const std::optional<InverseVarianceSums> &sums = std::nullopt);
 
 /**
