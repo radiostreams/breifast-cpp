@@ -10,12 +10,23 @@
 
 namespace breifast::plane_lot::detail
 {
+namespace
+{
+/**
+ * \brief Whether `size` elements hold channels `[0, n_channels)` of `n_pixels` values each, `stride` apart.
+ */
+[[maybe_unused]] bool holds_channels(size_t size, size_t stride, size_t n_channels, size_t n_pixels)
+{
+  return n_channels == 0 || size >= (n_channels - 1) * stride + n_pixels;
+}
+} // namespace
 
-bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, const long band_start,
-                     const long band_stop, std::span<bool> out_mask, std::span<const bool> usable)
+bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask_stride, const size_t n_pixels,
+                     const long band_start, const long band_stop, std::span<bool> out_mask,
+                     std::span<const bool> usable)
 {
   assert(band_start >= 0 && band_start < band_stop);
-  assert(accept_mask.size() >= static_cast<size_t>(band_stop) * n_pixels);
+  assert(holds_channels(accept_mask.size(), accept_mask_stride, static_cast<size_t>(band_stop), n_pixels));
   assert(out_mask.size() == n_pixels);
   assert(usable.empty() || usable.size() >= static_cast<size_t>(band_stop));
 
@@ -32,14 +43,14 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, c
     return false;
   }
 
-  std::copy_n(accept_mask.data() + static_cast<size_t>(first_channel) * n_pixels, n_pixels, out);
+  std::copy_n(accept_mask.data() + static_cast<size_t>(first_channel) * accept_mask_stride, n_pixels, out);
   for (long i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
   {
     if (!is_used(i_channel))
     {
       continue;
     }
-    const bool *const __restrict channel = accept_mask.data() + static_cast<size_t>(i_channel) * n_pixels;
+    const bool *const __restrict channel = accept_mask.data() + static_cast<size_t>(i_channel) * accept_mask_stride;
     for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
     {
       out[i_pixel] = out[i_pixel] | channel[i_pixel];
@@ -48,25 +59,25 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, c
   return any_true(out, n_pixels);
 }
 
-void weighted_band_image(std::span<const float> cube, std::span<const float> weights, std::span<const float> mean_image,
-                         const size_t n_pixels, const long band_start, const long band_stop,
-                         const float inv_weights_sum, const float inv_band_size, std::span<float> out_plane,
-                         std::span<const bool> usable)
+void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
+                         std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
+                         const long band_start, const long band_stop, const float inv_weights_sum,
+                         const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable)
 {
   assert(band_start >= 0 && band_start < band_stop);
   [[maybe_unused]] const size_t n_channels_needed = static_cast<size_t>(band_stop);
-  assert(cube.size() >= n_channels_needed * n_pixels);
+  assert(holds_channels(cube.size(), cube_stride, n_channels_needed, n_pixels));
   assert(weights.size() >= n_channels_needed);
   const bool subtract_mean = !mean_image.empty();
-  assert(!subtract_mean || mean_image.size() >= n_channels_needed * n_pixels);
+  assert(!subtract_mean || holds_channels(mean_image.size(), mean_image_stride, n_channels_needed, n_pixels));
   assert(out_plane.size() == n_pixels);
   assert(usable.empty() || usable.size() >= n_channels_needed);
 
   float *const __restrict out = out_plane.data();
   const auto accumulate = [&](size_t i_channel, auto first, auto subtract)
   {
-    const float *const __restrict cube_c = cube.data() + i_channel * n_pixels;
-    const float *const mean_c = subtract ? mean_image.data() + i_channel * n_pixels : nullptr;
+    const float *const __restrict cube_c = cube.data() + i_channel * cube_stride;
+    const float *const mean_c = subtract ? mean_image.data() + i_channel * mean_image_stride : nullptr;
     const float weight = weights[i_channel];
     for (size_t i = 0; i < n_pixels; ++i)
     {
@@ -117,11 +128,11 @@ void weighted_band_image(std::span<const float> cube, std::span<const float> wei
 }
 
 template <typename T>
-void band_mean(std::span<const T> band_array, std::span<const bool> usable, const size_t n_pixels,
-               const long band_start, const long band_stop, std::span<double> out)
+void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
+               const size_t n_pixels, const long band_start, const long band_stop, std::span<double> out)
 {
   assert(band_start >= 0 && band_start < band_stop);
-  assert(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels);
+  assert(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels));
   assert(usable.size() >= static_cast<size_t>(band_stop));
   assert(out.size() == n_pixels);
 
@@ -134,7 +145,7 @@ void band_mean(std::span<const T> band_array, std::span<const bool> usable, cons
     {
       continue;
     }
-    const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * n_pixels;
+    const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * band_stride;
     for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
     {
       out_ptr[i_pixel] += static_cast<double>(channel[i_pixel]);
@@ -150,8 +161,10 @@ void band_mean(std::span<const T> band_array, std::span<const bool> usable, cons
   }
 }
 
-template void band_mean<float>(std::span<const float>, std::span<const bool>, size_t, long, long, std::span<double>);
-template void band_mean<double>(std::span<const double>, std::span<const bool>, size_t, long, long, std::span<double>);
+template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, long, long,
+                               std::span<double>);
+template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, long, long,
+                                std::span<double>);
 
 void band_average(std::span<const float> band_array, const size_t n_pixels, const long band_start, const long band_stop,
                   const float inv_band_size, std::span<float> out)
@@ -176,12 +189,13 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
   }
 }
 
-void spectral_variance_moments(std::span<const float> cube, std::span<const bool> nonzero_channels, size_t n_pixels,
-                               std::span<float> out_sum2, std::span<float> out_sum3, std::span<float> out_sum4,
+void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
+                               std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
+                               std::span<float> out_sum3, std::span<float> out_sum4,
                                const std::optional<VarianceAccumulators> &accumulators)
 {
   const size_t n_channels = nonzero_channels.size();
-  assert(cube.size() == n_channels * n_pixels);
+  assert(holds_channels(cube.size(), cube_stride, n_channels, n_pixels));
   assert(out_sum2.size() == n_pixels && out_sum3.size() == n_pixels && out_sum4.size() == n_pixels);
 
   std::fill(out_sum2.begin(), out_sum2.end(), 0.F);
@@ -218,7 +232,7 @@ void spectral_variance_moments(std::span<const float> cube, std::span<const bool
 
   for (size_t i_channel = 0; i_channel < n_channels; ++i_channel)
   {
-    const float *__restrict local_cube_ptr = cube_ptr + i_channel * n_pixels;
+    const float *__restrict local_cube_ptr = cube_ptr + i_channel * cube_stride;
     if (!nonzero_channels[i_channel])
     {
       continue;

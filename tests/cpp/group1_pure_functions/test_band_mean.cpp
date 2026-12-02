@@ -9,6 +9,8 @@
 
 #include "cpu/channel_reductions.hpp"
 
+#include "../test_helpers.hpp"
+
 using breifast::plane_lot::detail::band_mean;
 using Catch::Approx;
 
@@ -31,7 +33,7 @@ std::vector<double> run_band_mean(const std::vector<T> &band_array, const xt::xt
                                   long band_stop, double prefill = 0.)
 {
   std::vector<double> out(n_pixels, prefill);
-  band_mean<T>(band_array, {usable.data(), usable.size()}, n_pixels, band_start, band_stop, out);
+  band_mean<T>(band_array, n_pixels, {usable.data(), usable.size()}, n_pixels, band_start, band_stop, out);
   return out;
 }
 
@@ -112,4 +114,30 @@ TEST_CASE("band_mean keeps the double precision of a double array", "[band_mean]
     INFO("pixel " << i_pixel);
     CHECK(out[i_pixel] == value);
   }
+}
+
+TEMPLATE_TEST_CASE("band_mean reads the channels band_stride apart, and one shared plane at stride 0", "[band_mean]",
+                   float, double)
+{
+  const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
+  const auto array = poisoned_array<TestType>();
+  const auto expected = run_band_mean(array, usable, 1, 6);
+
+  // the channels 3 elements apart past their 7 pixels, NaN in between
+  const size_t stride = n_pixels + 3;
+  const auto strided = with_channel_stride(array, n_pixels, stride, std::numeric_limits<TestType>::quiet_NaN());
+  std::vector<double> out(n_pixels);
+  band_mean<TestType>(strided, stride, usable, n_pixels, 1, 6, out);
+  CHECK(out == expected);
+
+  // channel 2's plane alone at stride 0, against the same plane repeated in every channel
+  const std::vector<TestType> shared(array.begin() + 2 * n_pixels, array.begin() + 3 * n_pixels);
+  std::vector<TestType> repeated;
+  for (size_t c = 0; c < 6; ++c)
+  {
+    repeated.insert(repeated.end(), shared.begin(), shared.end());
+  }
+  std::vector<double> from_shared(n_pixels);
+  band_mean<TestType>(shared, 0, usable, n_pixels, 1, 6, from_shared);
+  CHECK(from_shared == run_band_mean(repeated, usable, 1, 6));
 }

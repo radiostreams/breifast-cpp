@@ -9,6 +9,8 @@
 
 #include "cpu/channel_reductions.hpp"
 
+#include "../test_helpers.hpp"
+
 using breifast::plane_lot::detail::weighted_band_image;
 using Catch::Approx;
 using Catch::Matchers::Equals;
@@ -90,8 +92,8 @@ std::vector<float> run_weighted_band_image(const std::vector<float> &cube_values
     }
   }
   std::vector<float> out_plane(n_pixels, prefill);
-  weighted_band_image(cube_values, weights, mean_values, n_pixels, band_start, band_stop, 1.F / weights_sum,
-                      1.F / static_cast<float>(n_used), out_plane, {usable.data(), usable.size()});
+  weighted_band_image(cube_values, n_pixels, weights, mean_values, n_pixels, n_pixels, band_start, band_stop,
+                      1.F / weights_sum, 1.F / static_cast<float>(n_used), out_plane, {usable.data(), usable.size()});
   return out_plane;
 }
 } // namespace
@@ -184,4 +186,29 @@ TEST_CASE("weighted_band_image skips the channels that are not usable", "[weight
     INFO("pixel " << i_pixel);
     CHECK(out_plane[i_pixel] == Approx(expected).epsilon(1e-5).margin(1e-6));
   }
+}
+
+TEST_CASE("weighted_band_image reads the cube cube_stride apart and a shared mean image at stride 0",
+          "[weighted_band_image]")
+{
+  // The cube's channels 5 elements apart past their 23 pixels, NaN in between. The mean image is channel 0's plane
+  // alone at stride 0, against the same plane repeated in every channel.
+  const size_t stride = n_pixels + 5;
+  const auto strided_cube = with_channel_stride(cube, n_pixels, stride, std::numeric_limits<float>::quiet_NaN());
+  const std::vector<float> shared_mean(mean_image.begin(), mean_image.begin() + n_pixels);
+  std::vector<float> repeated_mean;
+  for (size_t c = 0; c < 4; ++c)
+  {
+    repeated_mean.insert(repeated_mean.end(), shared_mean.begin(), shared_mean.end());
+  }
+  const float weights_sum = weights[1] + weights[2] + weights[3];
+  std::vector<float> expected(n_pixels);
+  std::vector<float> out_plane(n_pixels);
+
+  weighted_band_image(cube, n_pixels, weights, repeated_mean, n_pixels, n_pixels, 1, 4, 1.F / weights_sum, 1.F / 3.F,
+                      expected);
+  weighted_band_image(strided_cube, stride, weights, shared_mean, 0, n_pixels, 1, 4, 1.F / weights_sum, 1.F / 3.F,
+                      out_plane);
+
+  CHECK_THAT(out_plane, Equals(expected));
 }

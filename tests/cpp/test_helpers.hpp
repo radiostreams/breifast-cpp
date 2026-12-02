@@ -1,5 +1,7 @@
 #pragma once
+#include <cstddef>
 #include <initializer_list>
+#include <vector>
 
 #include <xtensor/containers/xtensor.hpp>
 
@@ -80,4 +82,28 @@ inline xt::xtensor<bool, 1> make_mask1d(std::initializer_list<bool> values)
     ++i;
   }
   return mask;
+}
+
+/**
+ * \brief A channel-major `[n_channels, n_pixels]` array laid out with `stride` elements between channels.
+ *
+ * \param contiguous  the channels, `n_pixels` apart
+ * \param n_pixels    values per channel
+ * \param stride      elements between two channels of the result, at least `n_pixels`
+ * \param gap         value of the elements between the channels
+ * \return the strided array
+ */
+template <typename T>
+std::vector<T> with_channel_stride(const std::vector<T> &contiguous, size_t n_pixels, size_t stride, T gap)
+{
+  const size_t n_channels = contiguous.size() / n_pixels;
+  std::vector<T> strided((n_channels - 1) * stride + n_pixels, gap);
+  for (size_t c = 0; c < n_channels; ++c)
+  {
+    for (size_t p = 0; p < n_pixels; ++p)
+    {
+      strided[c * stride + p] = contiguous[c * n_pixels + p];
+    }
+  }
+  return strided;
 }

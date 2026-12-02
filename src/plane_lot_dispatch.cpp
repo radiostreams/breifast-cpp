@@ -151,9 +151,9 @@ void band_plane(ProcessBandScratch &scratch, const PlaneBatchItem &item, const P
     assert(mean_image.shape(1) == n_y && mean_image.shape(2) == n_x);
     mean_image_span = std::span<const float>(mean_image.data(), mean_image.size());
   }
-  plane_lot::detail::weighted_band_image({cube.data(), cube.size()}, {weights.data(), weights.size()}, mean_image_span,
-                                         n_pixels, band.start, band.stop, scalars.inv_weights_sum,
-                                         scalars.inv_band_size, {plane.data(), plane.size()});
+  plane_lot::detail::weighted_band_image({cube.data(), cube.size()}, n_pixels, {weights.data(), weights.size()},
+                                         mean_image_span, n_pixels, n_pixels, band.start, band.stop,
+                                         scalars.inv_weights_sum, scalars.inv_band_size, {plane.data(), plane.size()});
 }
 
 struct NoiseStage
@@ -194,9 +194,9 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   const std::span<float> noise_map_span(noise_map.data(), noise_map.size());
   float rms_floor = 0.F;
   const plane_lot::detail::NoiseTerms<float> noise_terms{.selfnoise_offset = selfnoise_span,
-                                                  .selfnoise_scale = band.selfnoise_scale_factor,
-                                                  .dde_noise = dde_span,
-                                                  .dde_scale = config.ddenoise_scaling_factor};
+                                                         .selfnoise_scale = band.selfnoise_scale_factor,
+                                                         .dde_noise = dde_span,
+                                                         .dde_scale = config.ddenoise_scaling_factor};
   if (config.use_rms_noise_estimator)
   {
     // make_noise_map(method='std'): pixels below the map's own median are raised to it.
@@ -311,7 +311,7 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
   assert(group.accept_mask.shape(1) == n_y && group.accept_mask.shape(2) == n_x);
   image_mask.resize({n_y, n_x});
   if (!plane_lot::detail::or_accept_masks(std::span<const bool>(group.accept_mask.data(), group.accept_mask.size()),
-                                          n_pixels, band.start, band.stop,
+                                          n_pixels, n_pixels, band.start, band.stop,
                                           std::span<bool>(image_mask.data(), image_mask.size())))
   {
     return;
@@ -389,10 +389,11 @@ SpectralVarianceStats compute_spectral_variance_stats(const PlaneBatchItem &item
   stats.sum_pow3.resize({n_y, n_x});
   stats.sum_pow4.resize({n_y, n_x});
 
-  plane_lot::detail::spectral_variance_moments(
-      {item.stokes_cube.data(), item.stokes_cube.size()}, {item.nonzero_channels.data(), item.nonzero_channels.size()},
-      n_y * n_x, {stats.sum_pow2.data(), stats.sum_pow2.size()}, {stats.sum_pow3.data(), stats.sum_pow3.size()},
-      {stats.sum_pow4.data(), stats.sum_pow4.size()});
+  plane_lot::detail::spectral_variance_moments({item.stokes_cube.data(), item.stokes_cube.size()}, n_y * n_x,
+                                               {item.nonzero_channels.data(), item.nonzero_channels.size()}, n_y * n_x,
+                                               {stats.sum_pow2.data(), stats.sum_pow2.size()},
+                                               {stats.sum_pow3.data(), stats.sum_pow3.size()},
+                                               {stats.sum_pow4.data(), stats.sum_pow4.size()});
 
   stats.nonzero_channels_mask = item.nonzero_channels;
 

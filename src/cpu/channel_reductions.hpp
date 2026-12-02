@@ -14,7 +14,8 @@ namespace breifast::plane_lot::detail
  * Copies the first usable channel into `out_mask` and ORs the others, so it writes `out_mask` completely (all false
  * when the band has no usable channel).
  *
- * \param accept_mask  `[n_channels, n_pixels]` bools, channel major
+ * \param accept_mask         `[n_channels, n_pixels]` bools, channel major
+ * \param accept_mask_stride  elements between two channels of `accept_mask` (0 for one mask shared by all channels)
  * \param n_pixels     number of pixels per channel
  * \param band_start   first channel of the band
  * \param band_stop    one past the last channel of the band
@@ -22,8 +23,9 @@ namespace breifast::plane_lot::detail
  * \param usable       one flag per channel, indexed by the absolute channel, or empty to use every channel
  * \return true when any pixel of `out_mask` is true
  */
-bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, const long band_start,
-                     const long band_stop, std::span<bool> out_mask, std::span<const bool> usable = {});
+bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask_stride, const size_t n_pixels,
+                     const long band_start, const long band_stop, std::span<bool> out_mask,
+                     std::span<const bool> usable = {});
 
 /**
  * \brief Weighted mean of the band's usable channels, minus their mean image when one is given.
@@ -34,8 +36,10 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, c
  * completely.
  *
  * \param cube              `[n_channels, n_pixels]` values, channel major
+ * \param cube_stride       elements between two channels of `cube`
  * \param weights           one weight per channel, indexed by the absolute channel
  * \param mean_image        `[n_channels, n_pixels]` values, or empty for no subtraction
+ * \param mean_image_stride elements between two channels of `mean_image` (0 for one image shared by all channels)
  * \param n_pixels          number of pixels per channel
  * \param band_start        first channel of the band
  * \param band_stop         one past the last channel of the band
@@ -45,10 +49,10 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t n_pixels, c
  * \param usable            one flag per channel, indexed by the absolute channel, or empty to use every channel; the
  *                          band needs at least one usable channel
  */
-void weighted_band_image(std::span<const float> cube, std::span<const float> weights, std::span<const float> mean_image,
-                         const size_t n_pixels, const long band_start, const long band_stop,
-                         const float inv_weights_sum, const float inv_band_size, std::span<float> out_plane,
-                         std::span<const bool> usable = {});
+void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
+                         std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
+                         const long band_start, const long band_stop, const float inv_weights_sum,
+                         const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable = {});
 
 /**
  * \brief Mean over the usable channels of `[band_start, band_stop)` of a `[n_channels, n_pixels]` array.
@@ -57,6 +61,7 @@ void weighted_band_image(std::span<const float> cube, std::span<const float> wei
  * completely. Instantiated for float and double.
  *
  * \param band_array  `[n_channels, n_pixels]` values, channel major
+ * \param band_stride elements between two channels of `band_array` (0 for one plane shared by all channels)
  * \param usable      one flag per channel, indexed by the absolute channel; the band needs at least one usable channel
  * \param n_pixels    number of pixels per channel
  * \param band_start  first channel of the band
@@ -64,8 +69,8 @@ void weighted_band_image(std::span<const float> cube, std::span<const float> wei
  * \param out         [out] `[n_pixels]` means
  */
 template <typename T>
-void band_mean(std::span<const T> band_array, std::span<const bool> usable, const size_t n_pixels,
-               const long band_start, const long band_stop, std::span<double> out);
+void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
+               const size_t n_pixels, const long band_start, const long band_stop, std::span<double> out);
 
 /**
  * \brief Mean of the channels `[band_start, band_stop)` of a `[n_channels, n_pixels]` array, in float.
@@ -104,6 +109,7 @@ struct VarianceAccumulators
  * and added in channel order. Writes the three sums completely.
  *
  * \param cube              `[n_channels, n_pixels]` values, channel major, `n_channels = nonzero_channels.size()`
+ * \param cube_stride       elements between two channels of `cube`
  * \param nonzero_channels  one flag per channel, false for the channels to skip
  * \param n_pixels          number of pixels per channel
  * \param out_sum2          [out] `[n_pixels]` sums of the squares
@@ -111,7 +117,8 @@ struct VarianceAccumulators
  * \param out_sum4          [out] `[n_pixels]` sums of the fourth powers
  * \param accumulators      [in,out] the run's accumulators to add the plane into (spectron), or nullopt
  */
-void spectral_variance_moments(std::span<const float> cube, std::span<const bool> nonzero_channels, size_t n_pixels,
-                               std::span<float> out_sum2, std::span<float> out_sum3, std::span<float> out_sum4,
+void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
+                               std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
+                               std::span<float> out_sum3, std::span<float> out_sum4,
                                const std::optional<VarianceAccumulators> &accumulators = std::nullopt);
 } // namespace breifast::plane_lot::detail

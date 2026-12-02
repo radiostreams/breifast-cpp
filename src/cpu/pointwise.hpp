@@ -22,6 +22,7 @@ template <typename T> struct NoiseTerms
   T dde_scale = 0;                           ///< factor of `dde_noise`
   std::span<const double> model;             ///< [n_pixels] noise-model image, or empty
   std::span<const double> band_models;       ///< [n_bands, n_pixels] per-band noise models of the slice, or empty
+  size_t band_models_stride = 0;             ///< elements between two bands of `band_models`
   std::span<const double> band_coefficients; ///< [n_bands] w_k^2 / (sum w)^2; 0 for a band that is not usable
   std::span<const double> scale;             ///< [n_pixels] final factor of the noise map, or empty for 1
   double noise_floor_excess = 0.;            ///< the base noise squared is multiplied by 1 + noise_floor_excess

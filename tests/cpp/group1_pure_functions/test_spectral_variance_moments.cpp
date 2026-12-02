@@ -11,6 +11,8 @@
 
 #include "cpu/channel_reductions.hpp"
 
+#include "../test_helpers.hpp"
+
 using breifast::plane_lot::detail::spectral_variance_moments;
 using breifast::plane_lot::detail::VarianceAccumulators;
 using Catch::Approx;
@@ -73,7 +75,7 @@ Sums run_spectral_variance_moments(const std::array<bool, n_channels> &nonzero_c
   const auto cube = make_cube();
   Sums sums{std::vector<float>(n_pixels, prefill), std::vector<float>(n_pixels, prefill),
             std::vector<float>(n_pixels, prefill)};
-  spectral_variance_moments(cube, nonzero_channels, n_pixels, sums.sum2, sums.sum3, sums.sum4);
+  spectral_variance_moments(cube, n_pixels, nonzero_channels, n_pixels, sums.sum2, sums.sum3, sums.sum4);
   return sums;
 }
 const std::array<bool, n_channels> channel_flags = {true, false, true, true};
@@ -161,7 +163,7 @@ TEST_CASE("spectral_variance_moments adds the plane into the run's accumulators"
                                     .band_sum2 = band_sum2,
                                     .band_counts = band_counts};
 
-  spectral_variance_moments(cube, nonzero, pixels, sum2, sum3, sum4, accumulators);
+  spectral_variance_moments(cube, pixels, nonzero, pixels, sum2, sum3, sum4, accumulators);
 
   // the plane's own sums are unchanged by the folding
   CHECK_THAT(sum2, Equals(std::vector<float>{10.F, 5.F}));
@@ -183,4 +185,22 @@ TEST_CASE("spectral_variance_moments adds the plane into the run's accumulators"
   // v^2 of each usable channel; the skipped channel is left alone
   CHECK_THAT(band_sum2, Equals(std::vector<double>{2., 5., 10., 2., 1., 1.}));
   CHECK_THAT(band_counts, Equals(std::vector<std::int64_t>{1, 1, 0}));
+}
+
+TEST_CASE("spectral_variance_moments reads the channels cube_stride apart and never the gaps between them",
+          "[spectral_variance_moments]")
+{
+  // Channels 7 elements apart from one another past their 19 pixels, NaN in between: a read of a gap makes a sum NaN.
+  const auto cube = make_cube();
+  const size_t stride = n_pixels + 7;
+  const auto strided = with_channel_stride(cube, n_pixels, stride, std::numeric_limits<float>::quiet_NaN());
+  Sums expected{std::vector<float>(n_pixels), std::vector<float>(n_pixels), std::vector<float>(n_pixels)};
+  Sums sums = expected;
+
+  spectral_variance_moments(cube, n_pixels, channel_flags, n_pixels, expected.sum2, expected.sum3, expected.sum4);
+  spectral_variance_moments(strided, stride, channel_flags, n_pixels, sums.sum2, sums.sum3, sums.sum4);
+
+  CHECK_THAT(sums.sum2, Equals(expected.sum2));
+  CHECK_THAT(sums.sum3, Equals(expected.sum3));
+  CHECK_THAT(sums.sum4, Equals(expected.sum4));
 }

@@ -9,6 +9,8 @@
 
 #include "cpu/pointwise.hpp"
 
+#include "../test_helpers.hpp"
+
 using breifast::plane_lot::detail::combine_noise_map_constant;
 using breifast::plane_lot::detail::combine_noise_map_rms;
 using breifast::plane_lot::detail::InverseVarianceSums;
@@ -164,6 +166,7 @@ TEST_CASE("combine_noise_map adds the weighted sum of the band models, which tak
   NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.model = ignored_model;
   terms.band_models = band_models;
+  terms.band_models_stride = zeros.size();
   terms.band_coefficients = band_coefficients;
   std::vector<float> out_noise_map(rms_values.size(), -1.F);
 
@@ -249,6 +252,7 @@ TEST_CASE("combine_noise_map uses the band-model term in the model excess and ac
   const std::vector<double> band_coefficients = {0.5, 0.25};
   NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
   terms.band_models = band_models;
+  terms.band_models_stride = zeros.size();
   terms.band_coefficients = band_coefficients;
   std::vector<double> inverse_variance(2, 0.);
   std::vector<double> model_excess(2, 0.);
@@ -334,4 +338,32 @@ TEST_CASE("combine_noise_map with double terms adds them in double", "[combine_n
     CHECK(out_noise_map[i] == expected);
     CHECK(out_noise_map[i] != std::sqrt(static_cast<double>(float_sum))); // the terms were not added in float
   }
+}
+
+TEST_CASE("combine_noise_map reads the band models band_models_stride apart, and one shared model at stride 0",
+          "[combine_noise_map]")
+{
+  const std::vector<float> rms_values = {3.F, 0.F};
+  const std::vector<float> zeros(rms_values.size(), 0.F);
+  const std::vector<double> band_models = {24., 32., 16., 36.};
+  const std::vector<double> band_coefficients = {0.5, 0.25};
+  NoiseTerms<float> terms{.selfnoise_offset = zeros, .dde_noise = zeros};
+  terms.band_coefficients = band_coefficients;
+  const auto run = [&](std::span<const double> models, size_t stride)
+  {
+    terms.band_models = models;
+    terms.band_models_stride = stride;
+    std::vector<float> out_noise_map(rms_values.size(), -1.F);
+    combine_noise_map_rms<float, float>(rms_values, 0.F, terms, out_noise_map);
+    return out_noise_map;
+  };
+
+  // the bands 3 elements apart past their 2 pixels, NaN in between
+  const auto strided = with_channel_stride(band_models, 2, 5, std::numeric_limits<double>::quiet_NaN());
+  CHECK_THAT(run(strided, 5), Equals(run(band_models, 2)));
+
+  // band 0's model alone at stride 0, against the same model repeated in both bands
+  const std::vector<double> shared = {24., 32.};
+  const std::vector<double> repeated = {24., 32., 24., 32.};
+  CHECK_THAT(run(shared, 0), Equals(run(repeated, 2)));
 }

@@ -49,7 +49,7 @@ Result run_or_accept_masks(const std::vector<std::string> &channels, long band_s
   out_mask.resize({n_pixels});
   out_mask.fill(prefill);
 
-  const bool any = or_accept_masks({accept_mask.data(), accept_mask.size()}, n_pixels, band_start, band_stop,
+  const bool any = or_accept_masks({accept_mask.data(), accept_mask.size()}, n_pixels, n_pixels, band_start, band_stop,
                                    {out_mask.data(), out_mask.size()}, {usable.data(), usable.size()});
 
   std::string mask;
@@ -154,4 +154,55 @@ TEST_CASE("or_accept_masks returns false and an all-false mask when no channel o
 
   CHECK_FALSE(result.any);
   CHECK_THAT(result.mask, Equals("0000000000000000"));
+}
+
+TEST_CASE("or_accept_masks reads the channels accept_mask_stride apart, and one shared mask at stride 0",
+          "[or_accept_masks]")
+{
+  const std::vector<std::string> channels = {
+      "0000100010000000010",
+      "1000000000001010000",
+      "0000000000110000000",
+  };
+  const size_t n_pixels = channels.front().size();
+  const auto expected = run_or_accept_masks(channels, 0, 3);
+
+  // the channels 4 elements apart past their 19 pixels, true in between: a read of a gap sets a pixel
+  const size_t stride = n_pixels + 4;
+  xt::xtensor<bool, 1> strided;
+  strided.resize({2 * stride + n_pixels});
+  strided.fill(true);
+  for (size_t c = 0; c < channels.size(); ++c)
+  {
+    for (size_t p = 0; p < n_pixels; ++p)
+    {
+      strided(c * stride + p) = channels[c][p] == '1';
+    }
+  }
+  xt::xtensor<bool, 1> out_mask;
+  out_mask.resize({n_pixels});
+  const bool any =
+      or_accept_masks({strided.data(), strided.size()}, stride, n_pixels, 0, 3, {out_mask.data(), out_mask.size()});
+  std::string mask;
+  for (size_t i = 0; i < n_pixels; ++i)
+  {
+    mask += out_mask(i) ? '1' : '0';
+  }
+  CHECK(any == expected.any);
+  CHECK_THAT(mask, Equals(expected.mask));
+
+  // channel 1's mask alone at stride 0: the OR over the band is that mask
+  xt::xtensor<bool, 1> shared;
+  shared.resize({n_pixels});
+  for (size_t p = 0; p < n_pixels; ++p)
+  {
+    shared(p) = channels[1][p] == '1';
+  }
+  CHECK(or_accept_masks({shared.data(), shared.size()}, 0, n_pixels, 0, 3, {out_mask.data(), out_mask.size()}));
+  mask.clear();
+  for (size_t i = 0; i < n_pixels; ++i)
+  {
+    mask += out_mask(i) ? '1' : '0';
+  }
+  CHECK_THAT(mask, Equals(channels[1]));
 }

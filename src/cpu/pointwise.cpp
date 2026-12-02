@@ -25,7 +25,7 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_te
   const size_t n_bands = noise_terms.band_coefficients.size();
   assert(noise_terms.selfnoise_offset.size() == n_pixels && noise_terms.dde_noise.size() == n_pixels);
   assert(noise_terms.model.empty() || noise_terms.model.size() == n_pixels);
-  assert(noise_terms.band_models.size() == n_bands * n_pixels);
+  assert(n_bands == 0 || noise_terms.band_models.size() >= (n_bands - 1) * noise_terms.band_models_stride + n_pixels);
   assert(noise_terms.scale.empty() || noise_terms.scale.size() == n_pixels);
   assert(!sums || (sums->inverse_variance.size() == n_pixels && sums->model_excess.size() == n_pixels));
   assert(!sums || sums->band_iv.empty() || sums->band_iv.size() == n_pixels);
@@ -51,7 +51,8 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_te
     {
       for (size_t i_band = 0; i_band < n_bands; ++i_band)
       {
-        model_term += noise_terms.band_coefficients[i_band] * band_models[i_band * n_pixels + i_pixel];
+        model_term +=
+            noise_terms.band_coefficients[i_band] * band_models[i_band * noise_terms.band_models_stride + i_pixel];
       }
     }
     else if (model != nullptr)
