@@ -108,4 +108,177 @@ float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> 
   return beam_chi2_value;
 }
 
+PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, long pad)
+{
+  PsfStampGeometry geometry;
+  const double fwhm = std::max(2.355 * std::sqrt(std::max(sigma_major, 1e-3) * std::max(sigma_minor, 1e-3)), 1.0);
+  geometry.fwhm = fwhm;
+  geometry.radius = std::min(static_cast<long>(std::ceil(6 * fwhm)), pad - 1);
+  geometry.dilation_steps = std::max(static_cast<long>(std::nearbyint(fwhm)), 1L);
+
+  const long radius = geometry.radius;
+  const long width = 2 * radius + 1;
+  const size_t n_stamp = static_cast<size_t>(width * width);
+  geometry.region.assign(n_stamp, PsfRegion::none);
+  geometry.core_template.assign(n_stamp, 0.);
+
+  const double cos_r = std::cos(rotation);
+  const double sin_r = std::sin(rotation);
+  const double denominator_major = 2 * (sigma_major * sigma_major);
+  const double denominator_minor = 2 * (sigma_minor * sigma_minor);
+  double core_sum = 0.;
+  for (long i = 0; i < width; ++i)
+  {
+    for (long j = 0; j < width; ++j)
+    {
+      const size_t k = static_cast<size_t>(i * width + j);
+      const double r = std::hypot(static_cast<double>(i - radius), static_cast<double>(j - radius));
+      if (r <= 1.5 * fwhm)
+      {
+        geometry.region[k] = PsfRegion::core;
+        const double x0 = cos_r * static_cast<double>(i - radius) - sin_r * static_cast<double>(j - radius);
+        const double x1 = sin_r * static_cast<double>(i - radius) + cos_r * static_cast<double>(j - radius);
+        const double e0 = sigma_major != 0. ? x0 * x0 / denominator_major : 0.;
+        const double e1 = sigma_minor != 0. ? x1 * x1 / denominator_minor : 0.;
+        geometry.core_template[k] = std::exp(-(e0 + e1));
+        core_sum += geometry.core_template[k];
+        ++geometry.n_core;
+      }
+      else if (r >= 2 * fwhm && r <= 6 * fwhm)
+      {
+        geometry.region[k] = PsfRegion::annulus;
+      }
+    }
+  }
+
+  const double core_mean = core_sum / static_cast<double>(geometry.n_core);
+  for (size_t k = 0; k < n_stamp; ++k)
+  {
+    if (geometry.region[k] == PsfRegion::core)
+    {
+      geometry.core_template[k] -= core_mean;
+      geometry.core_template_sum2 += geometry.core_template[k] * geometry.core_template[k];
+    }
+  }
+  return geometry;
+}
+
+PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
+                         long peak_y, long peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry,
+                         std::span<long> distance)
+{
+  const long radius = geometry.radius;
+  const long width = 2 * radius + 1;
+  [[maybe_unused]] const size_t n_stamp = static_cast<size_t>(width * width);
+  assert(stamp.size() == n_stamp && distance.size() == n_stamp);
+  assert(geometry.region.size() == n_stamp && geometry.core_template.size() == n_stamp);
+  assert(labels.size() == n_y * n_x);
+
+  // 1. pixels of the other islands in the stamp, then the L1 distance to them (two raster passes)
+  const long rows = static_cast<long>(n_y);
+  const long columns = static_cast<long>(n_x);
+  constexpr long far = std::numeric_limits<long>::max() / 2;
+  bool any_other = false;
+  for (long i = 0; i < width; ++i)
+  {
+    const long y = peak_y - radius + i;
+    for (long j = 0; j < width; ++j)
+    {
+      const long x = peak_x - radius + j;
+      const bool inside = y >= 0 && y < rows && x >= 0 && x < columns;
+      const size_t label = inside ? labels[static_cast<size_t>(y * columns + x)] : 0;
+      const bool other = label > 0 && label != own_label;
+      distance[static_cast<size_t>(i * width + j)] = other ? 0 : far;
+      any_other = any_other || other;
+    }
+  }
+  if (any_other)
+  {
+    for (long i = 0; i < width; ++i)
+    {
+      for (long j = 0; j < width; ++j)
+      {
+        long &d = distance[static_cast<size_t>(i * width + j)];
+        if (i > 0)
+        {
+          d = std::min(d, distance[static_cast<size_t>((i - 1) * width + j)] + 1);
+        }
+        if (j > 0)
+        {
+          d = std::min(d, distance[static_cast<size_t>(i * width + j - 1)] + 1);
+        }
+      }
+    }
+    for (long i = width - 1; i >= 0; --i)
+    {
+      for (long j = width - 1; j >= 0; --j)
+      {
+        long &d = distance[static_cast<size_t>(i * width + j)];
+        if (i < width - 1)
+        {
+          d = std::min(d, distance[static_cast<size_t>((i + 1) * width + j)] + 1);
+        }
+        if (j < width - 1)
+        {
+          d = std::min(d, distance[static_cast<size_t>(i * width + j + 1)] + 1);
+        }
+      }
+    }
+  }
+
+  // 2. one pass over the stamp
+  const float sign = peak_flux >= 0.F ? 1.F : -1.F;
+  double annulus_max = -1.;
+  double annulus_max_without_others = -1.;
+  double core_sum = 0.;
+  double core_sum2 = 0.;
+  double core_cross = 0.;
+  float core_min = std::numeric_limits<float>::infinity();
+  float core_max = -std::numeric_limits<float>::infinity();
+  bool core_has_nan = false;
+  for (size_t k = 0; k < n_stamp; ++k)
+  {
+    const float value = stamp[k];
+    if (geometry.region[k] == PsfRegion::annulus && value != 0.F)
+    {
+      // std::max keeps its first argument against NaN, so NaN pixels are skipped
+      annulus_max = std::max(annulus_max, static_cast<double>(std::abs(value)));
+      if (!any_other || distance[k] > geometry.dilation_steps)
+      {
+        annulus_max_without_others = std::max(annulus_max_without_others, static_cast<double>(std::abs(value)));
+      }
+    }
+    else if (geometry.region[k] == PsfRegion::core)
+    {
+      const double a = static_cast<double>(value * sign);
+      core_sum += a;
+      core_sum2 += a * a;
+      core_cross += a * geometry.core_template[k];
+      core_min = std::min(core_min, value);
+      core_max = std::max(core_max, value);
+      core_has_nan = core_has_nan || std::isnan(value);
+    }
+  }
+
+  // 3. ratios and correlation
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  const float abs_peak = std::abs(peak_flux);
+  PsfShape shape{};
+  shape.isolation = annulus_max >= 0. ? static_cast<double>(abs_peak / static_cast<float>(annulus_max)) : nan;
+  shape.isolation_without_others = annulus_max_without_others >= 0.
+                                       ? static_cast<double>(abs_peak / static_cast<float>(annulus_max_without_others))
+                                       : nan;
+  if (core_has_nan || !(core_min < core_max) || geometry.core_template_sum2 == 0.)
+  {
+    shape.core_correlation = nan;
+  }
+  else
+  {
+    const double core_variance = core_sum2 - core_sum * core_sum / static_cast<double>(geometry.n_core);
+    const double r = core_cross / std::sqrt(core_variance * geometry.core_template_sum2);
+    shape.core_correlation = std::isnan(r) ? r : std::clamp(r, -1., 1.);
+  }
+  return shape;
+}
+
 } // namespace breifast::plane_lot::detail

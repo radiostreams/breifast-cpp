@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <span>
+#include <vector>
 
 namespace breifast::plane_lot::detail
 {
@@ -80,5 +82,76 @@ DonutStats stamp_donut_stats(std::span<const float> stamp, long radius);
  */
 float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, long halfsize,
                       float adjacent_noise);
+
+/**
+ * \brief Where a stamp pixel lies relative to the peak, in units of the beam FWHM `fw`.
+ */
+enum class PsfRegion : std::uint8_t
+{
+  none,    ///< 1.5 fw < r < 2 fw, or r > 6 fw
+  core,    ///< r <= 1.5 fw
+  annulus, ///< 2 fw <= r <= 6 fw
+};
+
+/**
+ * \brief What the PSF-shape measurement needs of a slice's beam, the same for all its detections.
+ */
+struct PsfStampGeometry
+{
+  double fwhm = 0.;                  ///< `fw = max(2.355 * sqrt(sigma_major * sigma_minor), 1)`, in pixels
+  long radius = 0;                   ///< stamp half-width, `min(ceil(6 fw), pad - 1)`
+  long dilation_steps = 0;           ///< `max(round(fw), 1)`
+  std::vector<PsfRegion> region;     ///< [w * w] region of each stamp pixel, `w = 2 * radius + 1`
+  std::vector<double> core_template; ///< [w * w] beam Gaussian minus its mean over the core, 0 outside the core
+  double core_template_sum2 = 0.;    ///< sum of `core_template^2`
+  size_t n_core = 0;                 ///< number of core pixels
+};
+
+/**
+ * \brief Builds the PSF-shape geometry of a slice's beam.
+ *
+ * The template is `exp(-(x0^2 / (2 sigma_major^2) + x1^2 / (2 sigma_minor^2)))` over the stamp offsets rotated by
+ * `rotation`, without the unit-sum normalisation (the correlation does not depend on the template's scale).
+ *
+ * \param sigma_major  beam sigma along the first axis, in pixels
+ * \param sigma_minor  beam sigma along the second axis, in pixels
+ * \param rotation     beam rotation, in radians
+ * \param pad          padding of the plane around the island stamps; the stamp radius stays below it
+ * \return the geometry
+ */
+PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, long pad);
+
+/**
+ * \brief PSF-shape measurement of one detection, see stamp_psf_shape().
+ */
+struct PsfShape
+{
+  double isolation;                ///< |peak| / max |v| over the nonzero annulus pixels, NaN without any
+  double isolation_without_others; ///< same, without the annulus pixels near another island
+  double core_correlation;         ///< Pearson correlation of the sign-corrected core with the template, in [-1, 1]
+};
+
+/**
+ * \brief Isolation and core correlation of one detection, in one pass over its stamp.
+ *
+ * The annulus pixels within `dilation_steps` cross steps (L1 distance, inside the stamp) of a pixel of another island
+ * are left out of `isolation_without_others`. The correlation runs over the core pixels multiplied by the sign of
+ * `peak_flux`, and is NaN when they are all equal or one is NaN.
+ *
+ * \param stamp      `[w, w]` plane around the peak, from stamp_extract() with `geometry.radius`
+ * \param labels     `[n_y, n_x]` island labels of the plane, row major
+ * \param n_y        number of rows of the plane
+ * \param n_x        number of columns of the plane
+ * \param peak_y     row of the peak, the stamp centre
+ * \param peak_x     column of the peak, the stamp centre
+ * \param own_label  label of this detection's island
+ * \param peak_flux  plane value at the peak
+ * \param geometry   the slice's geometry, from build_psf_stamp_geometry()
+ * \param distance   [out] workspace of `w * w` longs
+ * \return the measurement
+ */
+PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
+                         long peak_y, long peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry,
+                         std::span<long> distance);
 
 } // namespace breifast::plane_lot::detail
