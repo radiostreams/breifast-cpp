@@ -138,6 +138,7 @@ endif
 # own compiler arguments apply.
 cpu_sources = [
   'src/plane_lot_dispatch.cpp',
+  'src/numa_parallel.cpp',
   'src/plane_lot_validation.cpp',
   'src/cpu/channel_reductions.cpp',
   'src/cpu/island_stamps.cpp',
