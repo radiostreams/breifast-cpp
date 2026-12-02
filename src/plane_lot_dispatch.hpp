@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -282,7 +283,9 @@ inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSli
 struct ProcessBandScratch
 {
   xt::xtensor<float, 2> row_window_sums;
+  std::vector<std::int32_t> row_window_counts;
   std::vector<double> column_accumulators;
+  std::vector<std::int64_t> column_counts;
   xt::xtensor<float, 2> snr;
   std::array<std::vector<long>, 3> histograms;
   xt::xtensor<float, 2> windows_sums;

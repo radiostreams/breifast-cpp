@@ -1,3 +1,5 @@
+#include <cmath>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -40,9 +42,12 @@ const std::vector<float> plane = {
 std::vector<float> run_rms_noise_map(float prefill)
 {
   std::vector<float> row_window_sums(n_pixels, prefill);
+  std::vector<std::int32_t> row_window_counts(n_pixels, static_cast<std::int32_t>(prefill));
   std::vector<double> column_accumulators(n_x, static_cast<double>(prefill));
+  std::vector<std::int64_t> column_counts(n_x, static_cast<std::int64_t>(prefill));
   std::vector<float> out_rms(n_pixels, prefill);
-  rms_noise_map(plane, n_y, n_x, boxsize, row_window_sums, column_accumulators, out_rms);
+  rms_noise_map(plane, n_y, n_x, boxsize, row_window_sums, row_window_counts, column_accumulators, column_counts,
+                out_rms);
   return out_rms;
 }
 } // namespace
@@ -74,4 +79,54 @@ TEST_CASE("rms_noise_map ignores whatever the workspaces and the output held bef
 
   CHECK_THAT(run_rms_noise_map(std::numeric_limits<float>::quiet_NaN()), Equals(from_zero));
   CHECK_THAT(run_rms_noise_map(1.0e30F), Equals(from_zero));
+}
+
+namespace
+{
+/**
+ * \brief rms_noise_map of a small plane, with fresh workspaces.
+ *
+ * \param values  `[rows, cols]` values, row major
+ * \param rows    number of rows
+ * \param cols    number of columns
+ * \param box     window side
+ * \return the rms map
+ */
+std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t cols, long box)
+{
+  std::vector<float> row_window_sums(rows * cols);
+  std::vector<std::int32_t> row_window_counts(rows * cols);
+  std::vector<double> column_accumulators(cols);
+  std::vector<std::int64_t> column_counts(cols);
+  std::vector<float> out_rms(rows * cols, -1.F);
+  rms_noise_map(values, rows, cols, box, row_window_sums, row_window_counts, column_accumulators, column_counts,
+                out_rms);
+  return out_rms;
+}
+} // namespace
+
+TEST_CASE("rms_noise_map leaves the non-finite pixels out of the sums and of the counts", "[rms_noise_map]")
+{
+  // Every finite pixel is 2, with a NaN and an infinity: each window's rms over its finite pixels is 2. Counting them
+  // would give NaN or infinity across their windows.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::vector<float> plane_values = {2.F, 2.F, 2.F, 2.F, nan, 2.F, 2.F, 2.F, -inf};
+  CHECK_THAT(rms_of(plane_values, 3, 3, 3), Equals(std::vector<float>(9, 2.F)));
+}
+
+TEST_CASE("rms_noise_map divides each window by its number of finite pixels", "[rms_noise_map]")
+{
+  // One row, box 3. Windows: {1}, {1, 3}, {3, 5}, {3, 5}: sqrt(1), sqrt(10 / 2), sqrt(34 / 2), sqrt(34 / 2).
+  const std::vector<float> plane_values = {1.F, std::numeric_limits<float>::quiet_NaN(), 3.F, 5.F};
+  const auto sqrt_f = [](double x) { return static_cast<float>(std::sqrt(x)); };
+  CHECK_THAT(rms_of(plane_values, 1, 4, 3), Equals(std::vector<float>{1.F, sqrt_f(5.), sqrt_f(17.), sqrt_f(17.)}));
+}
+
+TEST_CASE("rms_noise_map gives 0 for a window without a finite pixel", "[rms_noise_map]")
+{
+  // Box 1: each window is its own pixel.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<float> plane_values = {nan, 3.F, std::numeric_limits<float>::infinity(), -4.F, nan};
+  CHECK_THAT(rms_of(plane_values, 1, 5, 1), Equals(std::vector<float>{0.F, 3.F, 0.F, 4.F, 0.F}));
 }

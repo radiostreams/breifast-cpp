@@ -36,10 +36,12 @@ const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, 
   const size_t n_x = plane.shape(1);
   scratch.windows_sums.resize({n_y, n_x});
   scratch.row_window_sums.resize({n_y, n_x});
+  scratch.row_window_counts.resize(n_y * n_x);
   scratch.column_accumulators.resize(n_x);
+  scratch.column_counts.resize(n_x);
   plane_lot::detail::rms_noise_map({plane.data(), plane.size()}, n_y, n_x, boxsize,
                                    {scratch.row_window_sums.data(), scratch.row_window_sums.size()},
-                                   scratch.column_accumulators,
+                                   scratch.row_window_counts, scratch.column_accumulators, scratch.column_counts,
                                    {scratch.windows_sums.data(), scratch.windows_sums.size()});
   return scratch.windows_sums;
 }
