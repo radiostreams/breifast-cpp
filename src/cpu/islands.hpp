@@ -98,4 +98,43 @@ float island_boost(std::span<const size_t> labels, std::span<const float> baseli
  */
 size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
                               size_t cell_max, std::span<std::int32_t> out_cell_counts);
+
+/**
+ * \brief The reference sources the dipole step measures detections against, in pixel coordinates.
+ */
+struct DipoleSources
+{
+  std::span<const double> x, y, flux;
+};
+
+/**
+ * \brief Dipole measurement of one detection.
+ */
+struct DipoleMeasure
+{
+  double source_flux = 0.;                                        ///< flux of the nearest source within the radius
+  double mirror_ratio = std::numeric_limits<double>::quiet_NaN(); ///< mirror value / peak flux
+  double separation = std::numeric_limits<double>::quiet_NaN();   ///< distance peak - nearest source, in pixels
+};
+
+/**
+ * \brief Measures the nearest source within `radius` of the peak, and the plane at the peak's mirror point through it.
+ *
+ * The mirror point `(round(2 * source_y - peak_y), round(2 * source_x - peak_x))` rounds half to even. Its value is the
+ * pixel of largest absolute value whose sign is opposite to `peak_flux`, in a window of half-width
+ * `clamp(round(0.6 * separation), 1, 4)` clipped to the plane, or the mirror pixel itself when no pixel has that sign.
+ * `mirror_ratio` stays NaN when the mirror point is off the plane or `peak_flux` is 0.
+ *
+ * \param plane      `[n_y, n_x]` band image, row major
+ * \param n_y        number of rows
+ * \param n_x        number of columns
+ * \param peak_y     row of the peak
+ * \param peak_x     column of the peak
+ * \param peak_flux  plane value at the peak
+ * \param sources    the reference sources
+ * \param radius     largest distance to a source, in pixels (the caller's `max(dipole_radius * bmaj, 2)`)
+ * \return the measurement; the defaults when no source is within `radius`
+ */
+DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, long peak_y, long peak_x,
+                            float peak_flux, const DipoleSources &sources, double radius);
 } // namespace breifast::islands

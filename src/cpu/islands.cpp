@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <numeric>
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
@@ -187,5 +188,64 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
   }
   return static_cast<size_t>(std::ranges::count_if(out_cell_counts, [&](std::int32_t count)
                                                    { return static_cast<size_t>(count) > cell_max; }));
+}
+
+DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, long peak_y, long peak_x,
+                            float peak_flux, const DipoleSources &sources, double radius)
+{
+  assert(plane.size() == n_y * n_x);
+  assert(sources.y.size() == sources.x.size() && sources.flux.size() == sources.x.size());
+
+  DipoleMeasure measure;
+  double distance_min = std::numeric_limits<double>::infinity();
+  size_t i_min = 0;
+  for (size_t i_source = 0; i_source < sources.x.size(); ++i_source)
+  {
+    const double dx = sources.x[i_source] - static_cast<double>(peak_x);
+    const double dy = sources.y[i_source] - static_cast<double>(peak_y);
+    const double distance = std::sqrt(dx * dx + dy * dy);
+    if (distance < distance_min)
+    {
+      distance_min = distance;
+      i_min = i_source;
+    }
+  }
+  if (!std::isfinite(distance_min) || distance_min > radius)
+  {
+    return measure;
+  }
+
+  measure.source_flux = sources.flux[i_min];
+  measure.separation = distance_min;
+
+  const long rows = static_cast<long>(n_y);
+  const long columns = static_cast<long>(n_x);
+  // std::nearbyint rounds half to even in the default rounding mode, as Python's round()
+  const long mirror_x = static_cast<long>(std::nearbyint(2. * sources.x[i_min] - static_cast<double>(peak_x)));
+  const long mirror_y = static_cast<long>(std::nearbyint(2. * sources.y[i_min] - static_cast<double>(peak_y)));
+  if (mirror_y < 0 || mirror_y >= rows || mirror_x < 0 || mirror_x >= columns || peak_flux == 0.F)
+  {
+    return measure;
+  }
+
+  const long half_width = std::clamp(static_cast<long>(std::nearbyint(0.6 * distance_min)), 1L, 4L);
+  const bool want_negative = peak_flux > 0.F;
+  float best = plane[static_cast<size_t>(mirror_y * columns + mirror_x)];
+  float best_abs = -1.F;
+  for (long i_y = std::max(mirror_y - half_width, 0L); i_y < std::min(mirror_y + half_width + 1, rows); ++i_y)
+  {
+    for (long i_x = std::max(mirror_x - half_width, 0L); i_x < std::min(mirror_x + half_width + 1, columns); ++i_x)
+    {
+      const float value = plane[static_cast<size_t>(i_y * columns + i_x)];
+      const bool opposite = want_negative ? value < 0.F : value > 0.F; // NaN and 0 never match
+      if (opposite && std::abs(value) > best_abs)
+      {
+        best_abs = std::abs(value);
+        best = value;
+      }
+    }
+  }
+  measure.mirror_ratio = static_cast<double>(best) / static_cast<double>(peak_flux);
+  return measure;
 }
 } // namespace breifast::islands

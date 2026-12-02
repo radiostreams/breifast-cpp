@@ -1,4 +1,7 @@
+#include <cmath>
 #include <cstdint>
+#include <initializer_list>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -346,4 +349,122 @@ TEST_CASE("count_islands_per_cell without islands gives empty cells and no flood
 
   CHECK(counts == std::vector<std::int32_t>(n_cells, 0));
   CHECK(n_flooded == 0);
+}
+
+namespace
+{
+constexpr size_t dipole_n = 12; // the dipole tests use a 12 x 12 plane
+
+/**
+ * \brief A zero 12 x 12 plane with the given (y, x, value) pixels set.
+ */
+std::vector<float> dipole_plane(std::initializer_list<std::tuple<size_t, size_t, float>> pixels, float fill = 0.F)
+{
+  std::vector<float> plane(dipole_n * dipole_n, fill);
+  for (const auto &[y, x, value] : pixels)
+  {
+    plane[y * dipole_n + x] = value;
+  }
+  return plane;
+}
+
+/**
+ * \brief Runs island_dipole on a 12 x 12 plane.
+ */
+DipoleMeasure run_island_dipole(const std::vector<float> &plane, long peak_y, long peak_x, float peak_flux,
+                                const std::vector<double> &x, const std::vector<double> &y,
+                                const std::vector<double> &flux, double radius)
+{
+  return island_dipole(plane, dipole_n, dipole_n, peak_y, peak_x, peak_flux, DipoleSources{x, y, flux}, radius);
+}
+} // namespace
+
+TEST_CASE("island_dipole without a source within the radius returns the defaults", "[island_dipole]")
+{
+  const auto plane = dipole_plane({});
+
+  // The only source is at distance 5 from the peak (1, 1), beyond the radius 4.9.
+  const auto beyond = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 4.9);
+  const auto no_source = run_island_dipole(plane, 1, 1, 2.F, {}, {}, {}, 100.);
+
+  for (const auto &measure : {beyond, no_source})
+  {
+    CHECK(measure.source_flux == 0.);
+    CHECK(std::isnan(measure.mirror_ratio));
+    CHECK(std::isnan(measure.separation));
+  }
+}
+
+TEST_CASE("island_dipole measures the nearest source", "[island_dipole]")
+{
+  // From the peak (1, 1): the source (y, x) = (20, 20) is far, (4, 5) is at 5 (3-4-5 triangle), (1, 8) is at 7.
+  const auto plane = dipole_plane({});
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {20., 5., 8.}, {20., 4., 1.}, {1., 2., 3.}, 10.);
+
+  CHECK(measure.source_flux == 2.);
+  CHECK(measure.separation == 5.);
+}
+
+TEST_CASE("island_dipole takes the largest opposite-sign pixel of the window around the mirror point",
+          "[island_dipole]")
+{
+  // Peak (1, 1), source (4, 5): separation 5, mirror point (7, 9), window half-width round(0.6 * 5) = 3, so rows 4..10
+  // and columns 6..11. The positive 10 has the peak's sign, the -8 at column 5 is just outside the window: the answer
+  // is the -3, the largest negative pixel inside.
+  const auto plane = dipole_plane({{8, 8, 10.F}, {7, 5, -8.F}, {5, 10, -3.F}, {9, 7, -1.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.source_flux == 7.);
+  CHECK(measure.mirror_ratio == -3. / 2.);
+}
+
+TEST_CASE("island_dipole falls back to the mirror pixel when no pixel of the window has the opposite sign",
+          "[island_dipole]")
+{
+  // Same geometry, every pixel positive: the mirror pixel (7, 9) holds 0.5.
+  const auto plane = dipole_plane({{7, 9, 0.5F}}, 1.F);
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.mirror_ratio == 0.25);
+}
+
+TEST_CASE("island_dipole leaves the mirror ratio NaN off the plane or for a zero peak", "[island_dipole]")
+{
+  const auto plane = dipole_plane({{7, 9, -3.F}});
+
+  // Source (8, 1) at 7 from the peak (1, 1): the mirror point (15, 1) is below the 12 rows.
+  const auto off_plane = run_island_dipole(plane, 1, 1, 2.F, {1.}, {8.}, {7.}, 10.);
+  // On-plane geometry of the window test, with a zero peak.
+  const auto zero_peak = run_island_dipole(plane, 1, 1, 0.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(off_plane.source_flux == 7.);
+  CHECK(off_plane.separation == 7.);
+  CHECK(std::isnan(off_plane.mirror_ratio));
+  CHECK(zero_peak.separation == 5.);
+  CHECK(std::isnan(zero_peak.mirror_ratio));
+}
+
+TEST_CASE("island_dipole takes the largest positive pixel for a negative peak", "[island_dipole]")
+{
+  // Window of the window test; the -10 has the peak's sign.
+  const auto plane = dipole_plane({{8, 8, -10.F}, {5, 10, 4.F}, {9, 7, 1.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 1, -2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.mirror_ratio == 4. / -2.);
+}
+
+TEST_CASE("island_dipole rounds the mirror point half to even", "[island_dipole]")
+{
+  // Peak (1, 0), source (1, 2.25): separation 2.25, mirror column 4.5 rounds to 4, half-width round(1.35) = 1. The
+  // window is columns 3..5 and holds the -1; rounding to 5 would give columns 4..6 and the -5 instead.
+  const auto plane = dipole_plane({{1, 3, -1.F}, {1, 6, -5.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 0, 1.F, {2.25}, {1.}, {7.}, 10.);
+
+  CHECK(measure.separation == 2.25);
+  CHECK(measure.mirror_ratio == -1.);
 }
