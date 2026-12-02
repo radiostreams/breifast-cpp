@@ -1,7 +1,9 @@
 #include <array>
+#include <cmath>
 #include <limits>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -101,22 +103,37 @@ struct Outputs
 };
 
 /**
- * \brief Runs snr_and_filters on the data above with the band [1, 3) and every stage on, for the given accept mask.
+ * \brief Mean of the channels 1 and 2 of a 3-channel cutoff cube, `(0 + c1 + c2) * 0.5` in float.
+ *
+ * \param cube  `[3, n_pixels]` cutoff cube, channel major
+ * \return `[n_pixels]` cutoff plane
+ */
+std::vector<float> band_1_2_mean(const std::vector<float> &cube)
+{
+  std::vector<float> mean(n_pixels);
+  for (size_t i = 0; i < n_pixels; ++i)
+  {
+    mean[i] = (0.F + cube[n_pixels + i] + cube[2 * n_pixels + i]) * 0.5F;
+  }
+  return mean;
+}
+
+/**
+ * \brief Runs snr_and_filters on the data above with the cutoffs averaged over the band [1, 3) and every stage on.
  *
  * `out_snr` and the histograms start filled with the given values, like per-thread scratch holding an earlier band.
  *
  * \param snr_prefill        value `out_snr` is filled with before the call
  * \param histogram_prefill  value every histogram bin is filled with before the call
  * \param accepted           the accept mask, one '0' or '1' per pixel
+ * \param plane_values       the plane
  * \return the outputs of the call: summary, snr, final mask and histograms
  */
-Outputs run_snr_and_filters(float snr_prefill, long histogram_prefill, const std::string &accepted = accept)
+Outputs run_snr_and_filters(float snr_prefill, long histogram_prefill, const std::string &accepted = accept,
+                            const std::vector<float> &plane_values = plane)
 {
   SnrFilterParams params;
   params.median_noise = 1.F;
-  params.inv_band_size = 0.5F;
-  params.band_start = 1;
-  params.band_stop = 3;
   params.max_sigma_bin = static_cast<long>(max_sigma_bin);
   params.histogram_detail = 2;
   params.reject_noise_threshold = 1.2F;
@@ -135,8 +152,8 @@ Outputs run_snr_and_filters(float snr_prefill, long histogram_prefill, const std
   }
   const std::span<bool> image_mask(reinterpret_cast<bool *>(mask_bytes.data()), n_pixels);
 
-  out.summary = snr_and_filters(plane, noise_map, snr_cutoff, flux_cutoff, params, out.snr, image_mask,
-                                {out.histograms[0], out.histograms[1], out.histograms[2]});
+  out.summary = snr_and_filters(plane_values, noise_map, band_1_2_mean(snr_cutoff), band_1_2_mean(flux_cutoff), params,
+                                out.snr, image_mask, {out.histograms[0], out.histograms[1], out.histograms[2]});
   for (const auto value : mask_bytes)
   {
     out.mask += value ? '1' : '0';
@@ -183,24 +200,32 @@ TEST_CASE("snr_and_filters matches a seeded-random 37-pixel plane with every sta
   CHECK(out.summary.max_sigma == 4.03591585F);
 }
 
-TEST_CASE("snr_and_filters overwrites the stale values of out_snr and the histograms", "[snr_and_filters]")
+TEST_CASE("snr_and_filters overwrites the stale values of out_snr and adds to the histograms", "[snr_and_filters]")
 {
-  // out_snr and the histograms are per-thread scratch holding the previous band: the result may not depend on them.
+  // out_snr is per-thread scratch holding the previous band: the result may not depend on it. The histograms
+  // accumulate: every bin ends up as its prefill plus the counts of a run from zero.
   const auto from_zero = run_snr_and_filters(0.F, 0);
   const auto from_nan = run_snr_and_filters(std::numeric_limits<float>::quiet_NaN(), 7);
   const auto from_garbage = run_snr_and_filters(1.0e30F, 123456789);
 
-  for (const auto *other : {&from_nan, &from_garbage})
+  for (const auto &[other, prefill] : {std::pair{&from_nan, 7L}, std::pair{&from_garbage, 123456789L}})
   {
     CHECK_THAT(other->snr, Equals(from_zero.snr));
     CHECK_THAT(other->mask, Equals(from_zero.mask));
-    CHECK_THAT(other->histograms, RangeEquals(from_zero.histograms));
+    for (size_t i_histogram = 0; i_histogram < 3; ++i_histogram)
+    {
+      for (size_t i_bin = 0; i_bin < 2 * max_sigma_bin; ++i_bin)
+      {
+        CHECK(other->histograms[i_histogram][i_bin] == from_zero.histograms[i_histogram][i_bin] + prefill);
+      }
+    }
     CHECK(other->summary.min_sigma == from_zero.summary.min_sigma);
     CHECK(other->summary.max_sigma == from_zero.summary.max_sigma);
   }
 }
 
-TEST_CASE("snr_and_filters returns the empty summary and zero histograms when no pixel is accepted", "[snr_and_filters]")
+TEST_CASE("snr_and_filters returns the empty summary and leaves the histograms when no pixel is accepted",
+          "[snr_and_filters]")
 {
   const auto out = run_snr_and_filters(0.F, 5, std::string(n_pixels, '0'));
 
@@ -209,6 +234,35 @@ TEST_CASE("snr_and_filters returns the empty summary and zero histograms when no
   CHECK_THAT(out.mask, Equals(std::string(n_pixels, '0')));
   for (const auto &histogram : out.histograms)
   {
-    CHECK_THAT(histogram, Equals(std::vector<long>(2 * max_sigma_bin, 0)));
+    CHECK_THAT(histogram, Equals(std::vector<long>(2 * max_sigma_bin, 5)));
   }
+}
+
+TEST_CASE("snr_and_filters leaves a NaN SNR out of the mask, the histograms and the sigma range", "[snr_and_filters]")
+{
+  // Pixel 30 (SNR 4.04, in the vector body) and pixel 35 (SNR 2.44, in the scalar tail) pass every stage and are the
+  // only pixels of bins 9 and 7. A NaN plane value under their valid noise gives a NaN SNR.
+  std::vector<float> with_nan = plane;
+  with_nan[30] = std::numeric_limits<float>::quiet_NaN();
+  with_nan[35] = std::numeric_limits<float>::quiet_NaN();
+
+  const auto reference = run_snr_and_filters(0.F, 0);
+  const auto out = run_snr_and_filters(0.F, 0, accept, with_nan);
+
+  REQUIRE(reference.mask[30] == '1');
+  REQUIRE(reference.mask[35] == '1');
+  CHECK(out.mask[30] == '0');
+  CHECK(out.mask[35] == '0');
+  for (size_t i_histogram = 0; i_histogram < 3; ++i_histogram)
+  {
+    std::vector<long> expected = reference.histograms[i_histogram];
+    REQUIRE(expected[9] == 1);
+    REQUIRE(expected[7] == 1);
+    expected[9] = 0;
+    expected[7] = 0;
+    CHECK_THAT(out.histograms[i_histogram], Equals(expected));
+  }
+  CHECK(out.summary.min_sigma == reference.summary.min_sigma);
+  CHECK(out.summary.max_sigma < 2.44F);
+  CHECK_FALSE(std::isnan(out.summary.max_sigma));
 }

@@ -68,6 +68,22 @@ void band_mean(std::span<const T> band_array, std::span<const bool> usable, cons
                const long band_start, const long band_stop, std::span<double> out);
 
 /**
+ * \brief Mean of the channels `[band_start, band_stop)` of a `[n_channels, n_pixels]` array, in float.
+ *
+ * `out[p] = (0 + a[band_start, p] + ... + a[band_stop - 1, p]) * inv_band_size`, added in channel order: the rounding
+ * snr_and_filters had when it averaged the cutoff cubes itself. Writes `out` completely.
+ *
+ * \param band_array     `[n_channels, n_pixels]` values, channel major
+ * \param n_pixels       number of pixels per channel
+ * \param band_start     first channel of the band
+ * \param band_stop      one past the last channel of the band
+ * \param inv_band_size  1 / number of channels of the band
+ * \param out            [out] `[n_pixels]` means
+ */
+void band_average(std::span<const float> band_array, const size_t n_pixels, const long band_start, const long band_stop,
+                  const float inv_band_size, std::span<float> out);
+
+/**
  * \brief The run's spectral-variance accumulators, which spectral_variance_moments adds a plane into.
  */
 struct VarianceAccumulators

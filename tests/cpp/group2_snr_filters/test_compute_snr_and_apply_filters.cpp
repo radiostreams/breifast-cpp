@@ -1,4 +1,5 @@
 #include <limits>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -10,6 +11,27 @@
 #include "../test_helpers.hpp"
 
 using namespace breifast;
+
+namespace
+{
+/**
+ * \brief Runs compute_snr_and_apply_filters with the group's cutoff maps averaged over the band, as run_batch_core()
+ *        passes them.
+ */
+void compute_snr_with_group_cutoffs(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
+                                    const xt::xtensor<float, 2> &noise_map, float median_noise,
+                                    xt::xtensor<bool, 2> &image_mask, const PlaneBatchGroup &group,
+                                    const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result)
+{
+  PlaneConfig one_band_config;
+  one_band_config.band_slices = {band};
+  const auto cutoffs = average_cutoffs_over_bands(group, one_band_config);
+  const auto first_or_empty = [](const std::vector<std::vector<float>> &planes)
+  { return planes.empty() ? std::span<const float>() : std::span<const float>(planes.front()); };
+  compute_snr_and_apply_filters(scratch, plane, noise_map, median_noise, first_or_empty(cutoffs.snr),
+                                first_or_empty(cutoffs.flux), image_mask, config, result);
+}
+} // namespace
 
 TEST_CASE("compute_snr_and_apply_filters computes plane/noise_map elementwise and applies the threshold cut, no "
           "cutoffs enabled",
@@ -28,8 +50,8 @@ TEST_CASE("compute_snr_and_apply_filters computes plane/noise_map elementwise an
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   const float expected_snr[2][4] = {{2.F, -2.F, 0.5F, 1.5F}, {3.F, -0.5F, 0.5F, -1.5F}};
@@ -74,8 +96,8 @@ TEST_CASE("compute_snr_and_apply_filters matches a seeded-random 5x6 plane again
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   const float expected_snr[5][6] = {{3.884584F, -1.368209F, 0.405146F, -2.158401F, -1.722118F, -0.688196F},
@@ -120,8 +142,8 @@ TEST_CASE("compute_snr_and_apply_filters masks out invalid noise pixels (zero, +
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   const float expected_snr[2][5] = {{5.F, 0.F, 0.F, 0.F, 0.F}, {-5.F, 0.F, 0.F, 0.F, 0.F}};
@@ -165,8 +187,8 @@ TEST_CASE("compute_snr_and_apply_filters applies snr_cutoff as the inv_band_size
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/0.5F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   // snr_cutoff never affects the returned snr array itself, only image_mask.
@@ -210,8 +232,8 @@ TEST_CASE("compute_snr_and_apply_filters applies flux_cutoff against |plane|, no
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/0.5F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   const float expected_snr[2][3] = {{1.5F, -0.5F, 1.F}, {0.25F, -2.F, 0.5F}};
@@ -254,8 +276,7 @@ TEST_CASE("compute_snr_and_apply_filters rejects noise_map > median_noise * reje
     ProcessPlaneResult result;
     ProcessBandScratch scratch;
 
-    compute_snr_and_apply_filters(scratch, plane, noise_map, median_noise, /*inv_band_size=*/1.F, image_mask, group,
-                                  band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, median_noise, image_mask, group, band, config, result);
     const auto &snr = scratch.snr;
 
     const bool expected_mask[2][3] = {{true, true, true}, {true, false, false}};
@@ -279,8 +300,7 @@ TEST_CASE("compute_snr_and_apply_filters rejects noise_map > median_noise * reje
     ProcessPlaneResult result;
     ProcessBandScratch scratch;
 
-    compute_snr_and_apply_filters(scratch, plane, noise_map, median_noise, /*inv_band_size=*/1.F, image_mask, group,
-                                  band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, median_noise, image_mask, group, band, config, result);
     const auto &snr = scratch.snr;
 
     for (size_t i_y = 0; i_y < 2; ++i_y)
@@ -311,8 +331,8 @@ TEST_CASE("compute_snr_and_apply_filters bins snr into histogram_detail-gated bu
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                 result);
 
   // -3.5 -> floor(-0.5)=-1: dropped (no clamp on the low side).
   // -3.0 -> bin 0 (lower boundary).       -0.5 -> bin 2.        0.5 -> bin 3.
@@ -348,8 +368,8 @@ TEST_CASE("compute_snr_and_apply_filters gates histogram0/1 on histogram_detail>
     config.histogram_detail = detail;
     ProcessPlaneResult result;
     ProcessBandScratch scratch;
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                   result);
     return result;
   };
 
@@ -393,8 +413,8 @@ TEST_CASE("compute_snr_and_apply_filters histograms are computed from mask0/mask
   ProcessPlaneResult result;
   ProcessBandScratch scratch;
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/1.F, /*inv_band_size=*/1.F, image_mask,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/1.F, image_mask, group, band, config,
+                                 result);
   const auto &snr = scratch.snr;
 
   // snr = [5, -0.5] -> bin_index = floor(snr+200) = [205, 199], both counted in every histogram regardless of the
@@ -427,15 +447,15 @@ TEST_CASE("compute_snr_and_apply_filters resets histograms (not accumulates) acr
   ProcessBandScratch scratch;
 
   auto image_mask1 = make_mask({{true}});
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask1,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask1, group, band, config,
+                                 result);
   CHECK(result.histograms[2][3] == 1);
 
   // Same result object, same max_sigma_bin: the second call starts this bin fresh at 1 again rather than
   // accumulating, matching the "per-band reset, not accumulate" behavior documented on the function.
   auto image_mask2 = make_mask({{true}});
-  compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask2,
-                                group, band, config, result);
+  compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask2, group, band, config,
+                                 result);
   CHECK(result.histograms[2][3] == 1);
 }
 
@@ -456,8 +476,8 @@ TEST_CASE("compute_snr_and_apply_filters combines min_sigma/max_sigma via runnin
     const auto plane = make_plane({{-2.F, 5.F, 1.F}});
     const auto noise_map = make_plane({{1.F, 1.F, 1.F}});
     auto image_mask = make_mask({{true, true, true}});
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                   result);
     REQUIRE(result.min_sigma.has_value());
     REQUIRE(result.max_sigma.has_value());
     CHECK_THAT(*result.min_sigma, Catch::Matchers::WithinRel(-2.F));
@@ -470,8 +490,8 @@ TEST_CASE("compute_snr_and_apply_filters combines min_sigma/max_sigma via runnin
     const auto plane = make_plane({{-10.F, 3.F}});
     const auto noise_map = make_plane({{1.F, 1.F}});
     auto image_mask = make_mask({{true, true}});
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                   result);
     CHECK_THAT(*result.min_sigma, Catch::Matchers::WithinRel(-10.F));
     CHECK_THAT(*result.max_sigma, Catch::Matchers::WithinRel(5.F));
   }
@@ -483,8 +503,8 @@ TEST_CASE("compute_snr_and_apply_filters combines min_sigma/max_sigma via runnin
     const auto plane = make_plane({{100.F, -100.F}});
     const auto noise_map = make_plane({{0.F, 0.F}});
     auto image_mask = make_mask({{true, true}});
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                   result);
     CHECK_THAT(*result.min_sigma, Catch::Matchers::WithinRel(-10.F));
     CHECK_THAT(*result.max_sigma, Catch::Matchers::WithinRel(5.F));
   }
@@ -509,8 +529,8 @@ TEST_CASE("compute_snr_and_apply_filters never resurrects a caller-supplied imag
     ProcessPlaneResult result;
     ProcessBandScratch scratch;
 
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group, band, config,
+                                   result);
     const auto &snr = scratch.snr;
 
     CHECK_THAT(snr(0, 0), Catch::Matchers::WithinRel(100.F));
@@ -537,8 +557,8 @@ TEST_CASE("compute_snr_and_apply_filters never resurrects a caller-supplied imag
     ProcessPlaneResult result;
     ProcessBandScratch scratch;
 
-    compute_snr_and_apply_filters(scratch, plane, noise_map, /*median_noise=*/0.F, /*inv_band_size=*/1.F, image_mask,
-                                  group_with_cutoff, band, config, result);
+    compute_snr_with_group_cutoffs(scratch, plane, noise_map, /*median_noise=*/0.F, image_mask, group_with_cutoff, band,
+                                   config, result);
     const auto &snr = scratch.snr;
 
     CHECK_THAT(snr(0, 0), Catch::Matchers::WithinRel(100.F));

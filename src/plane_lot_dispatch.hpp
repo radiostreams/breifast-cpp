@@ -215,6 +215,27 @@ struct PlaneBatchGroup
 };
 
 /**
+ * \brief A group's cutoff maps averaged over each band, indexed like `PlaneConfig::band_slices`; a map the group does
+ *        not have leaves its vector empty.
+ */
+struct BandCutoffPlanes
+{
+  std::vector<std::vector<float>> snr;  ///< `[n_bands][n_pixels]` mean of `snr_cutoff` over each band
+  std::vector<std::vector<float>> flux; ///< `[n_bands][n_pixels]` mean of `flux_cutoff` over each band
+};
+
+/**
+ * \brief Averages the group's cutoff maps over each band of the config, in float (see band_average()).
+ *
+ * The maps are the same for every plane of the group, so run_batch_core() averages them once per run.
+ *
+ * \param group   the group, providing the optional `snr_cutoff` and `flux_cutoff`
+ * \param config  the run-level configuration, providing the band slices
+ * \return the averaged maps
+ */
+BandCutoffPlanes average_cutoffs_over_bands(const PlaneBatchGroup &group, const PlaneConfig &config);
+
+/**
  * \brief One already-loaded lot: every plane to process, plus the groups they reference — the input to
  *        run_lot_core().
  */
@@ -330,18 +351,18 @@ const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, 
  *                       allocation
  * \param plane          band's weighted (or raw, for single-channel bands) image
  * \param noise_map      combined noise map for this band (see process_band())
- * \param median_noise   median of `noise_map`, used by the `reject_noise_threshold` filter
- * \param inv_band_size  `1 / band.size()`, used to average `snr_cutoff`/`flux_cutoff` over the band's channel range
- * \param image_mask     [in,out] narrowed in place to the final per-pixel mask
- * \param group          supplies the optional `snr_cutoff`/`flux_cutoff` arrays
- * \param band           supplies the channel range to average cutoff arrays over
- * \param config         supplies `max_sigma_bin`, `histogram_detail`, `threshold`, `reject_noise_threshold`
- * \param result         [in,out] histogram and min/max-sigma outputs are written here
+ * \param median_noise       median of `noise_map`, used by the `reject_noise_threshold` filter
+ * \param snr_cutoff_plane   `[n_pixels]` the group's `snr_cutoff` averaged over the band, or empty for no cutoff
+ * \param flux_cutoff_plane  `[n_pixels]` the group's `flux_cutoff` averaged over the band, or empty for no cutoff
+ * \param image_mask         [in,out] narrowed in place to the final per-pixel mask
+ * \param config             supplies `max_sigma_bin`, `histogram_detail`, `threshold`, `reject_noise_threshold`
+ * \param result             [in,out] histogram and min/max-sigma outputs are written here
  */
 void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                   const xt::xtensor<float, 2> &noise_map, float median_noise, float inv_band_size,
-                                   xt::xtensor<bool, 2> &image_mask, const PlaneBatchGroup &group,
-                                   const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result);
+                                   const xt::xtensor<float, 2> &noise_map, float median_noise,
+                                   std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
+                                   xt::xtensor<bool, 2> &image_mask, const PlaneConfig &config,
+                                   ProcessPlaneResult &result);
 
 /**
  * \brief Process one band slice of one plane: mask, weight, denoise, convert to SNR, label islands, and compute
@@ -364,10 +385,13 @@ void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtenso
  * \param group    shared per-Stokes arrays (accept mask, mean image, noise maps)
  * \param band     channel range this call processes
  * \param config   run-level configuration
+ * \param snr_cutoff_plane   the group's `snr_cutoff` averaged over the band, or empty
+ * \param flux_cutoff_plane  the group's `flux_cutoff` averaged over the band, or empty
  * \param result   [in,out] accumulator shared across all of this plane's process_band() calls
  */
 void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, const PlaneBatchGroup &group,
-                  const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result);
+                  const BandSlice &band, const PlaneConfig &config, std::span<const float> snr_cutoff_plane,
+                  std::span<const float> flux_cutoff_plane, ProcessPlaneResult &result);
 
 /**
  * \brief Compute per-pixel spectral-variance QA stats across all of a plane's frequency channels (raw sums of
@@ -388,6 +412,19 @@ SpectralVarianceStats compute_spectral_variance_stats(const PlaneBatchItem &item
 /**
  * \brief Process every band of one plane, then (for multi-channel planes) compute plane-wide spectral-variance
  *        QA stats.
+ *
+ * \param scratch  [in,out] per-thread buffers reused across calls
+ * \param config   run-level configuration, including the band slices to process
+ * \param item     [in,out] plane data to process
+ * \param group    shared per-Stokes arrays `item` references
+ * \param cutoffs  the group's cutoff maps averaged over each band, from average_cutoffs_over_bands()
+ * \return combined detections/histograms/sigma-range/variance-stats for the plane
+ */
+ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig &config, PlaneBatchItem &item,
+                                 const PlaneBatchGroup &group, const BandCutoffPlanes &cutoffs);
+
+/**
+ * \brief process_plane() for a single plane: averages the group's cutoff maps over the bands first.
  *
  * \param scratch  [in,out] per-thread buffers reused across calls
  * \param config   run-level configuration, including the band slices to process

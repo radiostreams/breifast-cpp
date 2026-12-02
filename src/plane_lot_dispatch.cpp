@@ -46,31 +46,51 @@ const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, 
   return scratch.windows_sums;
 }
 
+BandCutoffPlanes average_cutoffs_over_bands(const PlaneBatchGroup &group, const PlaneConfig &config)
+{
+  const auto average = [&](const std::optional<xt::xtensor<float, 3>> &cutoff)
+  {
+    std::vector<std::vector<float>> planes;
+    if (!cutoff)
+    {
+      return planes;
+    }
+    const size_t n_pixels = cutoff->shape(1) * cutoff->shape(2);
+    planes.resize(config.band_slices.size());
+    for (size_t i_band = 0; i_band < config.band_slices.size(); ++i_band)
+    {
+      const auto &band = config.band_slices[i_band];
+      planes[i_band].resize(n_pixels);
+      plane_lot::detail::band_average({cutoff->data(), cutoff->size()}, n_pixels, band.start, band.stop,
+                                      1.F / static_cast<float>(band.size()), planes[i_band]);
+    }
+    return planes;
+  };
+  return {average(group.snr_cutoff), average(group.flux_cutoff)};
+}
+
 void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                   const xt::xtensor<float, 2> &noise_map, float median_noise, float inv_band_size,
-                                   xt::xtensor<bool, 2> &image_mask, const PlaneBatchGroup &group,
-                                   const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result)
+                                   const xt::xtensor<float, 2> &noise_map, float median_noise,
+                                   std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
+                                   xt::xtensor<bool, 2> &image_mask, const PlaneConfig &config,
+                                   ProcessPlaneResult &result)
 {
   scratch.snr.resize(plane.shape());
   for (auto &histogram : scratch.histograms)
   {
-    histogram.resize(config.max_sigma_bin * 2);
+    // snr_and_filters adds to the histograms: each band starts from zero
+    histogram.assign(config.max_sigma_bin * 2, 0L);
   }
-  const auto cutoff_span = [](const std::optional<xt::xtensor<float, 3>> &cutoff)
-  { return cutoff ? std::span<const float>(cutoff->data(), cutoff->size()) : std::span<const float>(); };
 
-  const plane_lot::detail::SnrFilterParams params{median_noise,
-                                                  inv_band_size,
-                                                  band.start,
-                                                  band.stop,
-                                                  config.max_sigma_bin,
-                                                  config.histogram_detail,
-                                                  config.reject_noise_threshold,
-                                                  config.threshold};
+  plane_lot::detail::SnrFilterParams params;
+  params.median_noise = median_noise;
+  params.max_sigma_bin = config.max_sigma_bin;
+  params.histogram_detail = config.histogram_detail;
+  params.reject_noise_threshold = config.reject_noise_threshold;
+  params.threshold = config.threshold;
   const auto summary = plane_lot::detail::snr_and_filters(
-      {plane.data(), plane.size()}, {noise_map.data(), noise_map.size()}, cutoff_span(group.snr_cutoff),
-      cutoff_span(group.flux_cutoff), params, {scratch.snr.data(), scratch.snr.size()},
-      {image_mask.data(), image_mask.size()},
+      {plane.data(), plane.size()}, {noise_map.data(), noise_map.size()}, snr_cutoff_plane, flux_cutoff_plane, params,
+      {scratch.snr.data(), scratch.snr.size()}, {image_mask.data(), image_mask.size()},
       {std::span<long>(scratch.histograms[0]), std::span<long>(scratch.histograms[1]),
        std::span<long>(scratch.histograms[2])});
 
@@ -276,7 +296,8 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
 } // namespace
 
 inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, const PlaneBatchGroup &group,
-                         const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result)
+                         const BandSlice &band, const PlaneConfig &config, std::span<const float> snr_cutoff_plane,
+                         std::span<const float> flux_cutoff_plane, ProcessPlaneResult &result)
 {
   if (!xt::any(xt::view(item.nonzero_channels, band.xrange())))
   {
@@ -318,8 +339,8 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
 
   result.median_noises.push_back(median_noise);
 
-  compute_snr_and_apply_filters(scratch, plane, noise_map, median_noise, scalars.inv_band_size, image_mask, group, band,
-                                config, result);
+  compute_snr_and_apply_filters(scratch, plane, noise_map, median_noise, snr_cutoff_plane, flux_cutoff_plane,
+                                image_mask, config, result);
   if (band.size() == 1 && item.nonzero_channels.size() > 1)
   {
     std::copy_n(scratch.snr.data(), n_pixels, item.stokes_cube.data() + band.start * n_pixels);
@@ -382,12 +403,17 @@ SpectralVarianceStats compute_spectral_variance_stats(const PlaneBatchItem &item
 }
 
 ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig &config, PlaneBatchItem &item,
-                                 const PlaneBatchGroup &group)
+                                 const PlaneBatchGroup &group, const BandCutoffPlanes &cutoffs)
 {
+  const auto band_plane_of = [](const std::vector<std::vector<float>> &planes, size_t i_band)
+  { return planes.empty() ? std::span<const float>() : std::span<const float>(planes[i_band]); };
+
   ProcessPlaneResult result;
-  for (auto it = config.band_slices.rbegin(); it != config.band_slices.rend(); ++it)
+  // the bands in reverse order
+  for (size_t i_band = config.band_slices.size(); i_band-- > 0;)
   {
-    process_band(scratch, item, group, *it, config, result);
+    process_band(scratch, item, group, config.band_slices[i_band], config, band_plane_of(cutoffs.snr, i_band),
+                 band_plane_of(cutoffs.flux, i_band), result);
   }
   if (item.nonzero_channels.size() > 1)
   {
@@ -395,6 +421,12 @@ ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig 
   }
 
   return result;
+}
+
+ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig &config, PlaneBatchItem &item,
+                                 const PlaneBatchGroup &group)
+{
+  return process_plane(scratch, config, item, group, average_cutoffs_over_bands(group, config));
 }
 
 std::vector<ProcessPlaneResult> run_batch_core(std::vector<PlaneBatchItem> &items,
@@ -468,6 +500,13 @@ std::vector<ProcessPlaneResult> run_batch_core(std::vector<PlaneBatchItem> &item
     assigned_items += count;
   }
 
+  // The cutoff maps are the same for every plane of a group: averaged over each band once.
+  std::vector<BandCutoffPlanes> cutoffs(groups.size());
+  for (size_t i_group = 0; i_group < groups.size(); ++i_group)
+  {
+    cutoffs[i_group] = average_cutoffs_over_bands(groups[i_group], config);
+  }
+
   // One scratch buffer set per worker thread, reused across every item that thread processes.
   static tbb::enumerable_thread_specific<ProcessBandScratch> scratches;
 
@@ -477,7 +516,7 @@ std::vector<ProcessPlaneResult> run_batch_core(std::vector<PlaneBatchItem> &item
     for (auto index = range.begin(); index != range.end(); ++index)
     {
       auto &item = items[index];
-      results[index] = process_plane(scratch, config, item, groups[item.group_index]);
+      results[index] = process_plane(scratch, config, item, groups[item.group_index], cutoffs[item.group_index]);
     }
   };
   const auto run_slice = [&](size_t node)

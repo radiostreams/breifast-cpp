@@ -153,6 +153,29 @@ void band_mean(std::span<const T> band_array, std::span<const bool> usable, cons
 template void band_mean<float>(std::span<const float>, std::span<const bool>, size_t, long, long, std::span<double>);
 template void band_mean<double>(std::span<const double>, std::span<const bool>, size_t, long, long, std::span<double>);
 
+void band_average(std::span<const float> band_array, const size_t n_pixels, const long band_start, const long band_stop,
+                  const float inv_band_size, std::span<float> out)
+{
+  assert(band_start >= 0 && band_start < band_stop);
+  assert(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels);
+  assert(out.size() == n_pixels);
+
+  float *const __restrict out_ptr = out.data();
+  std::fill_n(out_ptr, n_pixels, 0.F);
+  for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+  {
+    const float *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * n_pixels;
+    for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+    {
+      out_ptr[i_pixel] += channel[i_pixel];
+    }
+  }
+  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+  {
+    out_ptr[i_pixel] *= inv_band_size;
+  }
+}
+
 void spectral_variance_moments(std::span<const float> cube, std::span<const bool> nonzero_channels, size_t n_pixels,
                                std::span<float> out_sum2, std::span<float> out_sum3, std::span<float> out_sum4,
                                const std::optional<VarianceAccumulators> &accumulators)

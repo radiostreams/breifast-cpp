@@ -113,7 +113,7 @@ TEST_CASE("process_band matches an independent Python reference across a batch o
     config.beam_size_enabled = false;
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band(scratch, item, group, band, config, /*snr_cutoff_plane=*/{}, /*flux_cutoff_plane=*/{}, result);
 
     const auto &expected_detections = c.at("detections");
     INFO("case_id=" << c.at("case_id").get<int>() << " n=" << n_y << " n_channels=" << n_channels
