@@ -28,6 +28,22 @@ float radix_median_of(std::span<const float> values);
 float radix_median_of_abs(std::span<const float> values);
 
 /**
+ * \brief Exact median of the values that are not NaN, as np.nanmedian.
+ *
+ * \param values  input, left unmodified
+ * \return the median, NaN for empty input or when all values are NaN
+ */
+float radix_nanmedian_of(std::span<const float> values);
+
+/**
+ * \brief Exact median of `|values|` over the values that are not NaN, as np.nanmedian(np.abs(values)).
+ *
+ * \param values  input, left unmodified
+ * \return the median of the absolute values, NaN for empty input or when all values are NaN
+ */
+float radix_nanmedian_of_abs(std::span<const float> values);
+
+/**
  * \brief Reference median of `|values|`: copies `|values|` into `scratch`, then std::nth_element.
  *
  * \param values   input, left unmodified

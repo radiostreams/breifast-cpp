@@ -72,6 +72,21 @@ struct SignedKey
 };
 
 /**
+ * \brief SignedKey with every NaN keyed as a positive NaN, so that all NaNs sort above +inf.
+ */
+struct NanLastKey : SignedKey
+{
+  static uint32_t key(float value)
+  {
+    return SignedKey::key(std::isnan(value) ? std::abs(value) : value);
+  }
+  static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
+  {
+    return SignedKey::key(xsimd::select(xsimd::isnan(value), xsimd::abs(value), value));
+  }
+};
+
+/**
  * \brief Key of `|value|`: the bits of a non-negative float already sort like its value.
  */
 struct AbsKey
@@ -116,27 +131,33 @@ struct AbsKey
  * Both passes compute keys on xsimd batches; histogram increments stay scalar, and a scalar loop covers the values past
  * the last whole batch.
  *
- * \tparam Key     SignedKey for the median of `values`, AbsKey for the median of `|values|`
+ * \tparam Key       SignedKey for the median of `values`, AbsKey for the median of `|values|`,
+ *                   NanLastKey with skip_nan
+ * \tparam skip_nan  leave NaNs out, as np.nanmedian does; Key must sort them above every other value
  * \param values  input, left unmodified
- * \return the median as numpy computes it, NaN for empty input
+ * \return the median as numpy computes it, NaN for empty input (or, with skip_nan, when all values are NaN)
  */
-template <typename Key> float select(std::span<const float> values)
+template <typename Key, bool skip_nan = false> float select(std::span<const float> values)
 {
   const size_t n = values.size();
   if (n == 0)
   {
     return std::numeric_limits<float>::quiet_NaN();
   }
-  const size_t k = n / 2;
   auto &histogram = histogram_scratch();
 
-  // Pass 1: the bin holding rank k, and how many keys sort below it.
+  // Pass 1: histogram of the top 16 key bits, and the number of NaNs when they are skipped.
   std::fill(histogram.begin(), histogram.end(), 0U);
 
+  size_t n_nan = 0;
   size_t i;
   for (i = 0; i + xsimd::batch<float>::size <= n; i += xsimd::batch<float>::size)
   {
     const auto batch = xsimd::load_unaligned(&values[i]);
+    if constexpr (skip_nan)
+    {
+      n_nan += static_cast<size_t>(std::popcount(xsimd::isnan(batch).mask()));
+    }
     const auto keys = Key::key(batch);
     alignas(64) uint32_t highs[xsimd::batch<float>::size];
     (keys >> 16).store_aligned(highs);
@@ -147,9 +168,22 @@ template <typename Key> float select(std::span<const float> values)
   }
   for (; i < n; ++i)
   {
+    if constexpr (skip_nan)
+    {
+      n_nan += std::isnan(values[i]) ? 1 : 0;
+    }
     histogram[Key::key(values[i]) >> 16]++;
   }
 
+  // NaN keys sort above all the others, so ranks 0 .. n_valid-1 are the values that are not NaN.
+  const size_t n_valid = n - n_nan;
+  if (n_valid == 0)
+  {
+    return std::numeric_limits<float>::quiet_NaN();
+  }
+  const size_t k = n_valid / 2;
+
+  // The bin holding rank k, and how many keys sort below it.
   uint32_t bin = 0;
   size_t below = 0;
   while (below + histogram[bin] <= k)
@@ -204,7 +238,7 @@ template <typename Key> float select(std::span<const float> values)
     }
   }
 
-  const bool need_k_minus_1 = (n % 2 == 0) && (k - 1 >= below);
+  const bool need_k_minus_1 = (n_valid % 2 == 0) && (k - 1 >= below);
   bool found_k_minus_1 = !need_k_minus_1;
   uint32_t k_low = 0;
   uint32_t k_minus_1_low = 0;
@@ -225,7 +259,7 @@ template <typename Key> float select(std::span<const float> values)
   }
 
   const float hi = Key::value((bin << 16) | k_low);
-  if (n % 2 == 1)
+  if (n_valid % 2 == 1)
   {
     return hi;
   }
@@ -243,6 +277,16 @@ float radix_median_of(std::span<const float> values)
 float radix_median_of_abs(std::span<const float> values)
 {
   return radix::select<radix::AbsKey>(values);
+}
+
+float radix_nanmedian_of(std::span<const float> values)
+{
+  return radix::select<radix::NanLastKey, true>(values);
+}
+
+float radix_nanmedian_of_abs(std::span<const float> values)
+{
+  return radix::select<radix::AbsKey, true>(values);
 }
 
 template <typename T> float median_of_abs(std::span<const T> values, std::vector<T> &scratch)

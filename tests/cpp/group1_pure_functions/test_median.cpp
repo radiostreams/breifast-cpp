@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -188,4 +189,90 @@ TEST_CASE("radix_median_of and radix_median_of_abs return the same value as the 
     ++checked;
   }
   CHECK(checked == 6000);
+}
+
+namespace
+{
+/**
+ * \brief `values` without their NaNs: what np.nanmedian takes the median of.
+ *
+ * \param values  the values, NaNs included
+ * \return the values that are not NaN, in order
+ */
+std::vector<float> without_nan(const std::vector<float> &values)
+{
+  std::vector<float> kept;
+  for (const float value : values)
+  {
+    if (!std::isnan(value))
+    {
+      kept.push_back(value);
+    }
+  }
+  return kept;
+}
+
+const float positive_nan = std::numeric_limits<float>::quiet_NaN();
+const float negative_nan = std::copysign(positive_nan, -1.F);
+} // namespace
+
+TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs leave NaNs of both signs out, as np.nanmedian",
+          "[median][radix]")
+{
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  REQUIRE(std::signbit(negative_nan));
+  const auto nanmedian = [](std::vector<float> values) { return radix_nanmedian_of({values.data(), values.size()}); };
+  const auto nanmedian_abs = [](std::vector<float> values)
+  { return radix_nanmedian_of_abs({values.data(), values.size()}); };
+
+  // Odd and even counts of the values that are not NaN.
+  CHECK(nanmedian({positive_nan, 3.F, negative_nan, 1.F, 2.F}) == 2.F);
+  CHECK(nanmedian({positive_nan, 4.F, 1.F, negative_nan, 3.F, 2.F}) == 2.5F);
+  // Negative NaNs: SignedKey alone would rank them below -inf and return 1.
+  CHECK(nanmedian({negative_nan, negative_nan, 1.F, 2.F, 3.F}) == 2.F);
+  // Infinities next to NaNs: +inf stays below every NaN.
+  CHECK(nanmedian({inf, positive_nan, 1.F}) == inf);
+  CHECK(nanmedian({-inf, negative_nan, 1.F, inf}) == 1.F);
+  // Abs: magnitudes of the values that are not NaN.
+  CHECK(nanmedian_abs({negative_nan, -3.F, 1.F, 2.F}) == 2.F);
+  CHECK(nanmedian_abs({-inf, positive_nan, 1.F}) == inf);
+  // No value left: NaN, as np.nanmedian.
+  CHECK(std::isnan(nanmedian({positive_nan, negative_nan})));
+  CHECK(std::isnan(nanmedian_abs({positive_nan, negative_nan})));
+  CHECK(std::isnan(nanmedian({})));
+  // Without NaN: the same value as radix_median_of.
+  CHECK(nanmedian({5.F, 1.F, 4.F, 2.F}) == 3.F);
+}
+
+TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs return the nth_element median of the values without NaN",
+          "[median][radix]")
+{
+  // Random sizes, most of them not a multiple of the batch width, so the scalar tail counts NaNs too; NaN fractions
+  // from none to all, with random signs; values with heavy ties so that rank k-1 often falls in a lower bin.
+  std::mt19937 rng(20261203);
+  std::vector<float> scratch;
+  for (int trial = 0; trial < 3000; ++trial)
+  {
+    const size_t n = 1 + rng() % (trial % 10 == 0 ? 5000 : 40);
+    const unsigned nan_percent = std::array<unsigned, 5>{0, 10, 50, 90, 100}[trial % 5];
+    std::vector<float> values(n);
+    for (auto &value : values)
+    {
+      if (rng() % 100 < nan_percent)
+      {
+        value = (rng() % 2) ? positive_nan : negative_nan;
+      }
+      else
+      {
+        value = (trial % 2) ? std::normal_distribution<float>(0.F, 1.F)(rng)
+                            : static_cast<float>(static_cast<int>(rng() % 7) - 3);
+      }
+    }
+    INFO("trial=" << trial << " n=" << n << " nan_percent=" << nan_percent);
+    const auto kept = without_nan(values);
+    const float expected = kept.empty() ? positive_nan : median_of<float>({kept.data(), kept.size()}, scratch);
+    const float expected_abs = kept.empty() ? positive_nan : median_of_abs<float>({kept.data(), kept.size()}, scratch);
+    CHECK(same_value(radix_nanmedian_of({values.data(), values.size()}), expected));
+    CHECK(same_value(radix_nanmedian_of_abs({values.data(), values.size()}), expected_abs));
+  }
 }
