@@ -37,7 +37,6 @@ namespace breifast::spectron
 
 // the types moved to plane_lot_dispatch.hpp; the port keeps its names until it is deleted
 using breifast::BandArray;
-using breifast::BandArrayF;
 using breifast::InputCache;
 using Config = breifast::SpectronConfig;
 using PlaneInputs = breifast::SpectronPlaneInputs;

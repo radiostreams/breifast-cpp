@@ -320,23 +320,6 @@ template <typename T> struct BandArray
 };
 
 /**
- * \brief A float32-or-float64 (band, y, x) array: numpy's dtype decides the arithmetic, so both are kept.
- */
-struct BandArrayF
-{
-  BandArray<float> f32;
-  BandArray<double> f64;
-  bool is_f64() const
-  {
-    return static_cast<bool>(f64);
-  }
-  explicit operator bool() const
-  {
-    return static_cast<bool>(f32) || static_cast<bool>(f64);
-  }
-};
-
-/**
  * \brief Opaque per-run store the spectron binding keeps its C-contiguous copies of non-contiguous input images in.
  */
 struct InputCache;
@@ -410,7 +393,7 @@ struct SpectronPlaneInputs
   std::vector<float> chanwidth;      ///< nfreq
   BandArray<uint8_t> accept_mask;    ///< (nfreq, ny, nx)
   BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
-  BandArrayF snr_cutoff, flux_cutoff;
+  BandArray<float> snr_cutoff, flux_cutoff;
 
   // 2D noise terms, float32
   const float *selfnoise_offset = nullptr;

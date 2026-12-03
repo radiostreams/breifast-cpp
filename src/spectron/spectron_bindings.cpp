@@ -176,21 +176,6 @@ BandArray<T> band3(const Config &config, const py::object &o, long nfreq, long n
   return b;
 }
 
-BandArrayF band3f(const Config &config, const py::object &o, long nfreq, long ny, long nx, const char *name)
-{
-  BandArrayF b;
-  if (o.is_none())
-    return b;
-  py::array a = o;
-  if (is_dtype<float>(a))
-    b.f32 = band3<float>(config, o, nfreq, ny, nx, name);
-  else if (is_dtype<double>(a))
-    b.f64 = band3<double>(config, o, nfreq, ny, nx, name);
-  else
-    throw std::invalid_argument(where(name) + ": expected float32 or float64");
-  return b;
-}
-
 template <typename T> std::vector<T> vec1(const py::object &o, long n, const char *name)
 {
   if (o.is_none())
@@ -319,8 +304,8 @@ PlaneInputs shared_inputs(const Config &config, py::object chanwidth, py::object
   in.mean_image = band3<float>(config, mean_image, nfreq, ny, nx, "mean_image");
   if (config.subtract_mean && !in.mean_image)
     throw std::invalid_argument(where("mean_image") + ": needed with subtract_mean");
-  in.snr_cutoff = band3f(config, snr_cutoff, nfreq, ny, nx, "snr_cutoff");
-  in.flux_cutoff = band3f(config, flux_cutoff, nfreq, ny, nx, "flux_cutoff");
+  in.snr_cutoff = band3<float>(config, snr_cutoff, nfreq, ny, nx, "snr_cutoff");
+  in.flux_cutoff = band3<float>(config, flux_cutoff, nfreq, ny, nx, "flux_cutoff");
   in.selfnoise_offset = plane2<float>(config, selfnoise_offset, ny, nx, "selfnoise_offset");
   in.dde_noise = plane2<float>(config, dde_noise, ny, nx, "dde_noise");
   in.nm_noise = plane2<float>(config, nm_noise, ny, nx, "nm_noise");

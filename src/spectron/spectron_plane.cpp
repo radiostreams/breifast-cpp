@@ -150,14 +150,6 @@ void band_mean(const BandArray<T> &arr, const std::vector<long> &bands, size_t n
     out[i] = static_cast<T>(acc[i] / cnt);
 }
 
-void band_mean_any(const BandArrayF &arr, const std::vector<long> &bands, size_t npix, std::vector<double> &out)
-{
-  if (arr.is_f64())
-    band_mean(arr.f64, bands, npix, out);
-  else
-    band_mean(arr.f32, bands, npix, out);
-}
-
 /**
  * \brief 4-connected labelling as scipy.ndimage.label: labels in raster order of each island's first pixel.
  */
@@ -812,7 +804,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
       histogram(0);
     if (in.snr_cutoff)
     {
-      band_mean_any(in.snr_cutoff, bands, npix, cutoff);
+      band_mean(in.snr_cutoff, bands, npix, cutoff);
       for (size_t i = 0; i < npix; ++i)
         image_mask[i] = image_mask[i] && std::abs(snr[i]) >= cutoff[i];
     }
@@ -820,7 +812,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
       histogram(1);
     if (in.flux_cutoff)
     {
-      band_mean_any(in.flux_cutoff, bands, npix, cutoff);
+      band_mean(in.flux_cutoff, bands, npix, cutoff);
       for (size_t i = 0; i < npix; ++i)
         image_mask[i] = image_mask[i] && std::abs(static_cast<double>(plane[i])) >= cutoff[i];
     }
