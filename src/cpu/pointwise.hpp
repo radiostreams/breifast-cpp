@@ -89,4 +89,12 @@ void linear_polarized_intensity(std::span<const float> q, std::span<const float>
  */
 void add_into(std::span<const double> values, std::span<double> accumulator);
 
+/**
+ * \brief `out -= values`, value by value, each value rounded to float before the subtraction.
+ *
+ * \param values  the values to subtract
+ * \param out     [in,out] as many values as `values`
+ */
+void subtract_into(std::span<const double> values, std::span<float> out);
+
 } // namespace breifast::plane_lot::detail

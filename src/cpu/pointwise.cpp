@@ -123,4 +123,13 @@ void add_into(std::span<const double> values, std::span<double> accumulator)
   }
 }
 
+void subtract_into(std::span<const double> values, std::span<float> out)
+{
+  assert(values.size() == out.size());
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    out[i] -= static_cast<float>(values[i]);
+  }
+}
+
 } // namespace breifast::plane_lot::detail
