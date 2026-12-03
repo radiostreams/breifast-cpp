@@ -412,18 +412,14 @@ struct SpectronPlaneInputs
   BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
   BandArrayF snr_cutoff, flux_cutoff;
 
-  // 2D noise terms
-  const float *selfnoise_offset_f32 = nullptr;
-  const double *selfnoise_offset_f64 = nullptr;
-  const float *dde_noise_f32 = nullptr;
-  const double *dde_noise_f64 = nullptr;
-  const float *nm_noise_f32 = nullptr;
-  const double *nm_noise_f64 = nullptr;
-  BandArray<double> nm_noise_band; ///< per-band noise model, float64
-  const double *noise_scale_sqrt = nullptr;
-  const float *selfnoise_f32 = nullptr; ///< raw selfnoise, recorded per detection
-  const double *selfnoise_f64 = nullptr;
-  const float *baseline_flux = nullptr; ///< float32
+  // 2D noise terms, float32
+  const float *selfnoise_offset = nullptr;
+  const float *dde_noise = nullptr;
+  const float *nm_noise = nullptr;
+  BandArray<float> nm_noise_band; ///< per-band noise model
+  const float *noise_scale_sqrt = nullptr;
+  const float *selfnoise = nullptr; ///< raw selfnoise, recorded per detection
+  const float *baseline_flux = nullptr;
 
   /**
    * \brief Per-plane beam (float32, one per band), when beam_size and no fixed beam.

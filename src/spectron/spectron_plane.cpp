@@ -568,10 +568,9 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
     return;
   }
 
-  const bool so_f64 = in.selfnoise_offset_f64 != nullptr;
-  const bool dd_f64 = in.dde_noise_f64 != nullptr;
-  const auto so_at = [&](size_t i) { return so_f64 ? in.selfnoise_offset_f64[i] : in.selfnoise_offset_f32[i]; };
-  const auto dd_at = [&](size_t i) { return dd_f64 ? in.dde_noise_f64[i] : in.dde_noise_f32[i]; };
+  const bool so_f64 = false, dd_f64 = false; // the inputs are float32
+  const auto so_at = [&](size_t i) { return in.selfnoise_offset[i]; };
+  const auto dd_at = [&](size_t i) { return in.dde_noise[i]; };
   const long M = cfg.max_sigma_bin;
   const bool rms_mode = cfg.noise_estimator == Config::NoiseEstimator::rms;
 
@@ -675,7 +674,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
         for (size_t k = 0; k < bands.size(); ++k)
         {
           const double w2 = static_cast<double>(ww[k]) * static_cast<double>(ww[k]);
-          const double *nb = in.nm_noise_band.plane(bands[k]);
+          const float *nb = in.nm_noise_band.plane(bands[k]);
           for (size_t i = 0; i < npix; ++i)
             nm_here[i] += w2 * nb[i];
         }
@@ -687,7 +686,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
     {
       if (nm_here_is_band)
         return nm_here[i];
-      return in.nm_noise_f64 ? in.nm_noise_f64[i] : static_cast<double>(in.nm_noise_f32[i]);
+      return static_cast<double>(in.nm_noise[i]);
     };
 
     // bandwidth and selfnoise scale
@@ -715,7 +714,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
     const float one_nfe = static_cast<float>(1.0 + cfg.noise_floor_excess);
     const bool term1_f64 = so_f64;
     const bool term2_f64 = dd_f64;
-    const bool nm_is_f64 = nm_here_is_band || in.nm_noise_f64;
+    const bool nm_is_f64 = nm_here_is_band;
     bool noise_f64 = term1_f64 || term2_f64 || nm_is_f64;
     const bool final_f64 = noise_f64 || in.noise_scale_sqrt != nullptr;
     for (size_t i = 0; i < npix; ++i)
@@ -1098,8 +1097,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
           ln = std::max(ln, noisemap[pix[k]]);
         out.localnoise.push_back(ln);
         out.band.push_back(sl.label);
-        out.selfnoise.push_back(in.selfnoise_f64 ? static_cast<float>(in.selfnoise_f64[best_i])
-                                                 : in.selfnoise_f32[best_i]);
+        out.selfnoise.push_back(in.selfnoise[best_i]);
         out.enf.push_back(enf_at(best_i));
         out.sigma_gmad.push_back(flmax / noise_globmad);
 

@@ -162,33 +162,6 @@ template <typename T> const T *plane2(const Config &config, const py::object &o,
   return run_image<T>(config, a, unused);
 }
 
-/**
- * \brief A 2D float32 or float64 array: exactly one of the two pointers is set (or neither, for None).
- *
- * \param config  the run's settings, which hold the copies of non-contiguous images
- * \param o       the array, or None
- * \param ny      expected rows
- * \param nx      expected columns
- * \param name    the argument's name, for the error messages
- * \param p32     [out] the data when `o` is float32, else nullptr
- * \param p64     [out] the data when `o` is float64, else nullptr
- */
-void plane2f(const Config &config, const py::object &o, long ny, long nx, const char *name, const float *&p32,
-             const double *&p64)
-{
-  p32 = nullptr;
-  p64 = nullptr;
-  if (o.is_none())
-    return;
-  py::array a = o;
-  if (is_dtype<float>(a))
-    p32 = plane2<float>(config, o, ny, nx, name);
-  else if (is_dtype<double>(a))
-    p64 = plane2<double>(config, o, ny, nx, name);
-  else
-    throw std::invalid_argument(where(name) + ": expected float32 or float64");
-}
-
 template <typename T>
 BandArray<T> band3(const Config &config, const py::object &o, long nfreq, long ny, long nx, const char *name)
 {
@@ -348,15 +321,14 @@ PlaneInputs shared_inputs(const Config &config, py::object chanwidth, py::object
     throw std::invalid_argument(where("mean_image") + ": needed with subtract_mean");
   in.snr_cutoff = band3f(config, snr_cutoff, nfreq, ny, nx, "snr_cutoff");
   in.flux_cutoff = band3f(config, flux_cutoff, nfreq, ny, nx, "flux_cutoff");
-  plane2f(config, selfnoise_offset, ny, nx, "selfnoise_offset", in.selfnoise_offset_f32, in.selfnoise_offset_f64);
-  plane2f(config, dde_noise, ny, nx, "dde_noise", in.dde_noise_f32, in.dde_noise_f64);
-  plane2f(config, nm_noise, ny, nx, "nm_noise", in.nm_noise_f32, in.nm_noise_f64);
-  plane2f(config, selfnoise, ny, nx, "selfnoise", in.selfnoise_f32, in.selfnoise_f64);
-  if ((!in.selfnoise_offset_f32 && !in.selfnoise_offset_f64) || (!in.dde_noise_f32 && !in.dde_noise_f64) ||
-      (!in.nm_noise_f32 && !in.nm_noise_f64) || (!in.selfnoise_f32 && !in.selfnoise_f64))
+  in.selfnoise_offset = plane2<float>(config, selfnoise_offset, ny, nx, "selfnoise_offset");
+  in.dde_noise = plane2<float>(config, dde_noise, ny, nx, "dde_noise");
+  in.nm_noise = plane2<float>(config, nm_noise, ny, nx, "nm_noise");
+  in.selfnoise = plane2<float>(config, selfnoise, ny, nx, "selfnoise");
+  if (!in.selfnoise_offset || !in.dde_noise || !in.nm_noise || !in.selfnoise)
     throw std::invalid_argument(where("noise terms") + ": selfnoise_offset, dde_noise, nm_noise and selfnoise are required");
-  in.nm_noise_band = band3<double>(config, nm_noise_band, nfreq, ny, nx, "nm_noise_band");
-  in.noise_scale_sqrt = plane2<double>(config, noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
+  in.nm_noise_band = band3<float>(config, nm_noise_band, nfreq, ny, nx, "nm_noise_band");
+  in.noise_scale_sqrt = plane2<float>(config, noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
   in.baseline_flux = plane2<float>(config, baseline_flux, ny, nx, "baseline_flux");
   in.slice_threshold = std::move(slice_threshold);
   if (!pb_ivar.is_none())

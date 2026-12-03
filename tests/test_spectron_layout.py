@@ -55,7 +55,7 @@ def make_inputs(seed=1):
         selfnoise_offset=np.abs(rng.normal(0, 1e-8, (NY, NX))).astype(np.float32),
         dde_noise=np.abs(rng.normal(0, 1e-8, (NY, NX))).astype(np.float32),
         nm_noise=np.zeros((NY, NX), np.float32),
-        noise_scale_sqrt=(1 + 0.05 * rng.random((NY, NX))).astype(np.float64),
+        noise_scale_sqrt=(1 + 0.05 * rng.random((NY, NX))).astype(np.float32),
         selfnoise=np.abs(rng.normal(0, 1e-3, (NY, NX))).astype(np.float32),
         baseline_flux=np.full((NY, NX), 1e-3, np.float32),
     )
