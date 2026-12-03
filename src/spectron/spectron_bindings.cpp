@@ -90,7 +90,9 @@ void check_planes(const py::array &a, long ny, long nx, const char *name)
  * gives a transposed view. Keyed by buffer address, shape and strides; each entry holds a reference to its source
  * array, so the address cannot be reused by another array while the run lasts.
  */
-struct InputCache
+} // namespace breifast::spectron
+
+struct breifast::InputCache
 {
   struct Entry
   {
@@ -100,6 +102,9 @@ struct InputCache
   std::mutex lock;
   std::map<std::string, std::shared_ptr<Entry>> entries;
 };
+
+namespace breifast::spectron
+{
 
 namespace
 {
