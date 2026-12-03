@@ -17,8 +17,8 @@ namespace
  * \param out_noise_map  [out] the noise map
  * \param sums           [in,out] the inverse-variance sums to add to, or nullopt
  */
-template <typename T, typename OutT, typename BaseAt>
-inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_terms, std::span<OutT> out_noise_map,
+template <typename BaseAt>
+inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
                                    const std::optional<InverseVarianceSums> &sums)
 {
   const size_t n_pixels = out_noise_map.size();
@@ -30,21 +30,20 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_te
   assert(!sums || (sums->inverse_variance.size() == n_pixels && sums->model_excess.size() == n_pixels));
   assert(!sums || sums->band_iv.empty() || sums->band_iv.size() == n_pixels);
 
-  OutT *const __restrict out = out_noise_map.data();
-  const T *const __restrict selfnoise = noise_terms.selfnoise_offset.data();
-  const T *const __restrict dde = noise_terms.dde_noise.data();
-  const double *const model = noise_terms.model.empty() ? nullptr : noise_terms.model.data();
-  const double *const band_models = noise_terms.band_models.data();
-  const double *const scale = noise_terms.scale.empty() ? nullptr : noise_terms.scale.data();
-  const T base_factor = static_cast<T>(1.0 + noise_terms.noise_floor_excess);
+  float *const __restrict out = out_noise_map.data();
+  const float *const __restrict selfnoise = noise_terms.selfnoise_offset.data();
+  const float *const __restrict dde = noise_terms.dde_noise.data();
+  const float *const model = noise_terms.model.empty() ? nullptr : noise_terms.model.data();
+  const float *const band_models = noise_terms.band_models.data();
+  const float *const scale = noise_terms.scale.empty() ? nullptr : noise_terms.scale.data();
+  const auto base_factor = static_cast<float>(1.0 + noise_terms.noise_floor_excess);
 
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
   {
     const float base = base_at(i_pixel);
-    const T base_t = static_cast<T>(base);
-    const T dde_term = noise_terms.dde_scale * dde[i_pixel];
-    const T selfnoise_term = noise_terms.selfnoise_scale * selfnoise[i_pixel];
-    const T sum = base_t * base_t * base_factor + selfnoise_term + dde_term;
+    const float dde_term = noise_terms.dde_scale * dde[i_pixel];
+    const float selfnoise_term = noise_terms.selfnoise_scale * selfnoise[i_pixel];
+    const float sum = base * base * base_factor + selfnoise_term + dde_term;
 
     double model_term = 0.;
     if (n_bands)
@@ -66,7 +65,7 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_te
       noise *= scale[i_pixel];
     }
 
-    const auto result = static_cast<OutT>(noise);
+    const auto result = static_cast<float>(noise);
     out[i_pixel] = result;
 
     if (sums.has_value())
@@ -89,9 +88,8 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms<T> &noise_te
 }
 } // namespace
 
-template <typename T, typename OutT>
-void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, const NoiseTerms<T> &noise_terms,
-                           std::span<OutT> out_noise_map, const std::optional<InverseVarianceSums> &sums)
+void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, const NoiseTerms &noise_terms,
+                           std::span<float> out_noise_map, const std::optional<InverseVarianceSums> &sums)
 {
   assert(rms.size() == out_noise_map.size());
   const float *const __restrict rms_ptr = rms.data();
@@ -99,22 +97,11 @@ void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, co
                          out_noise_map, sums);
 }
 
-template <typename T, typename OutT>
-void combine_noise_map_constant(const float base_noise, const NoiseTerms<T> &noise_terms, std::span<OutT> out_noise_map,
+void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_terms, std::span<float> out_noise_map,
                                 const std::optional<InverseVarianceSums> &sums)
 {
   combine_noise_map_loop([&](size_t) { return base_noise; }, noise_terms, out_noise_map, sums);
 }
-
-#define BREIFAST_COMBINE_NOISE_MAP(T, OutT)                                                                            \
-  template void combine_noise_map_rms<T, OutT>(std::span<const float>, float, const NoiseTerms<T> &, std::span<OutT>,  \
-                                               const std::optional<InverseVarianceSums> &);                            \
-  template void combine_noise_map_constant<T, OutT>(float, const NoiseTerms<T> &, std::span<OutT>,                     \
-                                                    const std::optional<InverseVarianceSums> &);
-BREIFAST_COMBINE_NOISE_MAP(float, float)
-BREIFAST_COMBINE_NOISE_MAP(float, double)
-BREIFAST_COMBINE_NOISE_MAP(double, double)
-#undef BREIFAST_COMBINE_NOISE_MAP
 
 void linear_polarized_intensity(std::span<const float> q, std::span<const float> u, std::span<float> out)
 {
