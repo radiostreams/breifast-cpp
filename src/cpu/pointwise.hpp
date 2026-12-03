@@ -81,4 +81,12 @@ void combine_noise_map_constant(float base_noise, const NoiseTerms &noise_terms,
  */
 void linear_polarized_intensity(std::span<const float> q, std::span<const float> u, std::span<float> out);
 
+/**
+ * \brief `accumulator += values`, value by value.
+ *
+ * \param values       the values to add
+ * \param accumulator  [in,out] the sums, as many as `values`
+ */
+void add_into(std::span<const double> values, std::span<double> accumulator);
+
 } // namespace breifast::plane_lot::detail

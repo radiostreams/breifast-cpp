@@ -189,6 +189,34 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
   }
 }
 
+float usable_band_sum(std::span<const float> values, std::span<const bool> usable, long band_start, long band_stop)
+{
+  assert(band_stop <= static_cast<long>(values.size()) && band_stop <= static_cast<long>(usable.size()));
+  float sum = 0.F;
+  for (long b = band_start; b < band_stop; ++b)
+  {
+    sum += usable[static_cast<size_t>(b)] ? values[static_cast<size_t>(b)] : 0.F;
+  }
+  return sum;
+}
+
+void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, long band_start,
+                             long band_stop, std::span<double> out)
+{
+  assert(out.size() == static_cast<size_t>(band_stop - band_start));
+  double weights_sum = 0.;
+  for (long b = band_start; b < band_stop; ++b)
+  {
+    weights_sum += usable[static_cast<size_t>(b)] ? static_cast<double>(weights[static_cast<size_t>(b)]) : 0.;
+  }
+  for (long b = band_start; b < band_stop; ++b)
+  {
+    const double w = weights[static_cast<size_t>(b)];
+    out[static_cast<size_t>(b - band_start)] =
+        (usable[static_cast<size_t>(b)] && weights_sum > 0.) ? w * w / (weights_sum * weights_sum) : 0.;
+  }
+}
+
 void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
                                std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
                                std::span<float> out_sum3, std::span<float> out_sum4,

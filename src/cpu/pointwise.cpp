@@ -114,4 +114,13 @@ void linear_polarized_intensity(std::span<const float> q, std::span<const float>
   }
 }
 
+void add_into(std::span<const double> values, std::span<double> accumulator)
+{
+  assert(values.size() == accumulator.size());
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    accumulator[i] += values[i];
+  }
+}
+
 } // namespace breifast::plane_lot::detail

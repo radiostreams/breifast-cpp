@@ -203,8 +203,10 @@ bench = executable(
 )
 
 test_breifast_core_sources = cpu_sources + [
+  'tests/cpp/group1_pure_functions/test_add_into.cpp',
   'tests/cpp/group1_pure_functions/test_any_finite.cpp',
   'tests/cpp/group1_pure_functions/test_band_mean.cpp',
+  'tests/cpp/group1_pure_functions/test_band_model_coefficients.cpp',
   'tests/cpp/group1_pure_functions/test_build_gaussian_beam_kernel.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_rms_noise_map.cpp',
@@ -226,6 +228,7 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_host_copies.cpp',
   'tests/cpp/group1_pure_functions/test_host_memory.cpp',
   'tests/cpp/group1_pure_functions/test_or_accept_masks.cpp',
+  'tests/cpp/group1_pure_functions/test_usable_band_sum.cpp',
   'tests/cpp/group1_pure_functions/test_weighted_band_image.cpp',
   'tests/cpp/group2_snr_filters/test_compute_snr_and_apply_filters.cpp',
   'tests/cpp/group2_snr_filters/test_snr_and_filters.cpp',
