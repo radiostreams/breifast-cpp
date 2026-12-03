@@ -860,14 +860,10 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
             peaks[labels.lab[i] - 1] = abs_snr[i];
             at[labels.lab[i] - 1] = i;
           }
-        std::vector<double> rows(3 * static_cast<size_t>(labels.n));
+        std::vector<PlaneResult::NominalPeak> slice_peaks(static_cast<size_t>(labels.n));
         for (long l = 0; l < labels.n; ++l)
-        {
-          rows[3 * l] = peaks[l];
-          rows[3 * l + 1] = static_cast<double>(at[l] / nx);
-          rows[3 * l + 2] = static_cast<double>(at[l] % nx);
-        }
-        out.nominal_peaks.emplace_back(sl.label, std::move(rows));
+          slice_peaks[l] = {peaks[l], at[l] / nx, at[l] % nx};
+        out.nominal_peaks.emplace_back(sl.label, std::move(slice_peaks));
       }
     }
     if (cfg.skip_detection)

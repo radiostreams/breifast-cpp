@@ -458,11 +458,17 @@ struct SpectronPlaneResult
       localnoise, boost;
 
   /**
-   * \brief Nominal-threshold islands, by band label: (peak |sigma|, y, x) per island, flattened.
-   *
-   * The position is the first pixel in raster order at the peak (the tail calibration counts distinct positions).
+   * \brief The peak of an island above the nominal threshold.
    */
-  std::vector<std::pair<std::string, std::vector<double>>> nominal_peaks;
+  struct NominalPeak
+  {
+    double abs_snr; ///< |snr| at the peak
+    size_t y, x;    ///< the peak pixel, the first in raster order (the tail calibration counts distinct positions)
+  };
+  /**
+   * \brief Nominal-threshold islands, by band label: one peak per island, in label order.
+   */
+  std::vector<std::pair<std::string, std::vector<NominalPeak>>> nominal_peaks;
 
   // counters the caller adds to its own
   long flood_dropped_islands = 0, flood_dropped_cells = 0, edge_dropped = 0, rms_dropped = 0, flood_tagged = 0;

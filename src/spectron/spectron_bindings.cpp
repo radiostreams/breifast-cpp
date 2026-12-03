@@ -254,10 +254,18 @@ py::dict result_dict(const Config &config, PlaneResult &&out)
   r["detections"] = det;
 
   py::dict peaks;
-  for (auto &[label, values] : out.nominal_peaks)
+  for (const auto &[label, slice_peaks] : out.nominal_peaks)
   {
-    const py::ssize_t n = static_cast<py::ssize_t>(values.size() / 3);
-    peaks[py::str(label)] = to_numpy(std::move(values), {n, 3});
+    py::array_t<double> rows({static_cast<py::ssize_t>(slice_peaks.size()), py::ssize_t{3}});
+    auto view = rows.mutable_unchecked<2>();
+    for (py::ssize_t i = 0; i < view.shape(0); ++i)
+    {
+      const auto &peak = slice_peaks[static_cast<size_t>(i)];
+      view(i, 0) = peak.abs_snr;
+      view(i, 1) = static_cast<double>(peak.y);
+      view(i, 2) = static_cast<double>(peak.x);
+    }
+    peaks[py::str(label)] = rows;
   }
   r["nominal_peaks"] = peaks;
   r["flood_dropped_islands"] = out.flood_dropped_islands;
