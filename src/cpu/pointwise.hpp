@@ -97,4 +97,14 @@ void add_into(std::span<const double> values, std::span<double> accumulator);
  */
 void subtract_into(std::span<const double> values, std::span<float> out);
 
+/**
+ * \brief `out = mask && |values| >= threshold`, value by value. `out` may be `mask`.
+ *
+ * \param values     the values, e.g. an SNR image
+ * \param mask       the pixels to consider
+ * \param threshold  the lowest |value| kept
+ * \param out        [out] as many flags as `values`
+ */
+void threshold_mask(std::span<const float> values, std::span<const bool> mask, float threshold, std::span<bool> out);
+
 } // namespace breifast::plane_lot::detail

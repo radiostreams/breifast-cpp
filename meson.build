@@ -229,6 +229,7 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_host_memory.cpp',
   'tests/cpp/group1_pure_functions/test_or_accept_masks.cpp',
   'tests/cpp/group1_pure_functions/test_subtract_into.cpp',
+  'tests/cpp/group1_pure_functions/test_threshold_mask.cpp',
   'tests/cpp/group1_pure_functions/test_usable_band_sum.cpp',
   'tests/cpp/group1_pure_functions/test_weighted_band_image.cpp',
   'tests/cpp/group2_snr_filters/test_compute_snr_and_apply_filters.cpp',

@@ -132,4 +132,13 @@ void subtract_into(std::span<const double> values, std::span<float> out)
   }
 }
 
+void threshold_mask(std::span<const float> values, std::span<const bool> mask, float threshold, std::span<bool> out)
+{
+  assert(values.size() == mask.size() && values.size() == out.size());
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    out[i] = mask[i] && std::abs(values[i]) >= threshold;
+  }
+}
+
 } // namespace breifast::plane_lot::detail
