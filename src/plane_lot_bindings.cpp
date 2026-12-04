@@ -382,7 +382,7 @@ std::string where(const char *name)
  * \param nx    expected size of the last axis
  * \param name  the argument's name, for the error message
  */
-void check_shape(const py::array &a, long ny, long nx, const char *name)
+void check_shape(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   const auto nd = a.ndim();
   if (nd < 2 || a.shape(nd - 2) != ny || a.shape(nd - 1) != nx)
@@ -398,8 +398,7 @@ void check_shape(const py::array &a, long ny, long nx, const char *name)
 bool contiguous_planes(const py::array &a)
 {
   const auto nd = a.ndim();
-  return a.strides(nd - 1) == static_cast<long>(a.itemsize()) &&
-         a.strides(nd - 2) == a.shape(nd - 1) * static_cast<long>(a.itemsize());
+  return a.strides(nd - 1) == a.itemsize() && a.strides(nd - 2) == a.shape(nd - 1) * a.itemsize();
 }
 
 /**
@@ -412,7 +411,7 @@ bool contiguous_planes(const py::array &a)
  * \param nx    expected size of the last axis
  * \param name  the argument's name, for the error message
  */
-void check_planes(const py::array &a, long ny, long nx, const char *name)
+void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   check_shape(a, ny, nx, name);
   if (!contiguous_planes(a))
@@ -451,26 +450,27 @@ void check_config(const SpectronConfig &config)
  * \param band_stride  [out] stride between bands in elements; 0 for a single or broadcast band
  * \return the C-contiguous data
  */
-template <typename T> const T *run_image(const SpectronConfig &config, const py::array &a, long &band_stride)
+template <typename T> const T *run_image(const SpectronConfig &config, const py::array &a, std::ptrdiff_t &band_stride)
 {
-  const long nd = a.ndim();
-  const long nb = nd == 3 ? a.shape(0) : 1;
+  const py::ssize_t nd = a.ndim();
+  const py::ssize_t nb = nd == 3 ? a.shape(0) : 1;
   const bool broadcast = nd == 3 && (nb == 1 || a.strides(0) == 0);
   if (contiguous_planes(a))
   {
-    band_stride = broadcast || nd == 2 ? 0 : static_cast<long>(a.strides(0) / a.itemsize());
+    band_stride = broadcast || nd == 2 ? 0 : a.strides(0) / a.itemsize();
     return static_cast<const T *>(a.data());
   }
   std::string key = std::to_string(reinterpret_cast<uintptr_t>(a.data())) + ":" + std::string(1, a.dtype().kind()) + std::to_string(a.itemsize());
-  for (long i = 0; i < nd; ++i)
+  for (py::ssize_t i = 0; i < nd; ++i)
     key += ":" + std::to_string(a.shape(i)) + "/" + std::to_string(a.strides(i));
   if (!config.input_cache)
     config.input_cache = std::make_shared<InputCache>();
   auto &cache = *config.input_cache;
   std::lock_guard<std::mutex> guard(cache.lock);
   auto &entry = cache.entries[key];
-  const long ny = a.shape(nd - 2), nx = a.shape(nd - 1);
-  const long ncopy = broadcast ? 1 : nb;
+  const py::ssize_t ny = a.shape(nd - 2);
+  const py::ssize_t nx = a.shape(nd - 1);
+  const py::ssize_t ncopy = broadcast ? 1 : nb;
   if (!entry)
   {
     entry = std::make_shared<InputCache::Entry>();
@@ -484,7 +484,7 @@ template <typename T> const T *run_image(const SpectronConfig &config, const py:
 }
 
 template <typename T>
-const T *plane2(const SpectronConfig &config, const py::object &o, long ny, long nx, const char *name)
+const T *plane2(const SpectronConfig &config, const py::object &o, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   if (o.is_none())
     return nullptr;
@@ -492,12 +492,13 @@ const T *plane2(const SpectronConfig &config, const py::object &o, long ny, long
   if (a.ndim() != 2 || !is_dtype<T>(a))
     throw std::invalid_argument(where(name) + ": expected a 2D array of the right dtype");
   check_shape(a, ny, nx, name);
-  long unused;
+  std::ptrdiff_t unused;
   return run_image<T>(config, a, unused);
 }
 
 template <typename T>
-BandArray<T> band3(const SpectronConfig &config, const py::object &o, long nfreq, long ny, long nx, const char *name)
+BandArray<T> band3(const SpectronConfig &config, const py::object &o, py::ssize_t nfreq, py::ssize_t ny, py::ssize_t nx,
+                   const char *name)
 {
   BandArray<T> b;
   if (o.is_none())
@@ -510,15 +511,15 @@ BandArray<T> band3(const SpectronConfig &config, const py::object &o, long nfreq
   return b;
 }
 
-template <typename T> std::vector<T> vec1(const py::object &o, long n, const char *name)
+template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, const char *name)
 {
   if (o.is_none())
     return {};
   auto a = py::array_t<T, py::array::forcecast>::ensure(o);
   if (!a || a.ndim() != 1 || a.shape(0) != n)
     throw std::invalid_argument(where(name) + ": expected a 1D array of length nfreq");
-  std::vector<T> v(n);
-  for (long i = 0; i < n; ++i)
+  std::vector<T> v(static_cast<size_t>(n));
+  for (py::ssize_t i = 0; i < n; ++i)
     v[i] = a.at(i);
   return v;
 }
@@ -546,7 +547,9 @@ template <typename T> py::array to_numpy(std::vector<T> &&v, std::vector<py::ssi
  */
 py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
 {
-  const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
+  const py::ssize_t ny = config.ny;
+  const py::ssize_t nx = config.nx;
+  const py::ssize_t nfreq = config.nfreq;
   py::dict r;
   r["usable"] = to_numpy(std::move(out.usable), {nfreq}).attr("astype")("bool");
   r["live_without_finite"] = out.live_without_finite;
@@ -638,7 +641,9 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
                                   py::object baseline_flux, std::vector<double> slice_threshold, py::object pb_ivar,
                                   py::object accumulators)
 {
-  const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
+  const py::ssize_t ny = config.ny;
+  const py::ssize_t nx = config.nx;
+  const py::ssize_t nfreq = config.nfreq;
   if (slice_threshold.size() != config.band_slices.size())
     throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
   SpectronPlaneInputs in;
@@ -662,8 +667,7 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
   if (!pb_ivar.is_none())
   {
     py::array a = pb_ivar;
-    if (!is_dtype<double>(a) || a.ndim() != 3 || a.shape(0) != nfreq || !a.writeable() ||
-        a.strides(0) != static_cast<long>(ny * nx * 8))
+    if (!is_dtype<double>(a) || a.ndim() != 3 || a.shape(0) != nfreq || !a.writeable() || a.strides(0) != ny * nx * 8)
       throw std::invalid_argument(where("pb_ivar") + ": expected a writeable contiguous float64 (nfreq, ny, nx)");
     check_planes(a, ny, nx, "pb_ivar");
     in.pb_ivar = static_cast<double *>(a.mutable_data());
@@ -673,11 +677,11 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
   {
     // procres' variance accumulators, as a dict of the arrays process_plane_result folds into
     const py::dict d = accumulators;
-    const auto f64 = [&](const char *key, long lead) -> py::array
+    const auto f64 = [&](const char *key, py::ssize_t lead) -> py::array
     {
       py::array a = d[key];
       if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
-          a.strides(0) != static_cast<long>((lead ? ny * nx : nx) * 8))
+          a.strides(0) != (lead ? ny * nx : nx) * 8)
         throw std::invalid_argument(where(key) + ": expected a writeable contiguous float64 array");
       check_planes(a, ny, nx, key);
       return a;
@@ -712,7 +716,7 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
 void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, py::object bpa,
                 std::vector<float> &out_bmaj, std::vector<float> &out_bmin, std::vector<float> &out_bpa)
 {
-  const long nfreq = config.nfreq;
+  const py::ssize_t nfreq = config.nfreq;
   if (config.beam_size && !config.fixed_beam)
   {
     out_bmaj = vec1<float>(bmaj, nfreq, "bmaj");
@@ -733,7 +737,9 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, lo
                                 py::object accumulators)
 {
   check_config(config);
-  const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
+  const py::ssize_t ny = config.ny;
+  const py::ssize_t nx = config.nx;
+  const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 4 || cube.shape(1) != nfreq || !cube.writeable())
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
   check_shape(cube, ny, nx, "cube");
@@ -750,12 +756,14 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, lo
   auto *base = static_cast<char *>(cube.mutable_data());
   char *slot = base + stokes_index * cube.strides(0);
   char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<long>() * cube.strides(0);
-  const long sb = cube.strides(1), sy = cube.strides(2), sx = cube.strides(3);
+  const py::ssize_t sb = cube.strides(1);
+  const py::ssize_t sy = cube.strides(2);
+  const py::ssize_t sx = cube.strides(3);
   thread_local std::vector<float> slot_buf, slot_u_buf;
   if (!cube_strided)
   {
     in.cube = reinterpret_cast<float *>(slot);
-    in.cube_band_stride = static_cast<long>(sb / 4);
+    in.cube_band_stride = sb / 4;
     if (slot_u)
     {
       in.cube_u = reinterpret_cast<float *>(slot_u);
@@ -819,7 +827,9 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
                               const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads)
 {
   check_config(config);
-  const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
+  const py::ssize_t ny = config.ny;
+  const py::ssize_t nx = config.nx;
+  const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 5 || cube.shape(1) != nfreq || !cube.writeable())
     throw std::invalid_argument(where("cube") +
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
@@ -841,7 +851,9 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   // A cube whose (ny, nx) planes are not C-contiguous ((l, m) stores read as (m, l)) is run on a C-contiguous copy of
   // the (stokes, time) slots its planes use; the detection slots are written back after the lot.
   auto *base = static_cast<char *>(cube.mutable_data());
-  const long sb = cube.strides(1), sy = cube.strides(3), sx = cube.strides(4);
+  const py::ssize_t sb = cube.strides(1);
+  const py::ssize_t sy = cube.strides(3);
+  const py::ssize_t sx = cube.strides(4);
   const size_t slot_size = static_cast<size_t>(nfreq) * ny * nx;
   std::vector<char *> copied_slots;          // source of each slot of the copy
   std::map<char *, size_t> copy_index;       // slot source -> its index in the copy
@@ -878,7 +890,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     else
     {
       plane.cube = reinterpret_cast<float *>(slot);
-      plane.cube_band_stride = static_cast<long>(sb / 4);
+      plane.cube_band_stride = sb / 4;
       plane.cube_u = reinterpret_cast<float *>(slot_u);
       plane.cube_u_band_stride = slot_u ? plane.cube_band_stride : 0;
     }

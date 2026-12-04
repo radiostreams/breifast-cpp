@@ -491,7 +491,7 @@ namespace
  * \brief All the elements of a (band, y, x) array of `n_bands` bands, `band_stride` apart (0 for one shared plane).
  */
 template <typename T>
-std::span<const T> band_span(const T *data, long band_stride, std::int32_t n_bands, size_t n_pixels)
+std::span<const T> band_span(const T *data, std::ptrdiff_t band_stride, std::int32_t n_bands, size_t n_pixels)
 {
   return {data, static_cast<size_t>(n_bands - 1) * static_cast<size_t>(band_stride) + n_pixels};
 }

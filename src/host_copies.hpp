@@ -73,17 +73,18 @@ private:
  * \param dst  [out] C-contiguous destination, nb * ny * nx elements
  */
 template <typename T>
-void gather_planes(const char *src, long nb, long sb, long sy, long sx, long ny, long nx, T *dst)
+void gather_planes(const char *src, std::ptrdiff_t nb, std::ptrdiff_t sb, std::ptrdiff_t sy, std::ptrdiff_t sx,
+                   std::ptrdiff_t ny, std::ptrdiff_t nx, T *dst)
 {
-  constexpr long B = 64;
-  for (long b = 0; b < nb; ++b)
-    for (long y0 = 0; y0 < ny; y0 += B)
-      for (long x0 = 0; x0 < nx; x0 += B)
-        for (long y = y0; y < std::min(y0 + B, ny); ++y)
+  constexpr std::ptrdiff_t B = 64;
+  for (std::ptrdiff_t b = 0; b < nb; ++b)
+    for (std::ptrdiff_t y0 = 0; y0 < ny; y0 += B)
+      for (std::ptrdiff_t x0 = 0; x0 < nx; x0 += B)
+        for (std::ptrdiff_t y = y0; y < std::min(y0 + B, ny); ++y)
         {
           const char *row = src + b * sb + y * sy;
           T *out = dst + (static_cast<size_t>(b) * ny + y) * nx;
-          for (long x = x0; x < std::min(x0 + B, nx); ++x)
+          for (std::ptrdiff_t x = x0; x < std::min(x0 + B, nx); ++x)
             out[x] = *reinterpret_cast<const T *>(row + x * sx);
         }
 }
@@ -101,17 +102,18 @@ void gather_planes(const char *src, long nb, long sb, long sy, long sx, long ny,
  * \param nx   columns per plane
  */
 template <typename T>
-void scatter_planes(const T *src, long nb, char *dst, long sb, long sy, long sx, long ny, long nx)
+void scatter_planes(const T *src, std::ptrdiff_t nb, char *dst, std::ptrdiff_t sb, std::ptrdiff_t sy, std::ptrdiff_t sx,
+                    std::ptrdiff_t ny, std::ptrdiff_t nx)
 {
-  constexpr long B = 64;
-  for (long b = 0; b < nb; ++b)
-    for (long y0 = 0; y0 < ny; y0 += B)
-      for (long x0 = 0; x0 < nx; x0 += B)
-        for (long y = y0; y < std::min(y0 + B, ny); ++y)
+  constexpr std::ptrdiff_t B = 64;
+  for (std::ptrdiff_t b = 0; b < nb; ++b)
+    for (std::ptrdiff_t y0 = 0; y0 < ny; y0 += B)
+      for (std::ptrdiff_t x0 = 0; x0 < nx; x0 += B)
+        for (std::ptrdiff_t y = y0; y < std::min(y0 + B, ny); ++y)
         {
           char *row = dst + b * sb + y * sy;
           const T *in = src + (static_cast<size_t>(b) * ny + y) * nx;
-          for (long x = x0; x < std::min(x0 + B, nx); ++x)
+          for (std::ptrdiff_t x = x0; x < std::min(x0 + B, nx); ++x)
             *reinterpret_cast<T *>(row + x * sx) = in[x];
         }
 }

@@ -262,8 +262,8 @@ inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSli
 template <typename T> struct BandArray
 {
   const T *data = nullptr;
-  long band_stride = 0;
-  const T *plane(long band) const
+  std::ptrdiff_t band_stride = 0;
+  const T *plane(std::int32_t band) const
   {
     return data + band * band_stride;
   }
@@ -344,9 +344,9 @@ struct SpectronPlaneInputs
 {
   // (nfreq, ny, nx) float32 views of the plane's cube slots, modified in place as procres does
   float *cube = nullptr; ///< the slot used for detection (Q's for P)
-  long cube_band_stride = 0;
+  std::ptrdiff_t cube_band_stride = 0;
   float *cube_u = nullptr; ///< U for P; when set, the slot above is replaced by sqrt(Q^2 + U^2) first
-  long cube_u_band_stride = 0;
+  std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
   std::vector<float> weights;        ///< nfreq, float32 as procres has them
@@ -688,9 +688,9 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
 struct SpectronLotPlane
 {
   float *cube = nullptr; ///< the slot used for detection (Q's for P), C-contiguous (ny, nx) planes
-  long cube_band_stride = 0;
+  std::ptrdiff_t cube_band_stride = 0;
   float *cube_u = nullptr; ///< U for P
-  long cube_u_band_stride = 0;
+  std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
   std::vector<float> weights;        ///< nfreq
