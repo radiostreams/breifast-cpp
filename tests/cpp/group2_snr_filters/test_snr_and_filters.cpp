@@ -266,3 +266,32 @@ TEST_CASE("snr_and_filters leaves a NaN SNR out of the mask, the histograms and 
   CHECK(out.summary.max_sigma < 2.44F);
   CHECK_FALSE(std::isnan(out.summary.max_sigma));
 }
+
+TEST_CASE("snr_and_filters leaves the SNRs beyond the integer range out of the histograms in the scalar tail",
+          "[snr_and_filters]")
+{
+  // Three pixels, fewer than a batch, so the scalar tail takes them all. 1e20 and -1e20 are finite SNRs far outside
+  // every bin and outside the range of every integer type; 0.5 goes into bin floor(0.5 + 5) = 5.
+  const std::vector<float> plane_values = {1e20F, -1e20F, 0.5F};
+  const std::vector<float> noise(3, 1.F);
+  SnrFilterParams params;
+  params.max_sigma_bin = 5;
+  params.histogram_detail = 2;
+  std::vector<float> snr(3);
+  std::vector<unsigned char> mask_bytes(3, 1);
+  const std::span<bool> image_mask(reinterpret_cast<bool *>(mask_bytes.data()), 3);
+  std::array<std::vector<std::int64_t>, 3> histograms;
+  for (auto &histogram : histograms)
+  {
+    histogram.assign(10, 0);
+  }
+
+  snr_and_filters(plane_values, noise, {}, {}, params, snr, image_mask, {histograms[0], histograms[1], histograms[2]});
+
+  std::vector<std::int64_t> expected(10, 0);
+  expected[5] = 1;
+  for (const auto &histogram : histograms)
+  {
+    CHECK_THAT(histogram, Equals(expected));
+  }
+}

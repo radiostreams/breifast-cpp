@@ -127,13 +127,15 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     image_mask_ptr[i_pixel] = mask3;
 
-    long bin_index = std::floor(snr_ptr[i_pixel] + params.max_sigma_bin);
-    if (bin_index == 2 * params.max_sigma_bin)
+    float bin_value = std::floor(snr_ptr[i_pixel] + static_cast<float>(params.max_sigma_bin));
+    if (bin_value == static_cast<float>(2 * params.max_sigma_bin))
     {
-      bin_index = 2 * params.max_sigma_bin - 1;
+      bin_value -= 1.F;
     }
-    if (0 <= bin_index && bin_index < 2 * params.max_sigma_bin)
+    // the range is checked in float: converting a float outside the integer range is undefined
+    if (0.F <= bin_value && bin_value < static_cast<float>(2 * params.max_sigma_bin))
     {
+      const auto bin_index = static_cast<size_t>(static_cast<std::int32_t>(bin_value));
       if (mask0 && params.histogram_detail > 1)
       {
         histograms[0][bin_index]++;
