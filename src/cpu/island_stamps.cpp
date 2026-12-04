@@ -14,43 +14,44 @@
 namespace breifast::plane_lot::detail
 {
 
-void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, long centre_y, long centre_x, long radius,
-                   std::span<float> out_stamp)
+void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y, std::int32_t centre_x,
+                   std::int32_t radius, std::span<float> out_stamp)
 {
   assert(plane.size() == n_y * n_x);
   assert(radius >= 0);
-  const long size = 2 * radius + 1;
+  const std::int32_t size = 2 * radius + 1;
   assert(out_stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size));
 
   std::fill(out_stamp.begin(), out_stamp.end(), 0.F);
 
   // Stamp row r and column c hold plane(first_y + r, first_x + c) when that pixel exists.
-  const long first_y = centre_y - radius;
-  const long first_x = centre_x - radius;
-  const long row_begin = std::max(0L, -first_y);
-  const long row_end = std::min(size, static_cast<long>(n_y) - first_y);
-  const long column_begin = std::max(0L, -first_x);
-  const long column_end = std::min(size, static_cast<long>(n_x) - first_x);
+  const std::int32_t first_y = centre_y - radius;
+  const std::int32_t first_x = centre_x - radius;
+  const std::int32_t row_begin = std::max(0, -first_y);
+  const std::int32_t row_end = std::min(size, static_cast<std::int32_t>(n_y) - first_y);
+  const std::int32_t column_begin = std::max(0, -first_x);
+  const std::int32_t column_end = std::min(size, static_cast<std::int32_t>(n_x) - first_x);
   if (column_begin >= column_end)
   {
     return;
   }
-  for (long row = row_begin; row < row_end; ++row)
+  for (std::int32_t row = row_begin; row < row_end; ++row)
   {
-    const float *const source = plane.data() + (first_y + row) * static_cast<long>(n_x) + first_x + column_begin;
+    const float *const source =
+        plane.data() + (first_y + row) * static_cast<std::int32_t>(n_x) + first_x + column_begin;
     std::copy_n(source, column_end - column_begin, out_stamp.data() + row * size + column_begin);
   }
 }
 
-void stamp_zero_inner_box(std::span<float> stamp, long radius, long inner_boxsize)
+void stamp_zero_inner_box(std::span<float> stamp, std::int32_t radius, std::int32_t inner_boxsize)
 {
   assert(radius >= 0);
   assert(inner_boxsize >= 0);
-  const long size = 2 * radius + 1;
+  const std::int32_t size = 2 * radius + 1;
   assert(stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size));
 
-  const long half = std::min(inner_boxsize, radius);
-  for (long row = radius - half; row <= radius + half; ++row)
+  const std::int32_t half = std::min(inner_boxsize, radius);
+  for (std::int32_t row = radius - half; row <= radius + half; ++row)
   {
     float *const first = stamp.data() + row * size + (radius - half);
     std::fill(first, first + (2 * half + 1), 0.F);
@@ -69,7 +70,7 @@ float stamp_abs_extreme(std::span<const float> stamp)
   return std::max(std::abs(lowest), std::abs(highest));
 }
 
-DonutStats stamp_donut_stats(std::span<const float> stamp, long radius)
+DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius)
 {
   assert(radius >= 0);
   const size_t size = static_cast<size_t>(2 * radius + 1);
@@ -82,7 +83,7 @@ DonutStats stamp_donut_stats(std::span<const float> stamp, long radius)
   return {rms, lmad};
 }
 
-float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, long halfsize,
+float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, std::int32_t halfsize,
                       float adjacent_noise)
 {
   assert(halfsize >= 0);
@@ -108,16 +109,16 @@ float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> 
   return beam_chi2_value;
 }
 
-PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, long pad)
+PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, std::int32_t pad)
 {
   PsfStampGeometry geometry;
   const double fwhm = std::max(2.355 * std::sqrt(std::max(sigma_major, 1e-3) * std::max(sigma_minor, 1e-3)), 1.0);
   geometry.fwhm = fwhm;
-  geometry.radius = std::min(static_cast<long>(std::ceil(6 * fwhm)), pad - 1);
-  geometry.dilation_steps = std::max(static_cast<long>(std::nearbyint(fwhm)), 1L);
+  geometry.radius = std::min(static_cast<std::int32_t>(std::ceil(6 * fwhm)), pad - 1);
+  geometry.dilation_steps = std::max(static_cast<std::int32_t>(std::nearbyint(fwhm)), 1);
 
-  const long radius = geometry.radius;
-  const long width = 2 * radius + 1;
+  const std::int32_t radius = geometry.radius;
+  const std::int32_t width = 2 * radius + 1;
   const size_t n_stamp = static_cast<size_t>(width * width);
   geometry.region.assign(n_stamp, PsfRegion::none);
   geometry.core_template.assign(n_stamp, 0.);
@@ -127,9 +128,9 @@ PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor
   const double denominator_major = 2 * (sigma_major * sigma_major);
   const double denominator_minor = 2 * (sigma_minor * sigma_minor);
   double core_sum = 0.;
-  for (long i = 0; i < width; ++i)
+  for (std::int32_t i = 0; i < width; ++i)
   {
-    for (long j = 0; j < width; ++j)
+    for (std::int32_t j = 0; j < width; ++j)
     {
       const size_t k = static_cast<size_t>(i * width + j);
       const double r = std::hypot(static_cast<double>(i - radius), static_cast<double>(j - radius));
@@ -164,27 +165,27 @@ PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor
 }
 
 PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
-                         long peak_y, long peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry,
-                         std::span<long> distance)
+                         std::int32_t peak_y, std::int32_t peak_x, size_t own_label, float peak_flux,
+                         const PsfStampGeometry &geometry, std::span<std::int32_t> distance)
 {
-  const long radius = geometry.radius;
-  const long width = 2 * radius + 1;
+  const std::int32_t radius = geometry.radius;
+  const std::int32_t width = 2 * radius + 1;
   [[maybe_unused]] const size_t n_stamp = static_cast<size_t>(width * width);
   assert(stamp.size() == n_stamp && distance.size() == n_stamp);
   assert(geometry.region.size() == n_stamp && geometry.core_template.size() == n_stamp);
   assert(labels.size() == n_y * n_x);
 
   // 1. pixels of the other islands in the stamp, then the L1 distance to them (two raster passes)
-  const long rows = static_cast<long>(n_y);
-  const long columns = static_cast<long>(n_x);
-  constexpr long far = std::numeric_limits<long>::max() / 2;
+  const std::int32_t rows = static_cast<std::int32_t>(n_y);
+  const std::int32_t columns = static_cast<std::int32_t>(n_x);
+  constexpr std::int32_t far = std::numeric_limits<std::int32_t>::max() / 2;
   bool any_other = false;
-  for (long i = 0; i < width; ++i)
+  for (std::int32_t i = 0; i < width; ++i)
   {
-    const long y = peak_y - radius + i;
-    for (long j = 0; j < width; ++j)
+    const std::int32_t y = peak_y - radius + i;
+    for (std::int32_t j = 0; j < width; ++j)
     {
-      const long x = peak_x - radius + j;
+      const std::int32_t x = peak_x - radius + j;
       const bool inside = y >= 0 && y < rows && x >= 0 && x < columns;
       const size_t label = inside ? labels[static_cast<size_t>(y * columns + x)] : 0;
       const bool other = label > 0 && label != own_label;
@@ -194,11 +195,11 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> l
   }
   if (any_other)
   {
-    for (long i = 0; i < width; ++i)
+    for (std::int32_t i = 0; i < width; ++i)
     {
-      for (long j = 0; j < width; ++j)
+      for (std::int32_t j = 0; j < width; ++j)
       {
-        long &d = distance[static_cast<size_t>(i * width + j)];
+        std::int32_t &d = distance[static_cast<size_t>(i * width + j)];
         if (i > 0)
         {
           d = std::min(d, distance[static_cast<size_t>((i - 1) * width + j)] + 1);
@@ -209,11 +210,11 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> l
         }
       }
     }
-    for (long i = width - 1; i >= 0; --i)
+    for (std::int32_t i = width - 1; i >= 0; --i)
     {
-      for (long j = width - 1; j >= 0; --j)
+      for (std::int32_t j = width - 1; j >= 0; --j)
       {
-        long &d = distance[static_cast<size_t>(i * width + j)];
+        std::int32_t &d = distance[static_cast<size_t>(i * width + j)];
         if (i < width - 1)
         {
           d = std::min(d, distance[static_cast<size_t>((i + 1) * width + j)] + 1);

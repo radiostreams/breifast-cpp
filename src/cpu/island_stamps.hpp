@@ -21,8 +21,8 @@ namespace breifast::plane_lot::detail
  * \param radius     window half-width
  * \param out_stamp  [out] `[2 * radius + 1, 2 * radius + 1]` values, row major
  */
-void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, long centre_y, long centre_x, long radius,
-                   std::span<float> out_stamp);
+void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y, std::int32_t centre_x,
+                   std::int32_t radius, std::span<float> out_stamp);
 
 /**
  * \brief Zeros the `(2 * inner_boxsize + 1)^2` block at the centre of a square stamp, in place.
@@ -33,7 +33,7 @@ void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, long ce
  * \param radius         stamp half-width
  * \param inner_boxsize  half-width of the block to zero
  */
-void stamp_zero_inner_box(std::span<float> stamp, long radius, long inner_boxsize);
+void stamp_zero_inner_box(std::span<float> stamp, std::int32_t radius, std::int32_t inner_boxsize);
 
 /**
  * \brief `max(|min|, |max|)` over the stamp.
@@ -65,7 +65,7 @@ struct DonutStats
  * \param radius  stamp half-width
  * \return the spread of the nonzero pixels
  */
-DonutStats stamp_donut_stats(std::span<const float> stamp, long radius);
+DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius);
 
 /**
  * \brief Reduced chi2 of a stamp against the beam kernel, over the nonzero stamp pixels.
@@ -80,7 +80,7 @@ DonutStats stamp_donut_stats(std::span<const float> stamp, long radius);
  * \param adjacent_noise  noise estimate of the donut around the island, normalises the chi2
  * \return the reduced chi2
  */
-float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, long halfsize,
+float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, std::int32_t halfsize,
                       float adjacent_noise);
 
 /**
@@ -99,8 +99,8 @@ enum class PsfRegion : std::uint8_t
 struct PsfStampGeometry
 {
   double fwhm = 0.;                  ///< `fw = max(2.355 * sqrt(sigma_major * sigma_minor), 1)`, in pixels
-  long radius = 0;                   ///< stamp half-width, `min(ceil(6 fw), pad - 1)`
-  long dilation_steps = 0;           ///< `max(round(fw), 1)`
+  std::int32_t radius = 0;           ///< stamp half-width, `min(ceil(6 fw), pad - 1)`
+  std::int32_t dilation_steps = 0;   ///< `max(round(fw), 1)`
   std::vector<PsfRegion> region;     ///< [w * w] region of each stamp pixel, `w = 2 * radius + 1`
   std::vector<double> core_template; ///< [w * w] beam Gaussian minus its mean over the core, 0 outside the core
   double core_template_sum2 = 0.;    ///< sum of `core_template^2`
@@ -119,7 +119,7 @@ struct PsfStampGeometry
  * \param pad          padding of the plane around the island stamps; the stamp radius stays below it
  * \return the geometry
  */
-PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, long pad);
+PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor, double rotation, std::int32_t pad);
 
 /**
  * \brief PSF-shape measurement of one detection, see stamp_psf_shape().
@@ -151,7 +151,7 @@ struct PsfShape
  * \return the measurement
  */
 PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
-                         long peak_y, long peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry,
-                         std::span<long> distance);
+                         std::int32_t peak_y, std::int32_t peak_x, size_t own_label, float peak_flux,
+                         const PsfStampGeometry &geometry, std::span<std::int32_t> distance);
 
 } // namespace breifast::plane_lot::detail

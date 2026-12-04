@@ -25,10 +25,10 @@ namespace breifast::plane_lot::detail
  * \param column_counts        [out] workspace of `n_x` counts
  * \param out_rms              [out] `[n_y, n_x]` `sqrt(mean of plane^2 over the finite pixels of each pixel's window)`
  */
-void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size, const long boxsize,
-                   std::span<float> row_window_sums, std::span<std::int32_t> row_window_counts,
-                   std::span<double> column_accumulators, std::span<std::int64_t> column_counts,
-                   std::span<float> out_rms);
+void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size,
+                   const std::int32_t boxsize, std::span<float> row_window_sums,
+                   std::span<std::int32_t> row_window_counts, std::span<double> column_accumulators,
+                   std::span<std::int64_t> column_counts, std::span<float> out_rms);
 
 /**
  * \brief Indices of the true pixels of `mask`, in raster order (row major), matching np.flatnonzero.

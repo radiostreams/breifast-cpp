@@ -105,8 +105,8 @@ TEST_CASE("process_band matches an independent Python reference across a batch o
     PlaneConfig config;
     config.subtract_mean = c.at("subtract_mean").get<bool>();
     config.use_rms_noise_estimator = c.at("use_rms_noise_estimator").get<bool>();
-    config.boxsize = c.at("boxsize").get<long>();
-    config.inner_boxsize = c.at("inner_boxsize").get<long>();
+    config.boxsize = c.at("boxsize").get<std::int32_t>();
+    config.inner_boxsize = c.at("inner_boxsize").get<std::int32_t>();
     config.ddenoise_scaling_factor = c.at("ddenoise_scaling_factor").get<float>();
     config.reject_noise_threshold = 0.F;
     config.threshold = c.at("threshold").get<float>();

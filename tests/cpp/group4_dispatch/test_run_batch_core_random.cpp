@@ -127,8 +127,8 @@ TEST_CASE("run_batch_core matches an independent Python reference across a batch
     PlaneConfig config;
     config.subtract_mean = false;
     config.use_rms_noise_estimator = lot_case.at("use_rms_noise_estimator").get<bool>();
-    config.boxsize = lot_case.at("boxsize").get<long>();
-    config.inner_boxsize = lot_case.at("inner_boxsize").get<long>();
+    config.boxsize = lot_case.at("boxsize").get<std::int32_t>();
+    config.inner_boxsize = lot_case.at("inner_boxsize").get<std::int32_t>();
     config.ddenoise_scaling_factor = lot_case.at("ddenoise_scaling_factor").get<float>();
     config.reject_noise_threshold = 0.F;
     config.threshold = lot_case.at("threshold").get<float>();

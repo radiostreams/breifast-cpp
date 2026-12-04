@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -44,8 +45,8 @@ struct GpuPlaneInput
   std::size_t n_x = 0;
   std::size_t n_channels = 0;
 
-  long boxsize = 0;
-  long inner_boxsize = 0;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 0;
   long histogram_detail = 0;
   long max_sigma_bin = 0;
 
@@ -71,7 +72,7 @@ struct GpuBand
   long stop = 0;
   float selfnoise_scale_factor = 1.F;
   const float *beam_kernel = nullptr; ///< device, (2 * beam_halfsize + 1)^2; null when the beam is disabled
-  long beam_halfsize = 0;
+  std::int32_t beam_halfsize = 0;
   float beam_kernel_sum = 0.F; ///< summed on the host, as the CPU does
   const bool *accept_mask = nullptr;
 };

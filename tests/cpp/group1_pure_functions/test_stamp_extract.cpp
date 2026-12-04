@@ -24,7 +24,8 @@ const std::vector<float> plane = {
     150.F, 151.F, 152.F, 153.F, 154.F, 155.F, 156.F,
 };
 
-std::vector<float> run_stamp_extract(long centre_y, long centre_x, long radius, float prefill = 0.F)
+std::vector<float> run_stamp_extract(std::int32_t centre_y, std::int32_t centre_x, std::int32_t radius,
+                                     float prefill = 0.F)
 {
   const size_t size = static_cast<size_t>(2 * radius + 1);
   std::vector<float> stamp(size * size, prefill);
@@ -40,8 +41,8 @@ TEST_CASE("stamp_extract matches numpy's padded slicing for windows inside, on t
   // plane, the others stick out on one or two sides.
   struct Case
   {
-    long centre_y;
-    long centre_x;
+    std::int32_t centre_y;
+    std::int32_t centre_x;
     std::vector<float> expected;
   };
   const std::vector<Case> cases = {
@@ -120,8 +121,8 @@ TEST_CASE("stamp_extract returns zeros when the window does not touch the plane"
   const std::vector<float> zeros(25, 0.F);
 
   // Far above, far to the left, far below and far to the right, and just one pixel beyond each edge.
-  for (const auto &[centre_y, centre_x] : {std::pair<long, long>{-10, 3}, {3, -10}, {100, 3}, {3, 100}, {-3, 3}, {3, -3},
-                                          {8, 3}, {3, 10}})
+  for (const auto &[centre_y, centre_x] :
+       {std::pair<std::int32_t, std::int32_t>{-10, 3}, {3, -10}, {100, 3}, {3, 100}, {-3, 3}, {3, -3}, {8, 3}, {3, 10}})
   {
     INFO("centre (" << centre_y << ", " << centre_x << ")");
     CHECK_THAT(run_stamp_extract(centre_y, centre_x, 2), Equals(zeros));

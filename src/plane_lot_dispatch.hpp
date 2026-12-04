@@ -105,8 +105,8 @@ public:
   std::vector<BandSlice> band_slices;
   bool subtract_mean = false;
   bool use_rms_noise_estimator = true;
-  long boxsize = 0;
-  long inner_boxsize = 10;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 10;
   float ddenoise_scaling_factor = 1.f;
   float full_bandwidth = 0.f;
   float reject_noise_threshold = 0.f;
@@ -116,7 +116,7 @@ public:
   bool save_stat_cubes = false;
   bool beam_size_enabled = false;
   std::optional<xt::xtensor<double, 2>> fixed_beam_kernel;
-  long fixed_beam_halfsize = 0;
+  std::int32_t fixed_beam_halfsize = 0;
   std::optional<xt::xtensor<float, 2>> baseline_flux;
 
   /**
@@ -133,7 +133,7 @@ public:
     }
     const auto radius = boxsize / 2;
     const auto n = (2 * radius + 1) * (2 * radius + 1);
-    max_to_std_ratio_value_ = plane_lot::detail::max_to_std_ratio(n);
+    max_to_std_ratio_value_ = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(n));
     return *max_to_std_ratio_value_;
   }
 };
@@ -205,7 +205,7 @@ struct LotBatch
  */
 struct BeamKernel
 {
-  size_t halfsize = 0;
+  std::int32_t halfsize = 0;
   std::optional<xt::xtensor<float, 2>> kernel;
 };
 
@@ -238,7 +238,7 @@ inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSli
         beam_kernel_halfsize_flt += (*item.beam_major_axis)(i_channel);
       }
       beam_kernel_halfsize_flt *= 3 / static_cast<float>(band.size());
-      beam.halfsize = static_cast<long>(beam_kernel_halfsize_flt) + 1;
+      beam.halfsize = static_cast<std::int32_t>(beam_kernel_halfsize_flt) + 1;
 
       // The band weights and their sum, computed as process_band computes them.
       const xt::xtensor<float, 1> weights_sliced = xt::view(item.weights, band.xrange());
@@ -291,7 +291,9 @@ struct SpectronConfig
    */
   mutable std::shared_ptr<InputCache> input_cache;
 
-  long ny = 0, nx = 0, nfreq = 0;
+  std::int32_t ny = 0;
+  std::int32_t nx = 0;
+  long nfreq = 0;
   struct Slice
   {
     long start, stop;
@@ -305,7 +307,8 @@ struct SpectronConfig
     rms,
     mad
   } noise_estimator = NoiseEstimator::rms;
-  long boxsize = 0, inner_boxsize = 10;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 10;
   double noise_floor_excess = 0.;
   bool selfnoise_bandwidth_scaling = true;
   double ddenoise_scaling_factor = 0.;
@@ -317,14 +320,16 @@ struct SpectronConfig
   bool nominal_peaks = false; ///< flood_rate_early_planes and flood_rate_max
   double threshold = 6.;       ///< the nominal detection threshold (tail calibration counts islands above it)
 
-  long flood_cell_max = 0, flood_cell_size = 0, flood_cell_hard = 0;
-  long edge_margin = 0;
+  long flood_cell_max = 0;
+  std::int32_t flood_cell_size = 0;
+  long flood_cell_hard = 0;
+  std::int32_t edge_margin = 0;
   double min_sigma_rms = 0.;
 
   bool beam_size = false;
   bool fixed_beam = false;          ///< beam_kernel is not None
   std::vector<float> fixed_kernel;  ///< (2*fixed_halfsize+1)^2
-  long fixed_halfsize = 0;
+  std::int32_t fixed_halfsize = 0;
   double fixed_bmaj = 0.; ///< the scalar bmaj of a fixed beam (dipole radius)
 
   std::vector<double> dip_x, dip_y, dip_flux; ///< empty: no dipole test
@@ -496,7 +501,7 @@ struct ProcessBandScratch
   xt::xtensor<bool, 2> nominal_mask;          ///< a spectron slice's pixels above the nominal threshold
   xt::xtensor<float, 2> beam_kernel;          ///< a spectron slice's beam kernel
   xt::xtensor<float, 2> psf_stamp;            ///< stamp of a spectron detection's PSF-shape measurement
-  std::vector<long> psf_distance;             ///< workspace of stamp_psf_shape()
+  std::vector<std::int32_t> psf_distance;     ///< workspace of stamp_psf_shape()
   std::vector<double> band_iv;                ///< a spectron single-band slice's inverse variance, for pb_ivar
 };
 
@@ -514,7 +519,7 @@ struct ProcessBandScratch
  *         so it stays valid only until the next call sharing that scratch.
  */
 const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                                   long boxsize);
+                                                   std::int32_t boxsize);
 
 /**
  * \brief Convert `plane` to SNR units and apply the full per-pixel cutoff cascade in one pass

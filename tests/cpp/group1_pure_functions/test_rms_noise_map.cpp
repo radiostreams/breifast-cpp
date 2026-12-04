@@ -92,7 +92,7 @@ namespace
  * \param box     window side
  * \return the rms map
  */
-std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t cols, long box)
+std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t cols, std::int32_t box)
 {
   std::vector<float> row_window_sums(rows * cols);
   std::vector<std::int32_t> row_window_counts(rows * cols);

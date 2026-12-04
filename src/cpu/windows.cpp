@@ -7,10 +7,10 @@
 namespace breifast::plane_lot::detail
 {
 
-void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size, const long boxsize,
-                   std::span<float> row_window_sums, std::span<std::int32_t> row_window_counts,
-                   std::span<double> column_accumulators, std::span<std::int64_t> column_counts,
-                   std::span<float> out_rms)
+void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size,
+                   const std::int32_t boxsize, std::span<float> row_window_sums,
+                   std::span<std::int32_t> row_window_counts, std::span<double> column_accumulators,
+                   std::span<std::int64_t> column_counts, std::span<float> out_rms)
 {
   [[maybe_unused]] const size_t n_pixels = n_y_size * n_x_size;
   assert(plane.size() == n_pixels);
@@ -18,14 +18,14 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
   assert(column_accumulators.size() == n_x_size && column_counts.size() == n_x_size);
   assert(out_rms.size() == n_pixels);
 
-  const long n_y = static_cast<long>(n_y_size);
-  const long n_x = static_cast<long>(n_x_size);
+  const std::int32_t n_y = static_cast<std::int32_t>(n_y_size);
+  const std::int32_t n_x = static_cast<std::int32_t>(n_x_size);
 
-  const long radius = boxsize / 2;
-  const long window_size = std::max(boxsize, 1L);
+  const std::int32_t radius = boxsize / 2;
+  const std::int32_t window_size = std::max(boxsize, 1);
 
-  const auto max_x_of = [&](long i_x) { return std::min(i_x + window_size - radius, n_x); };
-  const auto max_y_of = [&](long i_y) { return std::min(i_y + window_size - radius, n_y); };
+  const auto max_x_of = [&](std::int32_t i_x) { return std::min(i_x + window_size - radius, n_x); };
+  const auto max_y_of = [&](std::int32_t i_y) { return std::min(i_y + window_size - radius, n_y); };
 
   const float *const plane_ptr = plane.data();
   float *const row_sums = row_window_sums.data();
@@ -34,12 +34,12 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
   std::int64_t *const column_count = column_counts.data();
   float *const out = out_rms.data();
 
-  for (long i_y = 0; i_y < n_y; ++i_y)
+  for (std::int32_t i_y = 0; i_y < n_y; ++i_y)
   {
     double accumulator = 0.;
     std::int32_t count = 0; // finite pixels in the window, slid together with the sum
     // non-finite pixels are left out of the sums and of the counts
-    for (long i_x = 0; i_x < max_x_of(0); ++i_x)
+    for (std::int32_t i_x = 0; i_x < max_x_of(0); ++i_x)
     {
       const double value = plane_ptr[i_y * n_x + i_x];
       if (std::isfinite(value))
@@ -49,7 +49,7 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
       }
     }
 
-    for (long i_x = 0; i_x < n_x; ++i_x)
+    for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
       row_sums[i_y * n_x + i_x] = static_cast<float>(accumulator);
       row_counts[i_y * n_x + i_x] = count;
@@ -80,18 +80,18 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
   std::fill(column_accumulators.begin(), column_accumulators.end(), 0.);
   std::fill(column_counts.begin(), column_counts.end(), 0);
 
-  for (long i_y = 0; i_y < max_y_of(0); ++i_y)
+  for (std::int32_t i_y = 0; i_y < max_y_of(0); ++i_y)
   {
-    for (long i_x = 0; i_x < n_x; ++i_x)
+    for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
       column_sums[i_x] += row_sums[i_y * n_x + i_x];
       column_count[i_x] += row_counts[i_y * n_x + i_x];
     }
   }
 
-  for (long i_y = 0; i_y < n_y; ++i_y)
+  for (std::int32_t i_y = 0; i_y < n_y; ++i_y)
   {
-    for (long i_x = 0; i_x < n_x; ++i_x)
+    for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
       // a window without a finite pixel gives 0, as spectron's make_noise_map does
       const std::int64_t count = column_count[i_x];
@@ -99,11 +99,11 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
           count == 0 ? 0.F : static_cast<float>(std::sqrt(column_sums[i_x] / static_cast<double>(count)));
     }
 
-    const long entering_row = i_y + window_size - radius;
-    const long leaving_row = i_y - radius;
+    const std::int32_t entering_row = i_y + window_size - radius;
+    const std::int32_t leaving_row = i_y - radius;
     if (entering_row < n_y)
     {
-      for (long i_x = 0; i_x < n_x; ++i_x)
+      for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
       {
         column_sums[i_x] += row_sums[entering_row * n_x + i_x];
         column_count[i_x] += row_counts[entering_row * n_x + i_x];
@@ -111,7 +111,7 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
     }
     if (leaving_row >= 0)
     {
-      for (long i_x = 0; i_x < n_x; ++i_x)
+      for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
       {
         column_sums[i_x] -= row_sums[leaving_row * n_x + i_x];
         column_count[i_x] -= row_counts[leaving_row * n_x + i_x];

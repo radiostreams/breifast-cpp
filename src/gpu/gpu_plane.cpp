@@ -74,7 +74,7 @@ namespace
  * \param halfsize  half side of the kernel
  * \return the sum of the kernel
  */
-float beam_kernel_sum(const float *kernel, long halfsize)
+float beam_kernel_sum(const float *kernel, std::int32_t halfsize)
 {
   const auto side = static_cast<std::size_t>(2 * halfsize + 1);
   return xt::sum(xt::adapt(kernel, side * side, xt::no_ownership(), std::array<std::size_t, 2>{side, side}))();
@@ -263,7 +263,7 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
     const std::string band_name = "band " + slice->label;
     const NvtxRange band_range{band_name};
     const auto beam = beam_kernel_for_band(item, *slice, config);
-    const auto beam_halfsize = static_cast<long>(beam.halfsize);
+    const auto beam_halfsize = beam.halfsize;
     const GpuBand band{
         .start = slice->start,
         .stop = slice->stop,

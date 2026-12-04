@@ -27,7 +27,7 @@
 namespace breifast
 {
 const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                                   long boxsize)
+                                                   std::int32_t boxsize)
 {
   const size_t n_y = plane.shape(0);
   const size_t n_x = plane.shape(1);
@@ -242,19 +242,19 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
   const auto &islands = scratch.islands;
   const size_t n_y = plane.shape(0);
   const size_t n_x = plane.shape(1);
-  const size_t radius = config.boxsize / 2;
-  const size_t beam_kernel_halfsize = beam.halfsize;
+  const std::int32_t radius = config.boxsize / 2;
+  const std::int32_t beam_kernel_halfsize = beam.halfsize;
 
   const auto &island = islands.peak_per_label[label - 1];
-  const long peak_y = static_cast<long>(island.coordinates.first);
-  const long peak_x = static_cast<long>(island.coordinates.second);
+  const auto peak_y = static_cast<std::int32_t>(island.coordinates.first);
+  const auto peak_x = static_cast<std::int32_t>(island.coordinates.second);
 
   auto &sub_image = scratch.stamp;
-  sub_image.resize({2 * radius + 1, 2 * radius + 1});
-  plane_lot::detail::stamp_extract({plane.data(), plane.size()}, n_y, n_x, peak_y, peak_x, static_cast<long>(radius),
+  const auto width = static_cast<size_t>(2 * radius + 1);
+  sub_image.resize({width, width});
+  plane_lot::detail::stamp_extract({plane.data(), plane.size()}, n_y, n_x, peak_y, peak_x, radius,
                                    {sub_image.data(), sub_image.size()});
-  plane_lot::detail::stamp_zero_inner_box({sub_image.data(), sub_image.size()}, static_cast<long>(radius),
-                                          config.inner_boxsize);
+  plane_lot::detail::stamp_zero_inner_box({sub_image.data(), sub_image.size()}, radius, config.inner_boxsize);
   const float extreme = plane_lot::detail::stamp_abs_extreme({sub_image.data(), sub_image.size()});
   const auto adjacent_noise = extreme / config.max_to_std_ratio_value();
 
@@ -265,18 +265,17 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
   if (beam.kernel.has_value())
   {
     auto &beam_sub_image = scratch.beam_stamp;
-    beam_sub_image.resize({2 * beam_kernel_halfsize + 1, 2 * beam_kernel_halfsize + 1});
-    plane_lot::detail::stamp_extract({plane.data(), plane.size()}, n_y, n_x, peak_y, peak_x,
-                                     static_cast<long>(beam_kernel_halfsize),
+    const auto beam_width = static_cast<size_t>(2 * beam_kernel_halfsize + 1);
+    beam_sub_image.resize({beam_width, beam_width});
+    plane_lot::detail::stamp_extract({plane.data(), plane.size()}, n_y, n_x, peak_y, peak_x, beam_kernel_halfsize,
                                      {beam_sub_image.data(), beam_sub_image.size()});
 
-    beam_chi2_value = plane_lot::detail::stamp_beam_chi2(
-        {beam_sub_image.data(), beam_sub_image.size()}, {beam.kernel->data(), beam.kernel->size()},
-        static_cast<long>(beam_kernel_halfsize), adjacent_noise);
+    beam_chi2_value = plane_lot::detail::stamp_beam_chi2({beam_sub_image.data(), beam_sub_image.size()},
+                                                         {beam.kernel->data(), beam.kernel->size()},
+                                                         beam_kernel_halfsize, adjacent_noise);
   }
 
-  const auto donut =
-      plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, static_cast<long>(radius));
+  const auto donut = plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, radius);
   const auto rms = donut.stddev;
   const auto lmad = donut.lmad;
 
@@ -772,8 +771,8 @@ struct SpectronKeptIsland
  * \param radius  stamp half-width
  * \return a view of `buffer`
  */
-std::span<float> plane_stamp(xt::xtensor<float, 2> &buffer, const xt::xtensor<float, 2> &plane, long y, long x,
-                             long radius)
+std::span<float> plane_stamp(xt::xtensor<float, 2> &buffer, const xt::xtensor<float, 2> &plane, std::int32_t y,
+                             std::int32_t x, std::int32_t radius)
 {
   const auto width = static_cast<size_t>(2 * radius + 1);
   buffer.resize({width, width});
@@ -828,8 +827,9 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
 
   const size_t y = peak.coordinates.first;
   const size_t x = peak.coordinates.second;
-  const long radius = config.boxsize / 2;
-  const auto stamp = plane_stamp(scratch.stamp, scratch.plane, static_cast<long>(y), static_cast<long>(x), radius);
+  const std::int32_t radius = config.boxsize / 2;
+  const auto stamp =
+      plane_stamp(scratch.stamp, scratch.plane, static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius);
   plane_lot::detail::stamp_zero_inner_box(stamp, radius, config.inner_boxsize);
   kept.donut = plane_lot::detail::stamp_donut_stats(stamp, radius);
 
@@ -887,7 +887,7 @@ SpectronBeamAxes spectron_beam_axes(const SpectronConfig &config, const Spectron
  */
 struct SpectronSliceBeam
 {
-  long halfsize = 0;                                      ///< beam kernel half-width
+  std::int32_t halfsize = 0;                              ///< beam kernel half-width
   std::span<const float> kernel;                          ///< the fixed kernel, or scratch.beam_kernel
   std::optional<plane_lot::detail::PsfStampGeometry> psf; ///< nullopt without beam_size
   double dipole_radius = 0.;                              ///< max(dipole_radius * bmaj, 2); 0 without dipole test
@@ -922,11 +922,11 @@ SpectronSliceBeam spectron_slice_beam(ProcessBandScratch &scratch, const Spectro
   }
   else
   {
-    beam.halfsize = static_cast<long>(std::nearbyint(axes.bmaj * 3.F)) + 1;
+    beam.halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
     scratch.beam_kernel = build_gaussian_beam_kernel(beam.halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
     beam.kernel = {scratch.beam_kernel.data(), scratch.beam_kernel.size()};
   }
-  const long pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
+  const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
   beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
   if (!config.dip_x.empty())
   {
@@ -966,8 +966,8 @@ SpectronBeamFit spectron_beam_fit(ProcessBandScratch &scratch, const SpectronSli
     return fit;
   }
   const auto &plane = scratch.plane;
-  const auto y = static_cast<long>(peak.coordinates.first);
-  const auto x = static_cast<long>(peak.coordinates.second);
+  const auto y = static_cast<std::int32_t>(peak.coordinates.first);
+  const auto x = static_cast<std::int32_t>(peak.coordinates.second);
   const auto beam_stamp = plane_stamp(scratch.beam_stamp, plane, y, x, beam.halfsize);
   fit.chi2 = plane_lot::detail::stamp_beam_chi2(beam_stamp, beam.kernel, beam.halfsize, adjacent_noise);
 
@@ -1025,8 +1025,8 @@ void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &
   islands::DipoleMeasure dipole;
   if (beam.dipole_radius > 0.)
   {
-    dipole = islands::island_dipole({plane.data(), plane.size()}, n_y, n_x, static_cast<long>(y),
-                                    static_cast<long>(x), flux, {config.dip_x, config.dip_y, config.dip_flux},
+    dipole = islands::island_dipole({plane.data(), plane.size()}, n_y, n_x, static_cast<std::int32_t>(y),
+                                    static_cast<std::int32_t>(x), flux, {config.dip_x, config.dip_y, config.dip_flux},
                                     beam.dipole_radius);
   }
   float boost = 0.F;
@@ -1284,7 +1284,7 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
     return;
   }
   const std::span<const bool> usable(reinterpret_cast<const bool *>(out.usable.data()), out.usable.size());
-  const long donut_width = 2 * (config.boxsize / 2) + 1;
+  const std::int32_t donut_width = 2 * (config.boxsize / 2) + 1;
   const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(donut_width * donut_width));
 
   // procres runs the slices in reverse

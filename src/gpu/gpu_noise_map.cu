@@ -501,7 +501,7 @@ struct RmsScratchLayout
   long max_tiles_y;
   long max_tiles_x;
 
-  RmsScratchLayout(const std::size_t n_y, const std::size_t n_x, const long boxsize)
+  RmsScratchLayout(const std::size_t n_y, const std::size_t n_x, const std::int32_t boxsize)
   {
     const long window_size = boxsize > 0 ? boxsize : 1;
     max_rows = std::min(rms_part_size + window_size - 1, static_cast<long>(n_y));
@@ -532,13 +532,13 @@ struct RmsScratchLayout
 };
 } // namespace
 
-std::size_t gpu_rms_noise_map_scratch_size(const std::size_t n_y, const std::size_t n_x, const long boxsize)
+std::size_t gpu_rms_noise_map_scratch_size(const std::size_t n_y, const std::size_t n_x, const std::int32_t boxsize)
 {
   return RmsScratchLayout(n_y, n_x, boxsize).total();
 }
 
-void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, long boxsize, double *scratch, float *out_rms,
-                       float *out_median, MedianScratch &median_scratch, cudaStream_t stream)
+void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, std::int32_t boxsize, double *scratch,
+                       float *out_rms, float *out_median, MedianScratch &median_scratch, cudaStream_t stream)
 {
   assert(n_y > 0 && n_x > 0);
   const RmsScratchLayout layout(n_y, n_x, boxsize);

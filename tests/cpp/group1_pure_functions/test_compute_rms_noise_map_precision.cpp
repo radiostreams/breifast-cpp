@@ -21,7 +21,7 @@ namespace
  * \return the rms noise map, every value raised to at least the map's own median
  */
 xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                            long boxsize)
+                                            std::int32_t boxsize)
 {
   xt::xtensor<float, 2> noise_map = compute_rms_noise_map(scratch, plane, boxsize);
   const float floor = detail::median::radix_median_of({noise_map.data(), noise_map.size()});

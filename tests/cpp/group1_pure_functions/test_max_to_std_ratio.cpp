@@ -10,7 +10,7 @@ using namespace breifast;
 
 namespace
 {
-float ratio_for_boxsize(long boxsize)
+float ratio_for_boxsize(std::int32_t boxsize)
 {
   PlaneConfig config;
   config.boxsize = boxsize;
@@ -25,7 +25,7 @@ TEST_CASE("max_to_std_ratio_value matches an independent Python reference of the
   // abs() breifast.py:73 applies to the interpolated crossing point).
   struct Case
   {
-    long boxsize;
+    std::int32_t boxsize;
     float expected;
   };
   const std::vector<Case> cases = {
@@ -47,7 +47,7 @@ TEST_CASE("max_to_std_ratio_value is 0 for a single-sample box (boxsize 0 or 1)"
 
 TEST_CASE("max_to_std_ratio_value is always non-negative", "[max_to_std_ratio]")
 {
-  const std::vector<long> boxsizes = {0, 1, 2, 3, 4, 7, 10, 15, 20, 30, 50, 75, 100, 200, 500, 1000};
+  const std::vector<std::int32_t> boxsizes = {0, 1, 2, 3, 4, 7, 10, 15, 20, 30, 50, 75, 100, 200, 500, 1000};
   for (const auto boxsize : boxsizes)
   {
     CHECK(ratio_for_boxsize(boxsize) >= 0.F);
@@ -56,7 +56,7 @@ TEST_CASE("max_to_std_ratio_value is always non-negative", "[max_to_std_ratio]")
 
 TEST_CASE("max_to_std_ratio_value is monotonically increasing in boxsize", "[max_to_std_ratio]")
 {
-  const std::vector<long> boxsizes = {0, 1, 2, 3, 4, 5, 7, 9, 11, 15, 21, 31, 51, 75, 101, 151, 201};
+  const std::vector<std::int32_t> boxsizes = {0, 1, 2, 3, 4, 5, 7, 9, 11, 15, 21, 31, 51, 75, 101, 151, 201};
   float previous = -1.F; // any value < 0, the ratio's known lower bound
   for (const auto boxsize : boxsizes)
   {
@@ -69,7 +69,7 @@ TEST_CASE("max_to_std_ratio_value is monotonically increasing in boxsize", "[max
 TEST_CASE("max_to_std_ratio_value is identical across separate PlaneConfig instances for the same boxsize",
          "[max_to_std_ratio]")
 {
-  const std::vector<long> boxsizes = {0, 3, 9, 21, 51, 101};
+  const std::vector<std::int32_t> boxsizes = {0, 3, 9, 21, 51, 101};
   for (const auto boxsize : boxsizes)
   {
     PlaneConfig config_a;

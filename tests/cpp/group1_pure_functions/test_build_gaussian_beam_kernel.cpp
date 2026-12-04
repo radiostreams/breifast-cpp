@@ -13,7 +13,7 @@ constexpr float pi = std::numbers::pi_v<float>;
 
 struct KernelCase
 {
-  long halfsize;
+  std::int32_t halfsize;
   float sigma_major;
   float sigma_minor;
   float rotate;
@@ -111,7 +111,7 @@ TEST_CASE("build_gaussian_beam_kernel swaps axes under a 90-degree rotation", "[
 {
   const std::vector<std::pair<float, float>> sigma_pairs = {{2.0F, 1.0F}, {100.F, 0.02F}, {0.02F, 100.F},
                                                              {50.F, 0.5F}};
-  const std::vector<long> halfsizes = {2, 4, 6};
+  const std::vector<std::int32_t> halfsizes = {2, 4, 6};
 
   for (const auto halfsize : halfsizes)
   {

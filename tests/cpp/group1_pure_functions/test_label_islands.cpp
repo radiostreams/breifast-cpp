@@ -414,8 +414,8 @@ std::vector<float> dipole_plane(std::initializer_list<std::tuple<size_t, size_t,
 /**
  * \brief Runs island_dipole on a 12 x 12 plane.
  */
-DipoleMeasure run_island_dipole(const std::vector<float> &plane, long peak_y, long peak_x, float peak_flux,
-                                const std::vector<double> &x, const std::vector<double> &y,
+DipoleMeasure run_island_dipole(const std::vector<float> &plane, std::int32_t peak_y, std::int32_t peak_x,
+                                float peak_flux, const std::vector<double> &x, const std::vector<double> &y,
                                 const std::vector<double> &flux, double radius)
 {
   return island_dipole(plane, dipole_n, dipole_n, peak_y, peak_x, peak_flux, DipoleSources{x, y, flux}, radius);

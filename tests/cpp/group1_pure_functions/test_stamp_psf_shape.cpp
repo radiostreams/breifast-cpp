@@ -38,13 +38,13 @@ template <typename T> std::vector<T> plane_with(std::initializer_list<std::tuple
 /**
  * \brief Extracts the stamp of `geometry` around the peak and runs stamp_psf_shape on it.
  */
-PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<size_t> &labels, long peak_y, long peak_x,
-                       size_t own_label, float peak_flux, const PsfStampGeometry &geometry)
+PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<size_t> &labels, std::int32_t peak_y,
+                       std::int32_t peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry)
 {
   const size_t width = static_cast<size_t>(2 * geometry.radius + 1);
   std::vector<float> stamp(width * width);
   stamp_extract(plane, plane_n, plane_n, peak_y, peak_x, geometry.radius, stamp);
-  std::vector<long> distance(width * width);
+  std::vector<std::int32_t> distance(width * width);
   return stamp_psf_shape(stamp, labels, plane_n, plane_n, peak_y, peak_x, own_label, peak_flux, geometry, distance);
 }
 
@@ -54,7 +54,7 @@ PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<size_t
 PsfShape run_psf_shape_on_stamp(const std::vector<float> &stamp, float peak_flux, const PsfStampGeometry &geometry)
 {
   const std::vector<size_t> labels(plane_n * plane_n, 0);
-  std::vector<long> distance(stamp.size());
+  std::vector<std::int32_t> distance(stamp.size());
   return stamp_psf_shape(stamp, labels, plane_n, plane_n, 20, 20, 1, peak_flux, geometry, distance);
 }
 
@@ -63,12 +63,12 @@ PsfShape run_psf_shape_on_stamp(const std::vector<float> &stamp, float peak_flux
  */
 template <typename F> std::vector<float> stamp_from(const PsfStampGeometry &geometry, F value_at)
 {
-  const long radius = geometry.radius;
-  const long width = 2 * radius + 1;
+  const std::int32_t radius = geometry.radius;
+  const std::int32_t width = 2 * radius + 1;
   std::vector<float> stamp(static_cast<size_t>(width * width));
-  for (long i = 0; i < width; ++i)
+  for (std::int32_t i = 0; i < width; ++i)
   {
-    for (long j = 0; j < width; ++j)
+    for (std::int32_t j = 0; j < width; ++j)
     {
       stamp[static_cast<size_t>(i * width + j)] = value_at(i - radius, j - radius);
     }
@@ -79,7 +79,7 @@ template <typename F> std::vector<float> stamp_from(const PsfStampGeometry &geom
 /**
  * \brief The unnormalised beam Gaussian of sigma 1, without rotation.
  */
-double unit_gaussian(long dy, long dx)
+double unit_gaussian(std::int32_t dy, std::int32_t dx)
 {
   return std::exp(-static_cast<double>(dy * dy + dx * dx) / 2.);
 }
@@ -160,10 +160,10 @@ TEST_CASE("stamp_psf_shape correlates the sign-corrected core with the beam temp
 {
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
 
-  const auto scaled =
-      stamp_from(geometry, [](long dy, long dx) { return static_cast<float>(3. * unit_gaussian(dy, dx)); });
-  const auto negated =
-      stamp_from(geometry, [](long dy, long dx) { return static_cast<float>(-3. * unit_gaussian(dy, dx)); });
+  const auto scaled = stamp_from(geometry, [](std::int32_t dy, std::int32_t dx)
+                                 { return static_cast<float>(3. * unit_gaussian(dy, dx)); });
+  const auto negated = stamp_from(geometry, [](std::int32_t dy, std::int32_t dx)
+                                  { return static_cast<float>(-3. * unit_gaussian(dy, dx)); });
 
   CHECK(run_psf_shape_on_stamp(scaled, 3.F, geometry).core_correlation == Approx(1.).margin(1e-6));
   CHECK(run_psf_shape_on_stamp(negated, -3.F, geometry).core_correlation == Approx(1.).margin(1e-6));
@@ -172,15 +172,15 @@ TEST_CASE("stamp_psf_shape correlates the sign-corrected core with the beam temp
 TEST_CASE("stamp_psf_shape matches a two-pass Pearson correlation of the core", "[stamp_psf_shape]")
 {
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
-  const auto perturbed = [](long dy, long dx)
+  const auto perturbed = [](std::int32_t dy, std::int32_t dx)
   { return static_cast<float>(unit_gaussian(dy, dx) + 0.1 * static_cast<double>((dy * 7 + dx * 3 + 100) % 11 - 5)); };
   const auto stamp = stamp_from(geometry, perturbed);
 
   // two-pass reference over the core, r <= 1.5 fw
   std::vector<double> data, model;
-  for (long dy = -geometry.radius; dy <= geometry.radius; ++dy)
+  for (std::int32_t dy = -geometry.radius; dy <= geometry.radius; ++dy)
   {
-    for (long dx = -geometry.radius; dx <= geometry.radius; ++dx)
+    for (std::int32_t dx = -geometry.radius; dx <= geometry.radius; ++dx)
     {
       if (std::hypot(static_cast<double>(dy), static_cast<double>(dx)) <= 1.5 * geometry.fwhm)
       {
@@ -214,9 +214,9 @@ TEST_CASE("stamp_psf_shape matches a two-pass Pearson correlation of the core", 
 TEST_CASE("stamp_psf_shape gives a NaN correlation for a constant core or a NaN in it", "[stamp_psf_shape]")
 {
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
-  const auto constant = stamp_from(geometry, [](long, long) { return 1.F; });
+  const auto constant = stamp_from(geometry, [](std::int32_t, std::int32_t) { return 1.F; });
   const auto with_nan = stamp_from(geometry,
-                                   [](long dy, long dx)
+                                   [](std::int32_t dy, std::int32_t dx)
                                    {
                                      return dy == 0 && dx == 1 ? std::numeric_limits<float>::quiet_NaN()
                                                                : static_cast<float>(unit_gaussian(dy, dx));

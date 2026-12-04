@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -419,6 +420,28 @@ void check_planes(const py::array &a, long ny, long nx, const char *name)
 }
 
 /**
+ * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
+ *        32-bit signed integers, and sizes that are not negative.
+ *
+ * \param config  the run's settings
+ */
+void check_config(const SpectronConfig &config)
+{
+  if (config.ny <= 0 || config.nx <= 0 ||
+      static_cast<std::int64_t>(config.ny) * config.nx > std::numeric_limits<std::int32_t>::max())
+  {
+    throw std::invalid_argument(where("config") + ": ny * nx must be between 1 and 2^31 - 1 pixels");
+  }
+  if (config.boxsize < 0 || config.inner_boxsize < 0 || config.edge_margin < 0 || config.fixed_halfsize < 0 ||
+      config.flood_cell_size < 0)
+  {
+    throw std::invalid_argument(where("config") +
+                                ": boxsize, inner_boxsize, edge_margin, fixed_halfsize and flood_cell_size must be "
+                                "non-negative");
+  }
+}
+
+/**
  * \brief The C-contiguous data of a per-run (nb, ny, nx) or (ny, nx) image.
  *
  * Its own buffer when its planes are C-contiguous, else a copy made once per run and kept on the config.
@@ -709,6 +732,7 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, lo
                                 py::object bpa, std::vector<double> slice_threshold, py::object pb_ivar,
                                 py::object accumulators)
 {
+  check_config(config);
   const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 4 || cube.shape(1) != nfreq || !cube.writeable())
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
@@ -794,6 +818,7 @@ py::object get(const py::dict &d, const char *key)
 py::list process_lot_spectron(const SpectronConfig &config, py::array cube, const py::list &planes,
                               const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads)
 {
+  check_config(config);
   const long ny = config.ny, nx = config.nx, nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 5 || cube.shape(1) != nfreq || !cube.writeable())
     throw std::invalid_argument(where("cube") +

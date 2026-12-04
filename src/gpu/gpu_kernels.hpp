@@ -265,8 +265,8 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
  * \param median_scratch [in,out] Scratch of the median.
  * \param stream         Stream the work is enqueued on.
  */
-void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, long boxsize, double *scratch, float *out_rms,
-                       float *out_median, MedianScratch &median_scratch, cudaStream_t stream = nullptr);
+void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, std::int32_t boxsize, double *scratch,
+                       float *out_rms, float *out_median, MedianScratch &median_scratch, cudaStream_t stream = nullptr);
 
 /**
  * \brief Doubles of scratch gpu_rms_noise_map() needs for a `[n_y, n_x]` plane and a box of `boxsize`.
@@ -276,7 +276,7 @@ void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, long boxsize,
  * \param boxsize  Side of the window.
  * \return the number of doubles
  */
-std::size_t gpu_rms_noise_map_scratch_size(std::size_t n_y, std::size_t n_x, long boxsize);
+std::size_t gpu_rms_noise_map_scratch_size(std::size_t n_y, std::size_t n_x, std::int32_t boxsize);
 
 /**
  * \brief Exact median of `values`, numpy semantics: odd `n` picks rank `n/2`, even `n` averages ranks `n/2 - 1` and

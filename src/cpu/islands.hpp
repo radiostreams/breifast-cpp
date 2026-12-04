@@ -144,7 +144,7 @@ FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<co
  * \param margin  width of the border, in pixels; 0 or less never drops
  * \return true when the peak is in the border
  */
-bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, long margin);
+bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, std::int32_t margin);
 
 /**
  * \brief The reference sources the dipole step measures detections against, in pixel coordinates.
@@ -182,6 +182,6 @@ struct DipoleMeasure
  * \param radius     largest distance to a source, in pixels (the caller's `max(dipole_radius * bmaj, 2)`)
  * \return the measurement; the defaults when no source is within `radius`
  */
-DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, long peak_y, long peak_x,
-                            float peak_flux, const DipoleSources &sources, double radius);
+DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t peak_y,
+                            std::int32_t peak_x, float peak_flux, const DipoleSources &sources, double radius);
 } // namespace breifast::islands

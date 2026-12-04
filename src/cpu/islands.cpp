@@ -237,19 +237,20 @@ FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<co
   return (cell_hard != 0 && count <= cell_hard) ? FloodStatus::tagged : FloodStatus::dropped;
 }
 
-bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, long margin)
+bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, std::int32_t margin)
 {
   if (margin <= 0)
   {
     return false;
   }
-  const auto y = static_cast<long>(peak.coordinates.first);
-  const auto x = static_cast<long>(peak.coordinates.second);
-  return x < margin || y < margin || x >= static_cast<long>(n_x) - margin || y >= static_cast<long>(n_y) - margin;
+  const auto y = static_cast<std::int32_t>(peak.coordinates.first);
+  const auto x = static_cast<std::int32_t>(peak.coordinates.second);
+  return x < margin || y < margin || x >= static_cast<std::int32_t>(n_x) - margin ||
+         y >= static_cast<std::int32_t>(n_y) - margin;
 }
 
-DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, long peak_y, long peak_x,
-                            float peak_flux, const DipoleSources &sources, double radius)
+DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t peak_y,
+                            std::int32_t peak_x, float peak_flux, const DipoleSources &sources, double radius)
 {
   assert(plane.size() == n_y * n_x);
   assert(sources.y.size() == sources.x.size() && sources.flux.size() == sources.x.size());
@@ -276,23 +277,26 @@ DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x
   measure.source_flux = sources.flux[i_min];
   measure.separation = distance_min;
 
-  const long rows = static_cast<long>(n_y);
-  const long columns = static_cast<long>(n_x);
+  const std::int32_t rows = static_cast<std::int32_t>(n_y);
+  const std::int32_t columns = static_cast<std::int32_t>(n_x);
   // std::nearbyint rounds half to even in the default rounding mode, as Python's round()
-  const long mirror_x = static_cast<long>(std::nearbyint(2. * sources.x[i_min] - static_cast<double>(peak_x)));
-  const long mirror_y = static_cast<long>(std::nearbyint(2. * sources.y[i_min] - static_cast<double>(peak_y)));
+  const std::int32_t mirror_x =
+      static_cast<std::int32_t>(std::nearbyint(2. * sources.x[i_min] - static_cast<double>(peak_x)));
+  const std::int32_t mirror_y =
+      static_cast<std::int32_t>(std::nearbyint(2. * sources.y[i_min] - static_cast<double>(peak_y)));
   if (mirror_y < 0 || mirror_y >= rows || mirror_x < 0 || mirror_x >= columns || peak_flux == 0.F)
   {
     return measure;
   }
 
-  const long half_width = std::clamp(static_cast<long>(std::nearbyint(0.6 * distance_min)), 1L, 4L);
+  const std::int32_t half_width = std::clamp(static_cast<std::int32_t>(std::nearbyint(0.6 * distance_min)), 1, 4);
   const bool want_negative = peak_flux > 0.F;
   float best = plane[static_cast<size_t>(mirror_y * columns + mirror_x)];
   float best_abs = -1.F;
-  for (long i_y = std::max(mirror_y - half_width, 0L); i_y < std::min(mirror_y + half_width + 1, rows); ++i_y)
+  for (std::int32_t i_y = std::max(mirror_y - half_width, 0); i_y < std::min(mirror_y + half_width + 1, rows); ++i_y)
   {
-    for (long i_x = std::max(mirror_x - half_width, 0L); i_x < std::min(mirror_x + half_width + 1, columns); ++i_x)
+    for (std::int32_t i_x = std::max(mirror_x - half_width, 0); i_x < std::min(mirror_x + half_width + 1, columns);
+         ++i_x)
     {
       const float value = plane[static_cast<size_t>(i_y * columns + i_x)];
       const bool opposite = want_negative ? value < 0.F : value > 0.F; // NaN and 0 never match

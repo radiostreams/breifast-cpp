@@ -116,8 +116,8 @@ PlaneConfig load_config(const nlohmann::json &m, const std::string &base_dir)
   PlaneConfig config;
   config.subtract_mean = m.at("subtract_mean").get<bool>();
   config.use_rms_noise_estimator = m.at("use_rms_noise_estimator").get<bool>();
-  config.boxsize = m.at("boxsize").get<long>();
-  config.inner_boxsize = m.at("inner_boxsize").get<long>();
+  config.boxsize = m.at("boxsize").get<std::int32_t>();
+  config.inner_boxsize = m.at("inner_boxsize").get<std::int32_t>();
   config.ddenoise_scaling_factor = m.at("ddenoise_scaling_factor").get<float>();
   config.full_bandwidth = m.at("full_bandwidth").get<float>();
   config.reject_noise_threshold = m.at("reject_noise_threshold").get<float>();
@@ -126,7 +126,7 @@ PlaneConfig load_config(const nlohmann::json &m, const std::string &base_dir)
   config.threshold = m.at("threshold").get<float>();
   config.save_stat_cubes = m.at("save_stat_cubes").get<bool>();
   config.beam_size_enabled = m.at("beam_size_enabled").get<bool>();
-  config.fixed_beam_halfsize = m.at("fixed_beam_halfsize").get<long>();
+  config.fixed_beam_halfsize = m.at("fixed_beam_halfsize").get<std::int32_t>();
   config.fixed_beam_kernel = load_optional_tensor<double, 2>(m, "fixed_beam_kernel", base_dir);
   config.baseline_flux = load_optional_tensor<float, 2>(m, "baseline_flux", base_dir);
   for (const auto &band_json : m.at("band_slices"))

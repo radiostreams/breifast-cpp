@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 
 #include <xtensor/containers/xtensor.hpp>
 
@@ -24,8 +25,8 @@ namespace breifast
  * \param rotate       counter-clockwise rotation, in radians
  * \return `(2*halfsize+1) x (2*halfsize+1)` kernel, normalized so its elements sum to 1
  */
-inline xt::xtensor<float, 2> build_gaussian_beam_kernel(long halfsize, float sigma_major, float sigma_minor,
-                                                         float rotate)
+inline xt::xtensor<float, 2> build_gaussian_beam_kernel(std::int32_t halfsize, float sigma_major, float sigma_minor,
+                                                        float rotate)
 {
   const auto size = 2 * halfsize + 1;
   xt::xtensor<float, 2> kernel;
@@ -34,10 +35,10 @@ inline xt::xtensor<float, 2> build_gaussian_beam_kernel(long halfsize, float sig
   const float cos_r = std::cos(rotate);
   const float sin_r = std::sin(rotate);
   float sum = 0.F;
-  for (long i = 0; i < size; ++i)
+  for (std::int32_t i = 0; i < size; ++i)
   {
     const float dy = static_cast<float>(i - halfsize);
-    for (long j = 0; j < size; ++j)
+    for (std::int32_t j = 0; j < size; ++j)
     {
       const float dx = static_cast<float>(j - halfsize);
       const float rot_dy = cos_r * dy - sin_r * dx;
