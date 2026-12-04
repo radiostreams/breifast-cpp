@@ -29,8 +29,8 @@ constexpr size_t n_pixels = 7;
  * \return the mean plane
  */
 template <typename T>
-std::vector<double> run_band_mean(const std::vector<T> &band_array, const xt::xtensor<bool, 1> &usable, long band_start,
-                                  long band_stop, double prefill = 0.)
+std::vector<double> run_band_mean(const std::vector<T> &band_array, const xt::xtensor<bool, 1> &usable,
+                                  std::int32_t band_start, std::int32_t band_stop, double prefill = 0.)
 {
   std::vector<double> out(n_pixels, prefill);
   band_mean<T>(band_array, n_pixels, {usable.data(), usable.size()}, n_pixels, band_start, band_stop, out);

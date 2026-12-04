@@ -98,7 +98,7 @@ TEST_CASE("process_band matches an independent Python reference across a batch o
     }
 
     BandSlice band{.start = 0,
-                   .stop = static_cast<long>(n_channels),
+                   .stop = static_cast<std::int32_t>(n_channels),
                    .selfnoise_scale_factor = c.at("selfnoise_scale_factor").get<float>(),
                    .label = "bandA"};
 

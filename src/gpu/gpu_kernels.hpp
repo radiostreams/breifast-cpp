@@ -139,8 +139,8 @@ struct IslandScratch
  *                     read-back.
  * \param stream       Stream the work is enqueued on.
  */
-void gpu_mask_or(const bool *accept_mask, size_t n_pixels, long band_start, long band_stop, bool *out_mask,
-                 int *out_any, cudaStream_t stream = nullptr);
+void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
+                 bool *out_mask, int *out_any, cudaStream_t stream = nullptr);
 
 /**
  * \brief Weighted band image: `out[p] = Σ_c cube[c,p]*weights[c]*inv_weights_sum - Σ_c mean[c,p]*inv_band_size`.
@@ -163,7 +163,7 @@ void gpu_mask_or(const bool *accept_mask, size_t n_pixels, long band_start, long
  * \param stream          Stream the work is enqueued on.
  */
 void gpu_weighted_band_image(const float *cube, const float *weights, const float *mean_image, float *out_plane,
-                             size_t n_pixels, long band_start, long band_stop, float inv_band_size,
+                             size_t n_pixels, std::int32_t band_start, std::int32_t band_stop, float inv_band_size,
                              float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream = nullptr);
 
 /**

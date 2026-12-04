@@ -10,7 +10,8 @@ using breifast::plane_lot::detail::usable_band_weighted_sum;
 
 namespace
 {
-float run(const std::vector<float> &values, const xt::xtensor<bool, 1> &usable, long band_start, long band_stop)
+float run(const std::vector<float> &values, const xt::xtensor<bool, 1> &usable, std::int32_t band_start,
+          std::int32_t band_stop)
 {
   return usable_band_sum(values, {usable.data(), usable.size()}, band_start, band_stop);
 }
@@ -48,7 +49,7 @@ TEST_CASE("usable_band_weighted_sum adds values times weights over the usable ba
   const std::vector<float> values = {1.F, 2.F, 4.F, 8.F, 16.F};
   const std::vector<float> weights = {0.5F, 2.F, 0.25F, 1.F, 2.F};
   const xt::xtensor<bool, 1> usable = {true, false, true, true, true};
-  const auto run_weighted = [&](long band_start, long band_stop)
+  const auto run_weighted = [&](std::int32_t band_start, std::int32_t band_stop)
   { return usable_band_weighted_sum(values, weights, {usable.data(), usable.size()}, band_start, band_stop); };
 
   CHECK(run_weighted(0, 5) == 41.5F); // 0.5 + 1 + 8 + 32

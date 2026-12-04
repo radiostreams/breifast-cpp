@@ -135,8 +135,8 @@ TEST_CASE("run_batch_core matches an independent Python reference across a batch
     config.beam_size_enabled = false;
     for (const auto &b : lot_case.at("band_slices"))
     {
-      config.band_slices.push_back(BandSlice{.start = b.at("start").get<long>(),
-                                             .stop = b.at("stop").get<long>(),
+      config.band_slices.push_back(BandSlice{.start = b.at("start").get<std::int32_t>(),
+                                             .stop = b.at("stop").get<std::int32_t>(),
                                              .selfnoise_scale_factor = b.at("selfnoise_scale_factor").get<float>(),
                                              .label = b.at("label").get<std::string>()});
     }

@@ -77,8 +77,8 @@ std::optional<xt::xtensor<T, N>> load_optional_tensor(const nlohmann::json &j, c
 BandSlice load_band_slice(const nlohmann::json &j)
 {
   BandSlice band;
-  band.start = j.at("start").get<long>();
-  band.stop = j.at("stop").get<long>();
+  band.start = j.at("start").get<std::int32_t>();
+  band.stop = j.at("stop").get<std::int32_t>();
   band.selfnoise_scale_factor = j.at("selfnoise_scale_factor").get<float>();
   band.label = j.at("label").get<std::string>();
   return band;

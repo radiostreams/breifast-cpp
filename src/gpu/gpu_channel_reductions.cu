@@ -9,14 +9,14 @@ namespace breifast::gpu
 {
 namespace
 {
-__global__ void mask_or_kernel(const bool *accept_mask, size_t n_pixels, long band_start, long band_stop, bool *out_mask,
-                               int *out_any)
+__global__ void mask_or_kernel(const bool *accept_mask, size_t n_pixels, std::int32_t band_start,
+                               std::int32_t band_stop, bool *out_mask, int *out_any)
 {
   const auto i_pixel = global_index();
   bool accept = false;
   if (i_pixel < n_pixels)
   {
-    for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
       accept |= accept_mask[i_channel * n_pixels + i_pixel];
     }
@@ -39,8 +39,8 @@ struct WeightedBand
   const float *mean_image;
   float *out_plane;
   size_t n_pixels;
-  long band_start;
-  long band_stop;
+  std::int32_t band_start;
+  std::int32_t band_stop;
   float inv_band_size;
 
   /**
@@ -61,7 +61,7 @@ struct WeightedBand
   __device__ float inv_weights_sum() const
   {
     float weights_sum = 0.F;
-    for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
       weights_sum += weights[i_channel];
     }
@@ -71,7 +71,7 @@ struct WeightedBand
   {
     const float inv_sum = inv_weights_sum();
     float result = 0.F;
-    for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
       result += weights[i_channel] * cube[i_channel * n_pixels + i_pixel] * inv_sum;
       if (mean_image != nullptr)
@@ -90,7 +90,7 @@ struct WeightedBand
     }
     const float inv_sum = inv_weights_sum();
     float4 result = {0.F, 0.F, 0.F, 0.F};
-    for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
       const float weight = weights[i_channel];
       const float4 value = reinterpret_cast<const float4 *>(cube + i_channel * n_pixels)[i4];
@@ -141,8 +141,8 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
 }
 } // namespace
 
-void gpu_mask_or(const bool *accept_mask, size_t n_pixels, long band_start, long band_stop, bool *out_mask,
-                 int *out_any, cudaStream_t stream)
+void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
+                 bool *out_mask, int *out_any, cudaStream_t stream)
 {
   assert(band_start >= 0 && band_start < band_stop);
   assert(n_pixels > 0);
@@ -153,7 +153,7 @@ void gpu_mask_or(const bool *accept_mask, size_t n_pixels, long band_start, long
 }
 
 void gpu_weighted_band_image(const float *cube, const float *weights, const float *mean_image, float *out_plane,
-                             size_t n_pixels, long band_start, long band_stop, float inv_band_size,
+                             size_t n_pixels, std::int32_t band_start, std::int32_t band_stop, float inv_band_size,
                              float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream)
 {
   assert(band_start >= 0 && band_start < band_stop);

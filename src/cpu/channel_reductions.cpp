@@ -22,7 +22,7 @@ namespace
 } // namespace
 
 bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask_stride, const size_t n_pixels,
-                     const long band_start, const long band_stop, std::span<bool> out_mask,
+                     const std::int32_t band_start, const std::int32_t band_stop, std::span<bool> out_mask,
                      std::span<const bool> usable)
 {
   assert(band_start >= 0 && band_start < band_stop);
@@ -30,8 +30,8 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
   assert(out_mask.size() == n_pixels);
   assert(usable.empty() || usable.size() >= static_cast<size_t>(band_stop));
 
-  const auto is_used = [&](long i_channel) { return usable.empty() || usable[static_cast<size_t>(i_channel)]; };
-  long first_channel = band_start;
+  const auto is_used = [&](std::int32_t i_channel) { return usable.empty() || usable[static_cast<size_t>(i_channel)]; };
+  std::int32_t first_channel = band_start;
   while (first_channel < band_stop && !is_used(first_channel))
   {
     ++first_channel;
@@ -44,7 +44,7 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
   }
 
   std::copy_n(accept_mask.data() + static_cast<size_t>(first_channel) * accept_mask_stride, n_pixels, out);
-  for (long i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
+  for (std::int32_t i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
   {
     if (!is_used(i_channel))
     {
@@ -61,7 +61,7 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
 
 void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
                          std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
-                         const long band_start, const long band_stop, const float inv_weights_sum,
+                         const std::int32_t band_start, const std::int32_t band_stop, const float inv_weights_sum,
                          const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable)
 {
   assert(band_start >= 0 && band_start < band_stop);
@@ -109,8 +109,8 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
     }
   };
 
-  const auto is_used = [&](long i_channel) { return usable.empty() || usable[static_cast<size_t>(i_channel)]; };
-  long first_channel = band_start;
+  const auto is_used = [&](std::int32_t i_channel) { return usable.empty() || usable[static_cast<size_t>(i_channel)]; };
+  std::int32_t first_channel = band_start;
   while (first_channel < band_stop && !is_used(first_channel))
   {
     ++first_channel;
@@ -118,7 +118,7 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
   assert(first_channel < band_stop);
 
   accumulate_channel(static_cast<size_t>(first_channel), std::true_type{});
-  for (long i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
+  for (std::int32_t i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
   {
     if (is_used(i_channel))
     {
@@ -129,7 +129,8 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
 
 template <typename T>
 void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
-               const size_t n_pixels, const long band_start, const long band_stop, std::span<double> out)
+               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
+               std::span<double> out)
 {
   assert(band_start >= 0 && band_start < band_stop);
   assert(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels));
@@ -139,7 +140,7 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
   double *const __restrict out_ptr = out.data();
   std::fill_n(out_ptr, n_pixels, 0.);
   size_t n_used = 0;
-  for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
   {
     if (!usable[static_cast<size_t>(i_channel)])
     {
@@ -161,13 +162,13 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
   }
 }
 
-template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, long, long,
-                               std::span<double>);
-template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, long, long,
-                                std::span<double>);
+template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, std::int32_t,
+                               std::int32_t, std::span<double>);
+template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
+                                std::int32_t, std::span<double>);
 
-void band_average(std::span<const float> band_array, const size_t n_pixels, const long band_start, const long band_stop,
-                  const float inv_band_size, std::span<float> out)
+void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
+                  const std::int32_t band_stop, const float inv_band_size, std::span<float> out)
 {
   assert(band_start >= 0 && band_start < band_stop);
   assert(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels);
@@ -175,7 +176,7 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
 
   float *const __restrict out_ptr = out.data();
   std::fill_n(out_ptr, n_pixels, 0.F);
-  for (long i_channel = band_start; i_channel < band_stop; ++i_channel)
+  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
   {
     const float *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * n_pixels;
     for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
@@ -189,11 +190,13 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
   }
 }
 
-float usable_band_sum(std::span<const float> values, std::span<const bool> usable, long band_start, long band_stop)
+float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
+                      std::int32_t band_stop)
 {
-  assert(band_stop <= static_cast<long>(values.size()) && band_stop <= static_cast<long>(usable.size()));
+  assert(band_stop <= static_cast<std::int32_t>(values.size()) &&
+         band_stop <= static_cast<std::int32_t>(usable.size()));
   float sum = 0.F;
-  for (long b = band_start; b < band_stop; ++b)
+  for (std::int32_t b = band_start; b < band_stop; ++b)
   {
     sum += usable[static_cast<size_t>(b)] ? values[static_cast<size_t>(b)] : 0.F;
   }
@@ -201,12 +204,13 @@ float usable_band_sum(std::span<const float> values, std::span<const bool> usabl
 }
 
 float usable_band_weighted_sum(std::span<const float> values, std::span<const float> weights,
-                               std::span<const bool> usable, long band_start, long band_stop)
+                               std::span<const bool> usable, std::int32_t band_start, std::int32_t band_stop)
 {
-  assert(band_stop <= static_cast<long>(values.size()) && band_stop <= static_cast<long>(weights.size()) &&
-         band_stop <= static_cast<long>(usable.size()));
+  assert(band_stop <= static_cast<std::int32_t>(values.size()) &&
+         band_stop <= static_cast<std::int32_t>(weights.size()) &&
+         band_stop <= static_cast<std::int32_t>(usable.size()));
   float sum = 0.F;
-  for (long b = band_start; b < band_stop; ++b)
+  for (std::int32_t b = band_start; b < band_stop; ++b)
   {
     const auto i = static_cast<size_t>(b);
     sum += usable[i] ? values[i] * weights[i] : 0.F;
@@ -214,16 +218,16 @@ float usable_band_weighted_sum(std::span<const float> values, std::span<const fl
   return sum;
 }
 
-void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, long band_start,
-                             long band_stop, std::span<double> out)
+void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, std::int32_t band_start,
+                             std::int32_t band_stop, std::span<double> out)
 {
   assert(out.size() == static_cast<size_t>(band_stop - band_start));
   double weights_sum = 0.;
-  for (long b = band_start; b < band_stop; ++b)
+  for (std::int32_t b = band_start; b < band_stop; ++b)
   {
     weights_sum += usable[static_cast<size_t>(b)] ? static_cast<double>(weights[static_cast<size_t>(b)]) : 0.;
   }
-  for (long b = band_start; b < band_stop; ++b)
+  for (std::int32_t b = band_start; b < band_stop; ++b)
   {
     const double w = weights[static_cast<size_t>(b)];
     out[static_cast<size_t>(b - band_start)] =

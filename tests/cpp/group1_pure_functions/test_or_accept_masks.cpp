@@ -30,7 +30,7 @@ struct Result
  * \param usable  one flag per channel, or empty to use every channel
  * \return whether any pixel is set, and the output mask as a string of '0' and '1'
  */
-Result run_or_accept_masks(const std::vector<std::string> &channels, long band_start, long band_stop,
+Result run_or_accept_masks(const std::vector<std::string> &channels, std::int32_t band_start, std::int32_t band_stop,
                            bool prefill = false, const xt::xtensor<bool, 1> &usable = {})
 {
   const size_t n_pixels = channels.front().size();

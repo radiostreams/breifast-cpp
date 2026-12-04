@@ -68,8 +68,8 @@ struct GpuPlaneInput
  */
 struct GpuBand
 {
-  long start = 0;
-  long stop = 0;
+  std::int32_t start = 0;
+  std::int32_t stop = 0;
   float selfnoise_scale_factor = 1.F;
   const float *beam_kernel = nullptr; ///< device, (2 * beam_halfsize + 1)^2; null when the beam is disabled
   std::int32_t beam_halfsize = 0;

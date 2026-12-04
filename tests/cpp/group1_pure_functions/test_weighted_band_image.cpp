@@ -78,12 +78,12 @@ const std::vector<float> weights = {0.5F, 1.F, 2.F, 1.5F};
  * \return the weighted band image
  */
 std::vector<float> run_weighted_band_image(const std::vector<float> &cube_values, const std::vector<float> &mean_values,
-                                           long band_start, long band_stop, float prefill = 0.F,
+                                           std::int32_t band_start, std::int32_t band_stop, float prefill = 0.F,
                                            const xt::xtensor<bool, 1> &usable = {})
 {
   float weights_sum = 0.F;
-  long n_used = 0;
-  for (long c = band_start; c < band_stop; ++c)
+  std::int32_t n_used = 0;
+  for (std::int32_t c = band_start; c < band_stop; ++c)
   {
     if (usable.size() == 0 || usable(c))
     {

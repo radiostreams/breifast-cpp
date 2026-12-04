@@ -24,7 +24,7 @@ namespace breifast::plane_lot::detail
  * \return true when any pixel of `out_mask` is true
  */
 bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask_stride, const size_t n_pixels,
-                     const long band_start, const long band_stop, std::span<bool> out_mask,
+                     const std::int32_t band_start, const std::int32_t band_stop, std::span<bool> out_mask,
                      std::span<const bool> usable = {});
 
 /**
@@ -51,7 +51,7 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
  */
 void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
                          std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
-                         const long band_start, const long band_stop, const float inv_weights_sum,
+                         const std::int32_t band_start, const std::int32_t band_stop, const float inv_weights_sum,
                          const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable = {});
 
 /**
@@ -70,7 +70,8 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
  */
 template <typename T>
 void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
-               const size_t n_pixels, const long band_start, const long band_stop, std::span<double> out);
+               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
+               std::span<double> out);
 
 /**
  * \brief Mean of the channels `[band_start, band_stop)` of a `[n_channels, n_pixels]` array, in float.
@@ -85,8 +86,8 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
  * \param inv_band_size  1 / number of channels of the band
  * \param out            [out] `[n_pixels]` means
  */
-void band_average(std::span<const float> band_array, const size_t n_pixels, const long band_start, const long band_stop,
-                  const float inv_band_size, std::span<float> out);
+void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
+                  const std::int32_t band_stop, const float inv_band_size, std::span<float> out);
 
 /**
  * \brief Sum of `values[b]` over the usable bands of [band_start, band_stop), accumulated in float.
@@ -97,7 +98,8 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
  * \param band_stop   one past the last band of the slice
  * \return the sum, 0 when no band is usable
  */
-float usable_band_sum(std::span<const float> values, std::span<const bool> usable, long band_start, long band_stop);
+float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
+                      std::int32_t band_stop);
 
 /**
  * \brief Sum of `values[b] * weights[b]` over the usable bands of [band_start, band_stop), accumulated in float.
@@ -110,7 +112,7 @@ float usable_band_sum(std::span<const float> values, std::span<const bool> usabl
  * \return the sum, 0 when no band is usable
  */
 float usable_band_weighted_sum(std::span<const float> values, std::span<const float> weights,
-                               std::span<const bool> usable, long band_start, long band_stop);
+                               std::span<const bool> usable, std::int32_t band_start, std::int32_t band_stop);
 
 /**
  * \brief Coefficients of the per-band noise models of a slice: `w_b^2 / (sum w)^2` over its usable bands.
@@ -123,8 +125,8 @@ float usable_band_weighted_sum(std::span<const float> values, std::span<const fl
  * \param band_stop   one past the last band of the slice
  * \param out         [out] `[band_stop - band_start]` the coefficients
  */
-void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, long band_start,
-                             long band_stop, std::span<double> out);
+void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, std::int32_t band_start,
+                             std::int32_t band_stop, std::span<double> out);
 
 /**
  * \brief The run's spectral-variance accumulators, which spectral_variance_moments adds a plane into.

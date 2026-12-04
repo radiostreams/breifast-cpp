@@ -107,8 +107,8 @@ std::optional<xt::xtensor<T, N>> optional_xtensor_key(const pybind11::dict &d, c
 BandSlice to_band_slice(const pybind11::dict &d)
 {
   BandSlice band;
-  band.start = d["start"].cast<long>();
-  band.stop = d["stop"].cast<long>();
+  band.start = d["start"].cast<std::int32_t>();
+  band.stop = d["stop"].cast<std::int32_t>();
   band.selfnoise_scale_factor = d["selfnoise_scale_factor"].cast<float>();
   band.label = d["label"].cast<std::string>();
   return band;
@@ -689,7 +689,7 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
     A.spinvvar_sum = static_cast<double *>(f64("spinvvar_sum", 0).mutable_data());
     A.spmodel_sum = static_cast<double *>(f64("spmodel_sum", 0).mutable_data());
     py::array vmax = d["spvar_max"];
-    A.nslots = vmax.ndim() == 3 ? static_cast<long>(vmax.shape(0)) : 0;
+    A.nslots = vmax.ndim() == 3 ? static_cast<std::int32_t>(vmax.shape(0)) : 0;
     A.spvar_max = static_cast<double *>(f64("spvar_max", A.nslots).mutable_data());
     A.spkurt_max = static_cast<double *>(f64("spkurt_max", A.nslots).mutable_data());
     A.pb_var_sum = static_cast<double *>(f64("pb_var_sum", nfreq).mutable_data());
@@ -976,7 +976,7 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("nfreq", &SpectronConfig::nfreq)
       .def(
           "set_band_slices",
-          [](SpectronConfig &c, const std::vector<std::tuple<long, long, std::string>> &slices)
+          [](SpectronConfig &c, const std::vector<std::tuple<std::int32_t, std::int32_t, std::string>> &slices)
           {
             c.band_slices.clear();
             for (const auto &[a, b, l] : slices)
@@ -985,8 +985,7 @@ void init_spectron_bindings(py::module_ &m)
           "Band slices as (start, stop, label), in procres' (forward) order")
       .def_readwrite("subtract_mean", &SpectronConfig::subtract_mean)
       .def_property(
-          "noise_estimator",
-          [](const SpectronConfig &c)
+          "noise_estimator", [](const SpectronConfig &c)
           { return c.noise_estimator == SpectronConfig::NoiseEstimator::rms ? "rms" : "mad"; },
           [](SpectronConfig &c, const std::string &s)
           {

@@ -490,7 +490,8 @@ namespace
 /**
  * \brief All the elements of a (band, y, x) array of `n_bands` bands, `band_stride` apart (0 for one shared plane).
  */
-template <typename T> std::span<const T> band_span(const T *data, long band_stride, long n_bands, size_t n_pixels)
+template <typename T>
+std::span<const T> band_span(const T *data, long band_stride, std::int32_t n_bands, size_t n_pixels)
 {
   return {data, static_cast<size_t>(n_bands - 1) * static_cast<size_t>(band_stride) + n_pixels};
 }
@@ -515,8 +516,8 @@ template <typename T> std::span<const T> band_span(const T *data, long band_stri
  * \return false when the slice is skipped
  */
 bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                 std::span<const bool> usable, long n_used, float sumww, std::span<float> plane, std::span<bool> mask,
-                 std::span<double> scratch)
+                 std::span<const bool> usable, std::int32_t n_used, float sumww, std::span<float> plane,
+                 std::span<bool> mask, std::span<double> scratch)
 {
   const size_t n_pixels = plane.size();
   const bool single = slice.stop - slice.start == 1;
@@ -580,7 +581,7 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
 {
   const auto &plane = scratch.plane;
   const size_t n_pixels = plane.size();
-  const long n_bands = slice.stop - slice.start;
+  const std::int32_t n_bands = slice.stop - slice.start;
 
   const float bandwidth = plane_lot::detail::usable_band_sum(in.chanwidth, usable, slice.start, slice.stop);
   plane_lot::detail::NoiseTerms terms{.selfnoise_offset = {in.selfnoise_offset, n_pixels},
@@ -866,8 +867,8 @@ struct SpectronBeamAxes
  * \return the slice's beam axes
  */
 SpectronBeamAxes spectron_beam_axes(const SpectronConfig &config, const SpectronPlaneInputs &in,
-                                    const SpectronConfig::Slice &slice, std::span<const bool> usable, long n_used,
-                                    float sumww)
+                                    const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                    std::int32_t n_used, float sumww)
 {
   using plane_lot::detail::usable_band_sum;
   using plane_lot::detail::usable_band_weighted_sum;
@@ -907,7 +908,7 @@ struct SpectronSliceBeam
  */
 SpectronSliceBeam spectron_slice_beam(ProcessBandScratch &scratch, const SpectronConfig &config,
                                       const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                                      std::span<const bool> usable, long n_used, float sumww)
+                                      std::span<const bool> usable, std::int32_t n_used, float sumww)
 {
   SpectronSliceBeam beam;
   if (!config.beam_size)
@@ -1070,7 +1071,7 @@ bool spectron_usable_channels(const SpectronConfig &config, const SpectronPlaneI
                               SpectronPlaneResult &out)
 {
   out.usable.assign(static_cast<size_t>(config.nfreq), 0);
-  for (long b = 0; b < config.nfreq; ++b)
+  for (std::int32_t b = 0; b < config.nfreq; ++b)
   {
     const bool finite = plane_lot::detail::any_finite({in.cube + b * in.cube_band_stride, n_pixels});
     const bool gated = in.nonzero_gate[static_cast<size_t>(b)] != 0;
@@ -1096,8 +1097,9 @@ bool spectron_usable_channels(const SpectronConfig &config, const SpectronPlaneI
  * \param out         [in,out] the plane's result; the detections and drop counters are added
  */
 void spectron_detections(ProcessBandScratch &scratch, const SpectronConfig &config, const SpectronPlaneInputs &in,
-                         const SpectronConfig::Slice &slice, std::span<const bool> usable, long n_used, float sumww,
-                         const SpectronNoise &noise, float threshold, float max_to_std, SpectronPlaneResult &out)
+                         const SpectronConfig::Slice &slice, std::span<const bool> usable, std::int32_t n_used,
+                         float sumww, const SpectronNoise &noise, float threshold, float max_to_std,
+                         SpectronPlaneResult &out)
 {
   const auto cell_counts = spectron_detection_islands(scratch, config, threshold, out);
   const auto &peaks = scratch.islands.peak_per_label;
@@ -1135,7 +1137,8 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
 {
   const auto &slice = config.band_slices[i_slice];
   const bool single = slice.stop - slice.start == 1;
-  const auto n_used = static_cast<long>(std::count(usable.begin() + slice.start, usable.begin() + slice.stop, true));
+  const auto n_used =
+      static_cast<std::int32_t>(std::count(usable.begin() + slice.start, usable.begin() + slice.stop, true));
   if (n_used < (single ? 1 : 2))
   {
     return;
@@ -1220,7 +1223,7 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
 {
   const auto cube = band_span<float>(in.cube, in.cube_band_stride, config.nfreq, n_pixels);
   const auto stride = static_cast<size_t>(in.cube_band_stride);
-  out.counts = std::ranges::count(usable, true);
+  out.counts = static_cast<std::int32_t>(std::ranges::count(usable, true));
   out.spvar.resize(n_pixels);
   out.spskew.resize(n_pixels);
   out.spkurt.resize(n_pixels);
@@ -1271,7 +1274,7 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
 
   if (in.cube_u != nullptr)
   {
-    for (long b = 0; b < config.nfreq; ++b)
+    for (std::int32_t b = 0; b < config.nfreq; ++b)
     {
       const std::span<float> q(in.cube + b * in.cube_band_stride, n_pixels);
       plane_lot::detail::linear_polarized_intensity(q, {in.cube_u + b * in.cube_u_band_stride, n_pixels}, q);

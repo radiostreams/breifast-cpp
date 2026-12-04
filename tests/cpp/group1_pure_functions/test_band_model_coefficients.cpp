@@ -15,8 +15,8 @@ namespace
 /**
  * \brief Runs band_model_coefficients with `out` prefilled with NaN, like stale scratch.
  */
-std::vector<double> run(const std::vector<float> &weights, const xt::xtensor<bool, 1> &usable, long band_start,
-                        long band_stop)
+std::vector<double> run(const std::vector<float> &weights, const xt::xtensor<bool, 1> &usable, std::int32_t band_start,
+                        std::int32_t band_stop)
 {
   std::vector<double> out(static_cast<size_t>(band_stop - band_start), std::numeric_limits<double>::quiet_NaN());
   band_model_coefficients(weights, {usable.data(), usable.size()}, band_start, band_stop, out);

@@ -51,8 +51,8 @@ namespace breifast
  */
 struct BandSlice
 {
-  long start = std::numeric_limits<long>::max();
-  long stop = std::numeric_limits<long>::lowest();
+  std::int32_t start = std::numeric_limits<std::int32_t>::max();
+  std::int32_t stop = std::numeric_limits<std::int32_t>::lowest();
   /**
    * \brief Precomputed self-noise scaling factor for this band (Python's `snsf` = `full_bandwidth / bandwidth`).
    *
@@ -293,10 +293,11 @@ struct SpectronConfig
 
   std::int32_t ny = 0;
   std::int32_t nx = 0;
-  long nfreq = 0;
+  std::int32_t nfreq = 0;
   struct Slice
   {
-    long start, stop;
+    std::int32_t start;
+    std::int32_t stop;
     std::string label;
   };
   std::vector<Slice> band_slices; ///< forward order, as procres builds them
@@ -387,7 +388,7 @@ struct SpectronPlaneInputs
     double *spinvvar_sum = nullptr, *spmodel_sum = nullptr;                    ///< (ny, nx)
     int64_t *spvar_counts = nullptr;                                           ///< (ny, nx)
     double *spvar_max = nullptr, *spkurt_max = nullptr;                        ///< (nslots, ny, nx)
-    long nslots = 0;
+    std::int32_t nslots = 0;
     double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx)
     int64_t *pb_var_counts = nullptr; ///< (nfreq)
     std::mutex *lock = nullptr;
@@ -473,7 +474,7 @@ struct SpectronPlaneResult
   // spectral variance (nfreq > 1)
   bool has_variance = false;
   std::vector<float> spvar, spskew, spkurt; ///< (ny, nx)
-  long counts = 0;
+  std::int32_t counts = 0;
   std::vector<float> pb_var;       ///< (nfreq, ny, nx)
   std::vector<double> inv_var;     ///< (ny, nx), empty when no single-band slice contributed
   std::vector<double> model_excess;
