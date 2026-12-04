@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -328,8 +329,6 @@ struct SpectronConfig
 
   std::vector<double> dip_x, dip_y, dip_flux; ///< empty: no dipole test
   double dipole_radius = 0.;
-
-  bool use_port = true; ///< temporary: run the port in src/spectron (true) or process_spectron_plane (false)
 };
 
 /**
@@ -676,4 +675,51 @@ inline std::vector<ProcessPlaneResult> run_lot_core(LotBatch &lot, const PlaneCo
  * \param out     [out] the plane's result
  */
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out);
+
+/**
+ * \brief One (interval, Stokes) plane of a spectron lot: what changes from plane to plane.
+ */
+struct SpectronLotPlane
+{
+  float *cube = nullptr; ///< the slot used for detection (Q's for P), C-contiguous (ny, nx) planes
+  long cube_band_stride = 0;
+  float *cube_u = nullptr; ///< U for P
+  long cube_u_band_stride = 0;
+
+  std::vector<uint8_t> nonzero_gate; ///< nfreq
+  std::vector<float> weights;        ///< nfreq
+  std::vector<float> bmaj;           ///< nfreq, when beam_size and no fixed beam
+  std::vector<float> bmin;           ///< nfreq, when beam_size and no fixed beam
+  std::vector<float> bpa;            ///< nfreq, when beam_size and no fixed beam
+  size_t group_index = 0;            ///< the plane's Stokes slot, in SpectronLot::groups
+};
+
+/**
+ * \brief The planes of a spectron lot and what the planes of each Stokes slot share.
+ *
+ * procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; with the windowed tail
+ * calibration on, a lot never straddles a calibration window, so the thresholds stay the same for all its planes. A
+ * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: run_spectron_lot fills
+ * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane, and the two locks itself.
+ */
+struct SpectronLot
+{
+  std::vector<SpectronLotPlane> planes;
+  std::vector<SpectronPlaneInputs> groups;
+};
+
+/**
+ * \brief Runs process_spectron_plane on every plane of the lot, in parallel (numa_parallel_for).
+ *
+ * The planes share the groups' accumulators, folded under one lock. A plane that throws leaves its result empty and its
+ * exception in `errors`; the other planes go on.
+ *
+ * \param config       the run's settings
+ * \param lot          [in,out] the lot; the cube slots and the accumulators are modified in place
+ * \param num_threads  total number of threads; `<= 0` uses every core
+ * \param errors       [out] one entry per plane, null for the planes that finished
+ * \return one result per plane, in `lot.planes` order
+ */
+std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, SpectronLot &lot, int num_threads,
+                                                  std::vector<std::exception_ptr> &errors);
 } // namespace breifast

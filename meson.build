@@ -155,8 +155,7 @@ if have_gpu
   subdir('src/gpu')
 endif
 
-ext_sources = ['src/plane_lot_bindings.cpp', 'src/spectron/spectron_bindings.cpp',
-               'src/spectron/spectron_plane.cpp', 'src/spectron/spectron_lot.cpp'] + cpu_sources
+ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
 # the spectron port reproduces numpy's float32/float64 rounding step by step: no fused multiply-adds
 ext_cpp_args = ['-ffp-contract=off']
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']

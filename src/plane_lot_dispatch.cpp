@@ -1264,7 +1264,8 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
 
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out)
 {
-  // kept per thread from plane to plane, as the port does
+  // kept per thread from plane to plane: allocating the full-image buffers afresh for every plane costs more than the
+  // plane itself at high thread counts
   thread_local ProcessBandScratch scratch;
   const size_t n_pixels = static_cast<size_t>(config.ny) * static_cast<size_t>(config.nx);
 
@@ -1295,6 +1296,57 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
   {
     spectron_variance(config, in, usable, n_pixels, out);
   }
+}
+
+std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, SpectronLot &lot, int num_threads,
+                                                  std::vector<std::exception_ptr> &errors)
+{
+  std::vector<SpectronPlaneResult> results(lot.planes.size());
+  errors.assign(lot.planes.size(), nullptr);
+  std::mutex pb_ivar_lock;
+  std::mutex accumulate_lock;
+
+  const auto process_one = [&](size_t index)
+  {
+    SpectronLotPlane &plane = lot.planes[index];
+    SpectronPlaneInputs in = lot.groups.at(plane.group_index);
+    in.nonzero_gate = std::move(plane.nonzero_gate);
+    in.weights = std::move(plane.weights);
+    in.bmaj = std::move(plane.bmaj);
+    in.bmin = std::move(plane.bmin);
+    in.bpa = std::move(plane.bpa);
+    if (in.pb_ivar)
+    {
+      in.pb_ivar_lock = &pb_ivar_lock;
+    }
+    if (in.accumulate)
+    {
+      in.accumulate->lock = &accumulate_lock;
+    }
+    in.cube = plane.cube;
+    in.cube_band_stride = plane.cube_band_stride;
+    in.cube_u = plane.cube_u;
+    in.cube_u_band_stride = plane.cube_u_band_stride;
+    process_spectron_plane(config, in, results[index]);
+  };
+
+  numa_parallel_for(lot.planes.size(), num_threads,
+                    [&](size_t begin, size_t end)
+                    {
+                      for (size_t index = begin; index != end; ++index)
+                      {
+                        try
+                        {
+                          process_one(index);
+                        }
+                        catch (...)
+                        {
+                          results[index] = SpectronPlaneResult{};
+                          errors[index] = std::current_exception();
+                        }
+                      }
+                    });
+  return results;
 }
 
 } // namespace breifast
