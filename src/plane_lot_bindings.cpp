@@ -727,8 +727,8 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
   }
 }
 
-py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, long stokes_index, py::object u_index,
-                                py::object nonzero_gate, py::object weights, py::object chanwidth,
+py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, std::int32_t stokes_index,
+                                py::object u_index, py::object nonzero_gate, py::object weights, py::object chanwidth,
                                 py::object accept_mask, py::object mean_image, py::object snr_cutoff,
                                 py::object flux_cutoff, py::object selfnoise_offset, py::object dde_noise,
                                 py::object nm_noise, py::object nm_noise_band, py::object noise_scale_sqrt,
@@ -755,7 +755,7 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, lo
     in.accumulate->lock = &accumulate_mutex;
   auto *base = static_cast<char *>(cube.mutable_data());
   char *slot = base + stokes_index * cube.strides(0);
-  char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<long>() * cube.strides(0);
+  char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<std::int32_t>() * cube.strides(0);
   const py::ssize_t sb = cube.strides(1);
   const py::ssize_t sy = cube.strides(2);
   const py::ssize_t sx = cube.strides(3);
@@ -858,7 +858,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   std::vector<char *> copied_slots;          // source of each slot of the copy
   std::map<char *, size_t> copy_index;       // slot source -> its index in the copy
   std::vector<size_t> detection_slots;       // copy indices of the slots the kernel writes into
-  const auto slot_of = [&](long stokes_index, long time_index) -> char *
+  const auto slot_of = [&](std::int32_t stokes_index, std::int32_t time_index) -> char *
   {
     if (time_index < 0 || time_index >= cube.shape(2) || stokes_index < 0 || stokes_index >= cube.shape(0))
       throw std::invalid_argument(where("planes") + ": time_index, stokes_index or u_index outside the cube");
@@ -877,10 +877,10 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   {
     const py::dict d = py::reinterpret_borrow<py::dict>(item);
     SpectronLotPlane plane;
-    const long time_index = d["time_index"].cast<long>();
-    char *slot = slot_of(d["stokes_index"].cast<long>(), time_index);
+    const auto time_index = d["time_index"].cast<std::int32_t>();
+    char *slot = slot_of(d["stokes_index"].cast<std::int32_t>(), time_index);
     const py::object u_index = get(d, "u_index");
-    char *slot_u = u_index.is_none() ? nullptr : slot_of(u_index.cast<long>(), time_index);
+    char *slot_u = u_index.is_none() ? nullptr : slot_of(u_index.cast<std::int32_t>(), time_index);
     if (cube_strided)
     {
       const size_t i_slot = copy_of(slot);
