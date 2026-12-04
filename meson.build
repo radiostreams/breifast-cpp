@@ -156,8 +156,7 @@ if have_gpu
 endif
 
 ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
-# the spectron port reproduces numpy's float32/float64 rounding step by step: no fused multiply-adds
-ext_cpp_args = ['-ffp-contract=off']
+ext_cpp_args = []
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']
 ext_link_with = []
 ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, xtensor_python_dep, numpy_dep,
