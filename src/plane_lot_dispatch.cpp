@@ -1037,9 +1037,9 @@ void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &
   }
 
   out.add({
-      .y = static_cast<long>(y),
-      .x = static_cast<long>(x),
-      .size = static_cast<long>(peak.island_size),
+      .y = static_cast<std::int64_t>(y),
+      .x = static_cast<std::int64_t>(x),
+      .size = static_cast<std::int64_t>(peak.island_size),
       .flooded = kept.flooded,
       .band = slice.label,
       .flux = flux,

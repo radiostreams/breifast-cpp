@@ -201,8 +201,8 @@ struct LabelStats
 {
   std::vector<float> value;
   std::vector<float> local_noise;
-  std::vector<long> peak_y;
-  std::vector<long> peak_x;
+  std::vector<std::int64_t> peak_y;
+  std::vector<std::int64_t> peak_x;
   std::vector<unsigned int> island_size;
 };
 
@@ -217,8 +217,8 @@ LabelStats run_stats(const std::vector<IslandLabel> &labels, const std::vector<f
   const auto device_local_noise = upload(local_noise);
   DeviceVector<float> device_value(n_labels);
   DeviceVector<float> device_local_noise_max(n_labels);
-  DeviceVector<long> device_peak_y(n_labels);
-  DeviceVector<long> device_peak_x(n_labels);
+  DeviceVector<std::int64_t> device_peak_y(n_labels);
+  DeviceVector<std::int64_t> device_peak_x(n_labels);
   DeviceVector<unsigned int> device_island_size(n_labels);
   IslandScratch scratch;
   scratch.ensure(n_labels);
@@ -261,8 +261,8 @@ LabelStats host_reference(const std::vector<IslandLabel> &labels, const std::vec
     if (!std::isnan(abs_value) && abs_value > stats.value[slot])
     {
       stats.value[slot] = abs_value;
-      stats.peak_y[slot] = static_cast<long>(index / n_x);
-      stats.peak_x[slot] = static_cast<long>(index % n_x);
+      stats.peak_y[slot] = static_cast<std::int64_t>(index / n_x);
+      stats.peak_x[slot] = static_cast<std::int64_t>(index % n_x);
     }
   }
 

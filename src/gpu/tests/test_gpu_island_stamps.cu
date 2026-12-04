@@ -43,8 +43,8 @@ constexpr float lmad_scale = 1.4826F;
 struct StampLayout
 {
   DeviceVector<float> plane;
-  DeviceVector<long> peak_y;
-  DeviceVector<long> peak_x;
+  DeviceVector<std::int64_t> peak_y;
+  DeviceVector<std::int64_t> peak_x;
   StampWindows windows;
 
   explicit StampLayout(const std::vector<std::vector<float>> &stamps)
@@ -608,8 +608,8 @@ TEST_CASE("gpu_gather_at_peaks reads four maps at each peak, and 0 without an RM
   const auto device_noise = upload(noise_map);
   const auto device_rms = upload(rms_map);
   const auto device_selfnoise = upload(selfnoise);
-  const auto device_peak_y = upload(std::vector<long>{0L, 0L, 3L});
-  const auto device_peak_x = upload(std::vector<long>{0L, 2L, 3L});
+  const auto device_peak_y = upload(std::vector<std::int64_t>{0, 0, 3});
+  const auto device_peak_x = upload(std::vector<std::int64_t>{0, 2, 3});
   DeviceVector<float> flux(3);
   DeviceVector<float> noise_at_peak(3);
   DeviceVector<float> rms_at_peak(3);

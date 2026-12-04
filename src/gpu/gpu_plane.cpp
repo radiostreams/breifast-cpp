@@ -54,8 +54,8 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
     const float noisemap0_at_peak =
         use_rms_noise_estimator ? std::max(islands.rms_at_peak[j], band.rms_floor) : band.global_mad;
 
-    detections.add(islands.peak_y[j], islands.peak_x[j], static_cast<long>(islands.island_size[j]), labels.stokes_label,
-                   labels.band_label, flux, islands.peak_local_noise[j],
+    detections.add(islands.peak_y[j], islands.peak_x[j], static_cast<std::int64_t>(islands.island_size[j]),
+                   labels.stokes_label, labels.band_label, flux, islands.peak_local_noise[j],
                    islands.peak_local_noise[j] / band.median_noise, islands.peak_value[j],
                    rms != 0.F ? flux / rms : 0.F, adjacent_noise != 0.F ? flux / adjacent_noise : 0.F,
                    lmad != 0.F ? flux / lmad : 0.F, flux / band.global_mad, islands.selfnoise_at_peak[j],

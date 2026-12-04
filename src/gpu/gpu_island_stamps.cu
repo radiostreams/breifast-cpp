@@ -196,9 +196,9 @@ __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtrem
 }
 
 __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_map, const float *rms_map,
-                                       const float *selfnoise_raw, size_t n_x, const long *peak_y, const long *peak_x,
-                                       unsigned int n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
-                                       float *selfnoise_at_peak)
+                                       const float *selfnoise_raw, size_t n_x, const std::int64_t *peak_y,
+                                       const std::int64_t *peak_x, unsigned int n_islands, float *flux,
+                                       float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak)
 {
   const auto island = global_index();
   if (island >= n_islands)
@@ -390,8 +390,9 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const 
 }
 
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,
-                         size_t n_x, const long *peak_y, const long *peak_x, unsigned int n_islands, float *flux,
-                         float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak, cudaStream_t stream)
+                         size_t n_x, const std::int64_t *peak_y, const std::int64_t *peak_x, unsigned int n_islands,
+                         float *flux, float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak,
+                         cudaStream_t stream)
 {
   assert(n_islands > 0);
   launch_per_element(gather_at_peaks_kernel, n_islands, stream, plane, noise_map, rms_map, selfnoise_raw, n_x, peak_y,

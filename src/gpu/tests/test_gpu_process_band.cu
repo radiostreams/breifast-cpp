@@ -229,7 +229,7 @@ TEST_CASE("copy_band_result copies per-island arrays, histograms and scalars", "
   source.label_count = label_count;
 
   const std::vector<float> floats = {1.F, 2.F};
-  const std::vector<long> coordinates = {3L, 4L};
+  const std::vector<std::int64_t> coordinates = {3, 4};
   const std::vector<unsigned int> sizes = {5U, 6U};
   const std::vector<unsigned long long> histogram0 = {10ULL, 11ULL, 12ULL};
   const std::vector<unsigned long long> histogram1 = {20ULL, 21ULL, 22ULL};

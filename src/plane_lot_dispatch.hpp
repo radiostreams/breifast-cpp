@@ -412,7 +412,10 @@ struct SpectronPlaneResult
   double last_mednoise = 0.; ///< the `mednoise` the detection table divides by (the last band's)
 
   // detections
-  std::vector<long> x, y, size, flooded;
+  std::vector<std::int64_t> x;
+  std::vector<std::int64_t> y;
+  std::vector<std::int64_t> size;
+  std::vector<std::int64_t> flooded;
   std::vector<std::string> band;
   std::vector<float> flux, sigma_gmad, selfnoise, sigma_rms, sigma_lmad;
   std::vector<double> sigma, sigma_ext, enf, beamchi2, psf_iso, psf_iso_x, psf_corr, dip_src, dip_mirror, dip_sep,
@@ -423,9 +426,9 @@ struct SpectronPlaneResult
    */
   struct Detection
   {
-    long y = 0;                      ///< row of the peak pixel
-    long x = 0;                      ///< column of the peak pixel
-    long size = 0;                   ///< number of pixels of the island
+    std::int64_t y = 0;              ///< row of the peak pixel
+    std::int64_t x = 0;              ///< column of the peak pixel
+    std::int64_t size = 0;           ///< number of pixels of the island
     bool flooded = false;            ///< kept in a flooded cell under flood_cell_hard
     std::string band;                ///< label of the band slice
     float flux = 0.F;                ///< plane value at the peak

@@ -87,8 +87,8 @@ template <template <class...> class Vector> struct IslandColumns
 {
   Vector<float> peak_value;
   Vector<float> peak_local_noise;
-  Vector<long> peak_y;
-  Vector<long> peak_x;
+  Vector<std::int64_t> peak_y;
+  Vector<std::int64_t> peak_x;
   Vector<unsigned int> island_size;
   Vector<float> stamp_extreme;
   Vector<float> donut_std;

@@ -293,8 +293,9 @@ __global__ void label_stats_scan_kernel(const IslandLabel *const labels, const f
 __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const size_t n_x,
                                             const unsigned long long *const value_keys,
                                             const float *const local_noise_max, const unsigned int *const island_size,
-                                            float *const value, float *const out_local_noise, long *const peak_y,
-                                            long *const peak_x, unsigned int *const out_island_size)
+                                            float *const value, float *const out_local_noise,
+                                            std::int64_t *const peak_y, std::int64_t *const peak_x,
+                                            unsigned int *const out_island_size)
 {
   const auto label = global_index();
   if (label >= n_labels)
@@ -318,8 +319,8 @@ __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const s
   const unsigned int index = 0xFFFFFFFFU - static_cast<unsigned int>(key & 0xFFFFFFFFULL);
   value[label] = __uint_as_float(abs_bits);
   out_local_noise[label] = local_noise_max[label];
-  peak_y[label] = static_cast<long>(index / n_x);
-  peak_x[label] = static_cast<long>(index % n_x);
+  peak_y[label] = static_cast<std::int64_t>(index / n_x);
+  peak_x[label] = static_cast<std::int64_t>(index % n_x);
 }
 
 /**
@@ -459,7 +460,7 @@ void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *co
 
 void gpu_label_stats(const IslandLabel *const labels, const float *const image, const float *const local_noise,
                      const size_t n_pixels, const size_t n_x, const unsigned int n_labels, float *const value,
-                     float *const out_local_noise, long *const peak_y, long *const peak_x,
+                     float *const out_local_noise, std::int64_t *const peak_y, std::int64_t *const peak_x,
                      unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)
 {
   assert(n_pixels > 0);

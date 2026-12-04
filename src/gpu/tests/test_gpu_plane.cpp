@@ -270,9 +270,9 @@ TEST_CASE("append_band_result appends detections in the order the bands are appe
 
   REQUIRE(detections.size() == 3);
   CHECK_THAT(detections.band_label(), Equals(std::vector<std::string>{"high", "high", "low"}));
-  CHECK_THAT(detections.peak_y(), Equals(std::vector<long>{3, 6, 1}));
-  CHECK_THAT(detections.peak_x(), Equals(std::vector<long>{4, 7, 2}));
-  CHECK_THAT(detections.island_size(), Equals(std::vector<long>{5, 8, 3}));
+  CHECK_THAT(detections.peak_y(), Equals(std::vector<std::int64_t>{3, 6, 1}));
+  CHECK_THAT(detections.peak_x(), Equals(std::vector<std::int64_t>{4, 7, 2}));
+  CHECK_THAT(detections.island_size(), Equals(std::vector<std::int64_t>{5, 8, 3}));
 
   CHECK(detections.flux()[0] == Approx(20.F));
   CHECK(detections.local_noise_median_ratio()[0] == Approx(4.F / 5.F));
