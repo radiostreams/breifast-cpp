@@ -67,7 +67,7 @@ TEST_CASE("combine_noise_map_rms matches a seeded-random 23-pixel map against a 
 
   combine_noise_map_rms(rms, rms_floor, noise_terms, out_noise_map);
 
-  CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5));
+  CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5F));
 }
 
 TEST_CASE("combine_noise_map_constant matches a seeded-random 23-pixel map against a numpy reference",
@@ -83,7 +83,7 @@ TEST_CASE("combine_noise_map_constant matches a seeded-random 23-pixel map again
 
   combine_noise_map_constant(base_noise, noise_terms, out_noise_map);
 
-  CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5));
+  CHECK_THAT(out_noise_map, Catch::Matchers::Approx(expected).epsilon(1e-5F));
 }
 
 TEST_CASE("combine_noise_map_rms raises the pixels below the floor to it and keeps the others", "[combine_noise_map]")

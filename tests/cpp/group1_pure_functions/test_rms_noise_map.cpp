@@ -69,7 +69,7 @@ TEST_CASE("rms_noise_map matches a seeded-random 5x9 plane with an even box agai
   const auto out_rms = run_rms_noise_map(0.F);
 
   REQUIRE(out_rms.size() == n_pixels);
-  CHECK_THAT(out_rms, Catch::Matchers::Approx(expected).epsilon(1e-5));
+  CHECK_THAT(out_rms, Catch::Matchers::Approx(expected).epsilon(1e-5F));
 }
 
 TEST_CASE("rms_noise_map ignores whatever the workspaces and the output held before", "[rms_noise_map]")

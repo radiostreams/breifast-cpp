@@ -105,9 +105,9 @@ TEST_CASE("spectral_variance_moments matches a seeded-random cube against a nump
   const auto sums = run_spectral_variance_moments(channel_flags);
 
   REQUIRE(sums.sum2.size() == n_pixels);
-  CHECK_THAT(sums.sum2, Catch::Matchers::Approx(expected2).epsilon(1e-5).margin(1e-6));
-  CHECK_THAT(sums.sum3, Catch::Matchers::Approx(expected3).epsilon(1e-5).margin(1e-6));
-  CHECK_THAT(sums.sum4, Catch::Matchers::Approx(expected4).epsilon(1e-5).margin(1e-6));
+  CHECK_THAT(sums.sum2, Catch::Matchers::Approx(expected2).epsilon(1e-5F).margin(1e-6F));
+  CHECK_THAT(sums.sum3, Catch::Matchers::Approx(expected3).epsilon(1e-5F).margin(1e-6F));
+  CHECK_THAT(sums.sum4, Catch::Matchers::Approx(expected4).epsilon(1e-5F).margin(1e-6F));
 }
 
 TEST_CASE("spectral_variance_moments overwrites the stale values of the sums", "[spectral_variance_moments]")

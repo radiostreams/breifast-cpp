@@ -112,7 +112,7 @@ TEST_CASE("weighted_band_image matches a seeded-random 4x23 cube against a numpy
   const auto out_plane = run_weighted_band_image(cube, mean_image, 1, 4);
 
   REQUIRE(out_plane.size() == n_pixels);
-  CHECK_THAT(out_plane, Catch::Matchers::Approx(expected).epsilon(1e-5).margin(1e-6));
+  CHECK_THAT(out_plane, Catch::Matchers::Approx(expected).epsilon(1e-5F).margin(1e-6F));
 }
 
 TEST_CASE("weighted_band_image without a mean image matches the numpy reference", "[weighted_band_image]")
@@ -128,7 +128,7 @@ TEST_CASE("weighted_band_image without a mean image matches the numpy reference"
   const auto out_plane = run_weighted_band_image(cube, {}, 1, 4);
 
   REQUIRE(out_plane.size() == n_pixels);
-  CHECK_THAT(out_plane, Catch::Matchers::Approx(expected).epsilon(1e-5).margin(1e-6));
+  CHECK_THAT(out_plane, Catch::Matchers::Approx(expected).epsilon(1e-5F).margin(1e-6F));
 }
 
 TEST_CASE("weighted_band_image on a one-channel band reads that channel and its weight", "[weighted_band_image]")
@@ -184,7 +184,7 @@ TEST_CASE("weighted_band_image skips the channels that are not usable", "[weight
     const double mean = double(mean_image[n_pixels + i_pixel]) + double(mean_image[3 * n_pixels + i_pixel]);
     const double expected = weighted / weights_sum - mean / 2.;
     INFO("pixel " << i_pixel);
-    CHECK(out_plane[i_pixel] == Approx(expected).epsilon(1e-5).margin(1e-6));
+    CHECK(out_plane[i_pixel] == Approx(expected).epsilon(1e-5F).margin(1e-6F));
   }
 }
 
