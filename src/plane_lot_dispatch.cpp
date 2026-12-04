@@ -236,7 +236,7 @@ struct IslandStatistics
  * \return the island's statistics
  */
 IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfig &config, const BeamKernel &beam,
-                                   size_t label)
+                                   islands::IslandLabel label)
 {
   const auto &plane = scratch.plane;
   const auto &islands = scratch.islands;
@@ -354,7 +354,7 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
 
   auto &detection_arrays = result.detections;
   detection_arrays.reserve(result.detections.size() + scratch.islands.peak_per_label.size());
-  for (size_t label = 1; label <= islands.peak_per_label.size(); ++label)
+  for (islands::IslandLabel label = 1; label <= islands.peak_per_label.size(); ++label)
   {
     const auto &island = islands.peak_per_label[label - 1];
     const auto statistics = island_statistics(scratch, config, beam, label);
@@ -957,7 +957,7 @@ struct SpectronBeamFit
  * \return the fit; 0 and NaNs without beam_size
  */
 SpectronBeamFit spectron_beam_fit(ProcessBandScratch &scratch, const SpectronSliceBeam &beam,
-                                  const islands::IslandLabels::PeakInfo &peak, size_t label, float flux,
+                                  const islands::IslandLabels::PeakInfo &peak, islands::IslandLabel label, float flux,
                                   float adjacent_noise)
 {
   SpectronBeamFit fit;
@@ -996,13 +996,13 @@ SpectronBeamFit spectron_beam_fit(ProcessBandScratch &scratch, const SpectronSli
  */
 void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &config, const SpectronPlaneInputs &in,
                              const SpectronConfig::Slice &slice, const SpectronNoise &noise,
-                             const SpectronSliceBeam &beam, float max_to_std, size_t label,
+                             const SpectronSliceBeam &beam, float max_to_std, islands::IslandLabel label,
                              const SpectronKeptIsland &kept, SpectronPlaneResult &out)
 {
   const auto &plane = scratch.plane;
   const size_t n_y = plane.shape(0);
   const size_t n_x = plane.shape(1);
-  const std::span<const size_t> labels(scratch.islands.labels.data(), scratch.islands.labels.size());
+  const std::span<const islands::IslandLabel> labels(scratch.islands.labels.data(), scratch.islands.labels.size());
   const auto &peak = scratch.islands.peak_per_label[label - 1];
   const size_t y = peak.coordinates.first;
   const size_t x = peak.coordinates.second;
@@ -1106,7 +1106,7 @@ void spectron_detections(ProcessBandScratch &scratch, const SpectronConfig &conf
     return;
   }
   const auto beam = spectron_slice_beam(scratch, config, in, slice, usable, n_used, sumww);
-  for (size_t label = 1; label <= peaks.size(); ++label)
+  for (islands::IslandLabel label = 1; label <= peaks.size(); ++label)
   {
     const auto kept = spectron_keep_island(scratch, config, peaks[label - 1], cell_counts, out);
     if (kept)

@@ -34,7 +34,7 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
   parents.clear();
   parents.push_back(0);
 
-  const auto find_root = [&](const size_t index)
+  const auto find_root = [&](const IslandLabel index)
   {
     assert(index < parents.size());
     auto current_index = index;
@@ -51,7 +51,7 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
     current_parent = parents[index];
     while (current_index != current_parent)
     {
-      const size_t prev_index = current_index;
+      const IslandLabel prev_index = current_index;
       current_index = current_parent;
       current_parent = parents[current_index];
       parents[prev_index] = root;
@@ -60,10 +60,10 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
     return root;
   };
 
-  const auto unite = [&](const size_t index0, const size_t index1)
+  const auto unite = [&](const IslandLabel index0, const IslandLabel index1)
   {
-    const size_t root0 = find_root(index0);
-    const size_t root1 = find_root(index1);
+    const IslandLabel root0 = find_root(index0);
+    const IslandLabel root1 = find_root(index1);
     if (root0 != root1)
     {
       parents[root1] = root0;
@@ -88,8 +88,9 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
 
       if (up == 0 && left == 0)
       {
-        labels(i_y, i_x) = parents.size();
-        parents.push_back(parents.size());
+        const auto new_label = static_cast<IslandLabel>(parents.size());
+        labels(i_y, i_x) = new_label;
+        parents.push_back(new_label);
         continue;
       }
 
@@ -123,7 +124,7 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
       if (root_to_compact_id[root] == 0)
       {
         peaks.emplace_back();
-        root_to_compact_id[root] = peaks.size();
+        root_to_compact_id[root] = static_cast<IslandLabel>(peaks.size());
         // raster order: an island's first pixel is on its first row
         peaks.back().y_begin = i_y;
         peaks.back().x_begin = i_x;
@@ -155,8 +156,8 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
   return result;
 }
 
-float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_x,
-                   const IslandLabels::PeakInfo &peak, size_t label, float flux)
+float island_boost(std::span<const IslandLabel> labels, std::span<const float> baseline_flux, size_t n_x,
+                   const IslandLabels::PeakInfo &peak, IslandLabel label, float flux)
 {
   assert(baseline_flux.size() == labels.size());
   assert(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x);
@@ -184,7 +185,7 @@ float island_boost(std::span<const size_t> labels, std::span<const float> baseli
   return boost;
 }
 
-void fill_island(std::span<const size_t> labels, size_t n_x, const IslandLabels::PeakInfo &peak, size_t label,
+void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLabels::PeakInfo &peak, IslandLabel label,
                  float value, std::span<float> out)
 {
   assert(out.size() == labels.size());

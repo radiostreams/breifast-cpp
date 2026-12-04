@@ -131,7 +131,7 @@ struct GpuBandWorkspace
   DeviceVector<double> rms_scratch; ///< gpu_rms_noise_map's scratch
   DeviceVector<float> rms_map;
 
-  DeviceVector<unsigned int> labels;
+  DeviceVector<IslandLabel> labels;
   LabelScratch label_scratch;
   IslandScratch island_scratch;
 

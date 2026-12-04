@@ -4,6 +4,8 @@
 #include <span>
 #include <vector>
 
+#include "common/island_label.hpp"
+
 namespace breifast::plane_lot::detail
 {
 
@@ -150,8 +152,8 @@ struct PsfShape
  * \param distance   [out] workspace of `w * w` longs
  * \return the measurement
  */
-PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
-                         std::int32_t peak_y, std::int32_t peak_x, size_t own_label, float peak_flux,
-                         const PsfStampGeometry &geometry, std::span<std::int32_t> distance);
+PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::IslandLabel> labels, size_t n_y,
+                         size_t n_x, std::int32_t peak_y, std::int32_t peak_x, common::IslandLabel own_label,
+                         float peak_flux, const PsfStampGeometry &geometry, std::span<std::int32_t> distance);
 
 } // namespace breifast::plane_lot::detail

@@ -15,6 +15,8 @@
 #include "gpu_kernels.hpp"
 #include "gpu_test_utils.hpp"
 
+using breifast::common::IslandLabel;
+
 namespace label_islands_tests
 {
 using breifast::gpu::DeviceVector;
@@ -30,13 +32,13 @@ using Catch::Matchers::Equals;
 
 namespace
 {
-std::vector<unsigned int> run_label(const std::vector<unsigned char> &mask, size_t n_y, size_t n_x,
-                                    unsigned int *out_count = nullptr)
+std::vector<IslandLabel> run_label(const std::vector<unsigned char> &mask, size_t n_y, size_t n_x,
+                                   unsigned int *out_count = nullptr)
 {
   const size_t n = mask.size();
 
   const auto device_mask = upload(std::vector<bool>(mask.begin(), mask.end()));
-  DeviceVector<unsigned int> device_labels(n);
+  DeviceVector<IslandLabel> device_labels(n);
   DeviceVector<unsigned int> device_count(1);
   LabelScratch scratch;
   scratch.ensure(n);
@@ -52,15 +54,15 @@ std::vector<unsigned int> run_label(const std::vector<unsigned char> &mask, size
   {
     *out_count = count;
   }
-  return std::vector<unsigned int>(host_labels.begin(), host_labels.end());
+  return std::vector<IslandLabel>(host_labels.begin(), host_labels.end());
 }
 
 std::vector<unsigned int> host_reference(const std::vector<unsigned char> &mask, size_t n_y, size_t n_x)
 {
   const size_t n = n_y * n_x;
-  std::vector<unsigned int> labels(n, 0);
+  std::vector<IslandLabel> labels(n, 0);
   std::vector<size_t> stack;
-  unsigned int next_label = 0;
+  IslandLabel next_label = 0;
 
   for (size_t start = 0; start < n; ++start)
   {
@@ -111,18 +113,18 @@ std::vector<unsigned int> host_reference(const std::vector<unsigned char> &mask,
 
 TEST_CASE("gpu_label_islands numbers 4-connected islands in raster order of their first pixel", "[gpu][islands]")
 {
-  CHECK_THAT(run_label({1, 0, 1, 1, 1, 0, 0, 0, 1}, 3, 3), Equals(std::vector<unsigned int>{1, 0, 2, 1, 1, 0, 0, 0, 3}));
-  CHECK_THAT(run_label({1, 0, 0, 1}, 1, 4), Equals(std::vector<unsigned int>{1, 0, 0, 2}));
+  CHECK_THAT(run_label({1, 0, 1, 1, 1, 0, 0, 0, 1}, 3, 3), Equals(std::vector<IslandLabel>{1, 0, 2, 1, 1, 0, 0, 0, 3}));
+  CHECK_THAT(run_label({1, 0, 0, 1}, 1, 4), Equals(std::vector<IslandLabel>{1, 0, 0, 2}));
   CHECK_THAT(run_label({0, 1, 0, 1, 1, 1, 0, 1, 0}, 3, 3),
              Equals(std::vector<unsigned int>{0, 1, 0, 1, 1, 1, 0, 1, 0}));
-  CHECK_THAT(run_label({1, 1, 1, 1}, 2, 2), Equals(std::vector<unsigned int>{1, 1, 1, 1}));
+  CHECK_THAT(run_label({1, 1, 1, 1}, 2, 2), Equals(std::vector<IslandLabel>{1, 1, 1, 1}));
 }
 
 TEST_CASE("gpu_label_islands keeps corner-touching cells separate under 4-connectivity", "[gpu][islands]")
 {
-  CHECK_THAT(run_label({1, 0, 0, 1}, 2, 2), Equals(std::vector<unsigned int>{1, 0, 0, 2}));
-  CHECK_THAT(run_label({0, 1, 1, 0}, 2, 2), Equals(std::vector<unsigned int>{0, 1, 2, 0}));
-  CHECK_THAT(run_label({1, 0, 1, 1}, 4, 1), Equals(std::vector<unsigned int>{1, 0, 2, 2}));
+  CHECK_THAT(run_label({1, 0, 0, 1}, 2, 2), Equals(std::vector<IslandLabel>{1, 0, 0, 2}));
+  CHECK_THAT(run_label({0, 1, 1, 0}, 2, 2), Equals(std::vector<IslandLabel>{0, 1, 2, 0}));
+  CHECK_THAT(run_label({1, 0, 1, 1}, 4, 1), Equals(std::vector<IslandLabel>{1, 0, 2, 2}));
 }
 
 TEST_CASE("gpu_label_islands matches a host reference on a seeded multi-block mask", "[gpu][islands]")
@@ -146,7 +148,7 @@ TEST_CASE("gpu_label_islands propagates along a long thin island", "[gpu][island
   const std::vector<unsigned char> mask(n_x, 1);
 
   unsigned int count = 0;
-  CHECK_THAT(run_label(mask, 1, n_x, &count), Equals(std::vector<unsigned int>(n_x, 1)));
+  CHECK_THAT(run_label(mask, 1, n_x, &count), Equals(std::vector<IslandLabel>(n_x, 1)));
   CHECK(count == 1U);
 }
 
@@ -175,10 +177,10 @@ TEST_CASE("gpu_label_islands converges on a large multi-block mask", "[gpu][isla
 TEST_CASE("gpu_label_islands handles all-false and all-true masks", "[gpu][islands]")
 {
   unsigned int count = 0;
-  CHECK_THAT(run_label(std::vector<unsigned char>(6, 0), 2, 3, &count), Equals(std::vector<unsigned int>(6, 0)));
+  CHECK_THAT(run_label(std::vector<unsigned char>(6, 0), 2, 3, &count), Equals(std::vector<IslandLabel>(6, 0)));
   CHECK(count == 0U);
 
-  CHECK_THAT(run_label(std::vector<unsigned char>(6, 1), 2, 3, &count), Equals(std::vector<unsigned int>(6, 1)));
+  CHECK_THAT(run_label(std::vector<unsigned char>(6, 1), 2, 3, &count), Equals(std::vector<IslandLabel>(6, 1)));
   CHECK(count == 1U);
 }
 } // namespace label_islands_tests
@@ -204,7 +206,7 @@ struct LabelStats
   std::vector<unsigned int> island_size;
 };
 
-LabelStats run_stats(const std::vector<unsigned int> &labels, const std::vector<float> &image,
+LabelStats run_stats(const std::vector<IslandLabel> &labels, const std::vector<float> &image,
                      const std::vector<float> &local_noise, size_t n_x, unsigned int n_labels)
 {
   REQUIRE(labels.size() == image.size());
@@ -228,7 +230,7 @@ LabelStats run_stats(const std::vector<unsigned int> &labels, const std::vector<
           download(device_peak_x, stream), download(device_island_size, stream)};
 }
 
-LabelStats host_reference(const std::vector<unsigned int> &labels, const std::vector<float> &image,
+LabelStats host_reference(const std::vector<IslandLabel> &labels, const std::vector<float> &image,
                           const std::vector<float> &local_noise, size_t n_x, unsigned int n_labels)
 {
   LabelStats stats;
@@ -271,7 +273,7 @@ LabelStats host_reference(const std::vector<unsigned int> &labels, const std::ve
 TEST_CASE("gpu_label_stats reports size, peak, and local noise per island", "[gpu][label_stats]")
 {
   constexpr size_t n_x = 7;
-  const std::vector<unsigned int> labels = {
+  const std::vector<IslandLabel> labels = {
       0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 2, 2, 3, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0, 0,
   };
@@ -298,7 +300,7 @@ TEST_CASE("gpu_label_stats reports size, peak, and local noise per island", "[gp
 
 TEST_CASE("gpu_label_stats keeps the first raster pixel on a magnitude tie", "[gpu][label_stats]")
 {
-  const std::vector<unsigned int> labels = {1, 1, 1, 1};
+  const std::vector<IslandLabel> labels = {1, 1, 1, 1};
   const std::vector<float> image = {1.F, -2.F, 2.F, 1.F};
   const std::vector<float> local_noise = {1.F, 2.F, 3.F, 4.F};
 
@@ -316,7 +318,7 @@ TEST_CASE("gpu_label_stats keeps the first raster pixel on a magnitude tie", "[g
 
 TEST_CASE("gpu_label_stats leaves a label without pixels at its defaults", "[gpu][label_stats]")
 {
-  const std::vector<unsigned int> labels = {1, 0, 3, 0};
+  const std::vector<IslandLabel> labels = {1, 0, 3, 0};
   const std::vector<float> image = {1.F, 2.F, 3.F, 4.F};
   const std::vector<float> local_noise = {1.F, 2.F, 3.F, 4.F};
 
@@ -339,12 +341,12 @@ TEST_CASE("gpu_label_stats matches a host reference across many blocks", "[gpu][
   constexpr size_t n_y = 1024;
   const size_t n = n_x * n_y;
 
-  std::vector<unsigned int> labels(n);
+  std::vector<IslandLabel> labels(n);
   std::vector<float> image(n);
   std::vector<float> local_noise(n);
   for (size_t i = 0; i < n; ++i)
   {
-    labels[i] = static_cast<unsigned int>((i * 7 + 3) % 5);
+    labels[i] = static_cast<IslandLabel>((i * 7 + 3) % 5);
     image[i] = static_cast<float>((i * 13) % 17 - 8) * 0.5F;
     local_noise[i] = static_cast<float>((i * 11) % 19) * 0.25F;
   }
@@ -371,13 +373,13 @@ using breifast::gpu::test::upload;
 
 namespace
 {
-float run_boost(const std::vector<unsigned int> &labels, const std::vector<float> &baseline_flux,
-                unsigned int label, float flux, IslandScratch &scratch)
+float run_boost(const std::vector<IslandLabel> &labels, const std::vector<float> &baseline_flux, IslandLabel label,
+                float flux, IslandScratch &scratch)
 {
   REQUIRE(labels.size() == baseline_flux.size());
   REQUIRE(label > 0U);
 
-  const unsigned int largest_label = labels.empty() ? 0U : *std::max_element(labels.begin(), labels.end());
+  const IslandLabel largest_label = labels.empty() ? 0U : *std::max_element(labels.begin(), labels.end());
   const unsigned int n_labels = std::max(largest_label, label);
 
   std::vector<float> host_flux(n_labels, 0.F);
@@ -393,14 +395,14 @@ float run_boost(const std::vector<unsigned int> &labels, const std::vector<float
   return download_scalar(device_boost.data() + (label - 1U), stream);
 }
 
-float run_boost(const std::vector<unsigned int> &labels, const std::vector<float> &baseline_flux,
-                unsigned int label, float flux)
+float run_boost(const std::vector<IslandLabel> &labels, const std::vector<float> &baseline_flux, IslandLabel label,
+                float flux)
 {
   IslandScratch scratch;
   return run_boost(labels, baseline_flux, label, flux, scratch);
 }
 
-float host_boost(const std::vector<unsigned int> &labels, const std::vector<float> &baseline_flux, unsigned int label,
+float host_boost(const std::vector<IslandLabel> &labels, const std::vector<float> &baseline_flux, IslandLabel label,
                  float flux)
 {
   bool found = false;
@@ -436,7 +438,7 @@ TEST_CASE("gpu_island_boost matches numpy for three islands of a seeded-random b
 {
   constexpr size_t n_y = 6;
   constexpr size_t n_x = 7;
-  const std::vector<unsigned int> labels = {
+  const std::vector<IslandLabel> labels = {
       0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 2, 2, 3, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0, 0,
   };
@@ -494,15 +496,15 @@ TEST_CASE("gpu_island_boost matches a host reference across many blocks", "[gpu]
   constexpr size_t n_x = 1025;
   const size_t n = n_y * n_x;
 
-  std::vector<unsigned int> labels(n);
+  std::vector<IslandLabel> labels(n);
   std::vector<float> baseline(n);
   for (size_t i = 0; i < n; ++i)
   {
-    labels[i] = static_cast<unsigned int>((i * 7 + 3) % 5);
+    labels[i] = static_cast<IslandLabel>((i * 7 + 3) % 5);
     baseline[i] = static_cast<float>((i * 13) % 17 + 1) * 0.5F;
   }
 
-  for (unsigned int label = 1; label <= 4; ++label)
+  for (IslandLabel label = 1; label <= 4; ++label)
   {
     for (const float flux : {3.5F, -4.25F})
     {

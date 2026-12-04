@@ -164,9 +164,9 @@ PsfStampGeometry build_psf_stamp_geometry(double sigma_major, double sigma_minor
   return geometry;
 }
 
-PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> labels, size_t n_y, size_t n_x,
-                         std::int32_t peak_y, std::int32_t peak_x, size_t own_label, float peak_flux,
-                         const PsfStampGeometry &geometry, std::span<std::int32_t> distance)
+PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::IslandLabel> labels, size_t n_y,
+                         size_t n_x, std::int32_t peak_y, std::int32_t peak_x, common::IslandLabel own_label,
+                         float peak_flux, const PsfStampGeometry &geometry, std::span<std::int32_t> distance)
 {
   const std::int32_t radius = geometry.radius;
   const std::int32_t width = 2 * radius + 1;
@@ -187,7 +187,7 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const size_t> l
     {
       const std::int32_t x = peak_x - radius + j;
       const bool inside = y >= 0 && y < rows && x >= 0 && x < columns;
-      const size_t label = inside ? labels[static_cast<size_t>(y * columns + x)] : 0;
+      const common::IslandLabel label = inside ? labels[static_cast<size_t>(y * columns + x)] : 0;
       const bool other = label > 0 && label != own_label;
       distance[static_cast<size_t>(i * width + j)] = other ? 0 : far;
       any_other = any_other || other;

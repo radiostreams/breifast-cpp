@@ -8,6 +8,7 @@
 
 #include "cpu/islands.hpp"
 
+using breifast::common::IslandLabel;
 using breifast::islands::fill_island;
 using breifast::islands::island_boost;
 using breifast::islands::IslandLabels;
@@ -24,13 +25,9 @@ namespace
 constexpr size_t n_y = 6;
 constexpr size_t n_x = 7;
 
-const std::vector<size_t> labels = {
-    0, 1, 1, 1, 0, 0, 0,
-    0, 0, 1, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 2, 2,
-    3, 0, 0, 0, 0, 0, 2,
-    3, 3, 0, 0, 0, 0, 0,
+const std::vector<IslandLabel> labels = {
+    0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 2, 2, 3, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0, 0,
 };
 
 const std::vector<float> baseline = {
@@ -88,12 +85,12 @@ TEST_CASE("island_boost gives the first pixel in raster order when two ratios ti
 {
   // flux 1 over baselines 0.5 and -0.5 gives ratios 2 and -2. numpy argmax of np.abs([2, -2]) is 0, then of
   // np.abs([-2, 2]) is 0 again: the first pixel wins and keeps its sign.
-  const std::vector<size_t> two_pixels = {1, 1};
+  const std::vector<IslandLabel> two_pixels = {1, 1};
   CHECK(island_boost(two_pixels, std::vector<float>{0.5F, -0.5F}, 2, whole_plane(1, 2), 1, 1.F) == 2.F);
   CHECK(island_boost(two_pixels, std::vector<float>{-0.5F, 0.5F}, 2, whole_plane(1, 2), 1, 1.F) == -2.F);
 
   // The same tie across rows: raster order puts (0, 1) before (1, 0).
-  const std::vector<size_t> diagonal = {0, 1, 1, 0};
+  const std::vector<IslandLabel> diagonal = {0, 1, 1, 0};
   CHECK(island_boost(diagonal, std::vector<float>{9.F, -0.5F, 0.5F, 9.F}, 2, whole_plane(2, 2), 1, 1.F) == -2.F);
 }
 
@@ -101,7 +98,7 @@ TEST_CASE("island_boost is the plain ratio for a one-pixel island and infinite w
           "[island_boost]")
 {
   // numpy: 6 / 4 = 1.5 for the one-pixel island, other islands and background do not enter.
-  const std::vector<size_t> image = {2, 0, 1, 0, 3, 3};
+  const std::vector<IslandLabel> image = {2, 0, 1, 0, 3, 3};
   const std::vector<float> flux_baseline = {100.F, 100.F, 4.F, 100.F, 100.F, 0.F};
   CHECK(island_boost(image, flux_baseline, 3, whole_plane(2, 3), 1, 6.F) == 1.5F);
 
@@ -126,10 +123,8 @@ TEST_CASE("fill_island writes the pixels of its island only, also where another 
           "[fill_island]")
 {
   // Island 1 is an L whose bounding box (rows 0..2, columns 0..2) holds a pixel of island 2 at (1, 1).
-  const std::vector<size_t> nested = {
-      1, 1, 1,
-      1, 2, 0,
-      1, 0, 0,
+  const std::vector<IslandLabel> nested = {
+      1, 1, 1, 1, 2, 0, 1, 0, 0,
   };
   std::vector<float> image(9, -1.F);
 

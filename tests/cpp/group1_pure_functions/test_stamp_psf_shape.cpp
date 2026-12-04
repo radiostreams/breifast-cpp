@@ -10,6 +10,7 @@
 
 #include "cpu/island_stamps.hpp"
 
+using breifast::common::IslandLabel;
 using breifast::plane_lot::detail::build_psf_stamp_geometry;
 using breifast::plane_lot::detail::PsfRegion;
 using breifast::plane_lot::detail::PsfShape;
@@ -38,8 +39,8 @@ template <typename T> std::vector<T> plane_with(std::initializer_list<std::tuple
 /**
  * \brief Extracts the stamp of `geometry` around the peak and runs stamp_psf_shape on it.
  */
-PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<size_t> &labels, std::int32_t peak_y,
-                       std::int32_t peak_x, size_t own_label, float peak_flux, const PsfStampGeometry &geometry)
+PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<IslandLabel> &labels, std::int32_t peak_y,
+                       std::int32_t peak_x, IslandLabel own_label, float peak_flux, const PsfStampGeometry &geometry)
 {
   const size_t width = static_cast<size_t>(2 * geometry.radius + 1);
   std::vector<float> stamp(width * width);
@@ -53,7 +54,7 @@ PsfShape run_psf_shape(const std::vector<float> &plane, const std::vector<size_t
  */
 PsfShape run_psf_shape_on_stamp(const std::vector<float> &stamp, float peak_flux, const PsfStampGeometry &geometry)
 {
-  const std::vector<size_t> labels(plane_n * plane_n, 0);
+  const std::vector<IslandLabel> labels(plane_n * plane_n, 0);
   std::vector<std::int32_t> distance(stamp.size());
   return stamp_psf_shape(stamp, labels, plane_n, plane_n, 20, 20, 1, peak_flux, geometry, distance);
 }
@@ -126,7 +127,7 @@ TEST_CASE("build_psf_stamp_geometry keeps the FWHM at 1 pixel or more", "[stamp_
 TEST_CASE("stamp_psf_shape divides the peak by the largest annulus pixel", "[stamp_psf_shape]")
 {
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
-  const auto labels = plane_with<size_t>({{20, 20, 1}});
+  const auto labels = plane_with<IslandLabel>({{20, 20, 1}});
 
   // The -4 is at r = 5, in the annulus. The NaN at r = 6 comes first in raster order and is skipped.
   const auto with_annulus =
@@ -148,7 +149,7 @@ TEST_CASE("stamp_psf_shape leaves out the annulus pixels near another island", "
   // The 2 at (10, 20) is 2 steps from a pixel of the detection's own island (label 1), which does not exclude it.
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
   const auto plane = plane_with<float>({{20, 20, 8.F}, {20, 28, 6.F}, {20, 26, 4.F}, {10, 20, 2.F}});
-  const auto labels = plane_with<size_t>({{20, 20, 1}, {12, 20, 1}, {20, 28, 2}});
+  const auto labels = plane_with<IslandLabel>({{20, 20, 1}, {12, 20, 1}, {20, 28, 2}});
 
   const auto shape = run_psf_shape(plane, labels, 20, 20, 1, 8.F, geometry);
 
@@ -232,7 +233,7 @@ TEST_CASE("stamp_psf_shape does not count the pixels off the plane as another is
   // = 5.4) and 1 step from the row above the plane, so counting the off-plane pixels as an island would leave it out.
   const auto geometry = build_psf_stamp_geometry(1., 1., 0., 100);
   const auto plane = plane_with<float>({{2, 2, 8.F}, {0, 7, 4.F}});
-  const auto labels = plane_with<size_t>({{2, 2, 1}});
+  const auto labels = plane_with<IslandLabel>({{2, 2, 1}});
 
   const auto shape = run_psf_shape(plane, labels, 2, 2, 1, 8.F, geometry);
 

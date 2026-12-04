@@ -156,7 +156,7 @@ TEST_CASE("label_islands matches a seeded-random 5x6 mask against a Python refer
 
   const auto result = label_islands(mask, image, local_noise);
 
-  const size_t expected_labels[5][6] = {
+  const breifast::common::IslandLabel expected_labels[5][6] = {
       {1, 0, 0, 2, 2, 0}, {1, 1, 0, 0, 2, 0}, {0, 1, 1, 0, 0, 0}, {0, 0, 0, 3, 0, 0}, {4, 0, 5, 0, 0, 6}};
   for (size_t i_y = 0; i_y < 5; ++i_y)
   {
@@ -218,7 +218,7 @@ TEST_CASE("label_islands matches a seeded-random 8x8 mask against a Python refer
 
   const auto result = label_islands(mask, image, local_noise);
 
-  const size_t expected_labels[8][8] = {
+  const breifast::common::IslandLabel expected_labels[8][8] = {
       {0, 1, 1, 0, 0, 0, 0, 0}, {2, 0, 0, 3, 0, 4, 4, 0}, {0, 5, 0, 0, 0, 4, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
       {6, 0, 0, 0, 0, 7, 7, 0}, {0, 8, 0, 0, 0, 0, 0, 0}, {9, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 10, 10, 10}};
   for (size_t i_y = 0; i_y < 8; ++i_y)

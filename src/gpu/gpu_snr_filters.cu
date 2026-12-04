@@ -52,7 +52,7 @@ __global__ void __launch_bounds__(block_size, 4)
                     const float *median_noise, const size_t n_pixels, const common::SnrFilterParams params,
                     float *out_snr, const bool *const accept_mask, bool *image_mask, unsigned long long *histogram0,
                     unsigned long long *histogram1, unsigned long long *histogram2, float *out_min_sigma,
-                    float *out_max_sigma, unsigned int *labels)
+                    float *out_max_sigma, IslandLabel *labels)
 {
   constexpr float inf = cuda::std::numeric_limits<float>::infinity();
   const bool snr_cutoff_enabled = snr_cutoff != nullptr;
@@ -225,7 +225,7 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
                          const float *median_noise, size_t n_pixels, const common::SnrFilterParams &params,
                          float *out_snr, const bool *const accept_mask, bool *image_mask,
                          unsigned long long *histogram0, unsigned long long *histogram1, unsigned long long *histogram2,
-                         float *out_min_sigma, float *out_max_sigma, unsigned int *labels, cudaStream_t stream)
+                         float *out_min_sigma, float *out_max_sigma, IslandLabel *labels, cudaStream_t stream)
 {
   assert(n_pixels > 0);
   // 32-bit pixel indices in the kernel, with room for the grid stride past the end.

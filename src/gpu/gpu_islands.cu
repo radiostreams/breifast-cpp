@@ -20,12 +20,12 @@ namespace breifast::gpu
 
 namespace
 {
-__global__ void init_labels_kernel(const bool *const mask, const size_t n, unsigned int *const labels)
+__global__ void init_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels)
 {
   const size_t index = global_index();
   if (index < n)
   {
-    labels[index] = mask[index] ? static_cast<unsigned int>(index) : background_label;
+    labels[index] = mask[index] ? static_cast<IslandLabel>(index) : background_label;
   }
 }
 
@@ -42,7 +42,7 @@ __global__ void init_labels_kernel(const bool *const mask, const size_t n, unsig
  * \param pixel   flat index of the masked pixel to start from
  * \return the flat index of the root of the tree of `pixel`
  */
-__device__ unsigned int find_root(const unsigned int *const labels, unsigned int pixel)
+__device__ unsigned int find_root(const IslandLabel *const labels, unsigned int pixel)
 {
   unsigned int parent = __ldcg(&labels[pixel]);
   while (parent != pixel)
@@ -64,7 +64,7 @@ __device__ unsigned int find_root(const unsigned int *const labels, unsigned int
  * \param i       flat index of the first masked pixel
  * \param j       flat index of the second masked pixel
  */
-__device__ void join(unsigned int *const labels, unsigned int i, unsigned int j)
+__device__ void join(IslandLabel *const labels, unsigned int i, unsigned int j)
 {
   while (true)
   {
@@ -158,7 +158,7 @@ __device__ void for_each_masked(const bool *const mask, const unsigned int n, co
  * \param labels  [in,out] the parent (flat index) of every masked pixel
  */
 __global__ void merge_labels_kernel(const bool *const mask, const unsigned int n_y, const unsigned int n_x,
-                                    unsigned int *const labels)
+                                    IslandLabel *const labels)
 {
   for_each_masked(mask, n_y * n_x,
                   [&](const unsigned int i)
@@ -181,13 +181,13 @@ __global__ void merge_labels_kernel(const bool *const mask, const unsigned int n
  * \param n       number of pixels of the plane
  * \param labels  [in,out] the parent (flat index) of every masked pixel; the root afterwards
  */
-__global__ void flatten_labels_kernel(const bool *const mask, const unsigned int n, unsigned int *const labels)
+__global__ void flatten_labels_kernel(const bool *const mask, const unsigned int n, IslandLabel *const labels)
 {
   for_each_masked(mask, n, [&](const unsigned int i) { labels[i] = find_root(labels, i); });
 }
 
-__global__ void scatter_labels_kernel(const bool *const mask, const size_t n, unsigned int *const labels,
-                                      const unsigned int *const root_ranks)
+__global__ void scatter_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels,
+                                      const IslandLabel *const root_ranks)
 {
   const size_t i = global_index();
   if (i < n)
@@ -196,7 +196,7 @@ __global__ void scatter_labels_kernel(const bool *const mask, const size_t n, un
   }
 }
 
-__global__ void island_boost_atomic_kernel(const unsigned int *const labels_per_pixel, const size_t n_pixels,
+__global__ void island_boost_atomic_kernel(const IslandLabel *const labels_per_pixel, const size_t n_pixels,
                                            const float *const baseline_flux, const unsigned int n_labels,
                                            const float *const flux_per_label, unsigned long long *const keys)
 {
@@ -205,7 +205,7 @@ __global__ void island_boost_atomic_kernel(const unsigned int *const labels_per_
   {
     return;
   }
-  const unsigned int label = labels_per_pixel[index];
+  const IslandLabel label = labels_per_pixel[index];
   if (label == 0U || label > n_labels)
   {
     return;
@@ -233,7 +233,7 @@ __global__ void island_boost_finalize_kernel(const unsigned long long *const key
     return;
   }
 
-  const unsigned int label = static_cast<unsigned int>(slot) + 1U;
+  const auto label = static_cast<IslandLabel>(slot) + 1U;
   const unsigned long long key = keys[label];
   if (key == 0ULL) // no pixel carries the label
   {
@@ -257,7 +257,7 @@ __global__ void label_stats_init_kernel(const unsigned int n_labels, unsigned lo
   }
 }
 
-__global__ void label_stats_scan_kernel(const unsigned int *const labels, const float *const image,
+__global__ void label_stats_scan_kernel(const IslandLabel *const labels, const float *const image,
                                         const float *const local_noise, const size_t n_pixels,
                                         unsigned long long *const value_keys, float *const local_noise_max,
                                         unsigned int *const island_size)
@@ -327,7 +327,7 @@ __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const s
  */
 struct IsRoot
 {
-  const unsigned int *labels;
+  const IslandLabel *labels;
   __host__ __device__ unsigned int operator()(const unsigned int i) const
   {
     return labels[i] == i ? 1U : 0U;
@@ -348,8 +348,8 @@ struct RootRankOutput
   using reference = RootRankOutput;
   using iterator_category = std::random_access_iterator_tag;
 
-  const unsigned int *labels;
-  unsigned int *ranks;
+  const IslandLabel *labels;
+  IslandLabel *ranks;
   unsigned int *out_count;
   unsigned int last; ///< n - 1
   unsigned int i = 0;
@@ -372,7 +372,7 @@ struct RootRankOutput
   }
 #pragma nv_diag_default 177
 
-  __device__ const RootRankOutput &operator=(const unsigned int rank) const
+  __device__ const RootRankOutput &operator=(const IslandLabel rank) const
   {
     if (labels[i] == i)
     {
@@ -400,7 +400,7 @@ void LabelScratch::ensure(const std::size_t n_pixels)
   scan_storage.ensure(bytes);
 }
 
-void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_x, unsigned int *const labels,
+void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_x, IslandLabel *const labels,
                        unsigned int *const out_count, LabelScratch &scratch, cudaStream_t stream)
 {
   assert(n_y > 0 && n_x > 0);
@@ -418,7 +418,7 @@ void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_
 
   // Rank each component's root among the roots: an inclusive scan of the root flags that keeps the count at the roots
   // only, and the total in out_count.
-  unsigned int *const ranks = scratch.root_ranks.data();
+  IslandLabel *const ranks = scratch.root_ranks.data();
   const auto root_flags = thrust::make_transform_iterator(thrust::make_counting_iterator(0U), IsRoot{labels});
   const auto root_ranks_output = RootRankOutput{labels, ranks, out_count, static_cast<unsigned int>(n - 1)};
   std::size_t scan_bytes = scratch.scan_storage.size();
@@ -426,7 +426,7 @@ void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_
                                           static_cast<int>(n), stream));
 }
 
-void gpu_number_islands(const bool *const mask, const size_t n, unsigned int *const labels, const LabelScratch &scratch,
+void gpu_number_islands(const bool *const mask, const size_t n, IslandLabel *const labels, const LabelScratch &scratch,
                         cudaStream_t stream)
 {
   assert(n > 0);
@@ -434,12 +434,12 @@ void gpu_number_islands(const bool *const mask, const size_t n, unsigned int *co
   launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, scratch.root_ranks.data());
 }
 
-void gpu_init_labels(const bool *const mask, const size_t n, unsigned int *const labels, cudaStream_t stream)
+void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const labels, cudaStream_t stream)
 {
   launch_per_element(init_labels_kernel, n, stream, mask, n, labels);
 }
 
-void gpu_island_boost(const unsigned int *const labels_per_pixel, const float *const baseline_flux,
+void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *const baseline_flux,
                       const size_t n_pixels, const unsigned int n_labels, const float *const flux_per_label,
                       float *const boost, IslandScratch &scratch, cudaStream_t stream)
 {
@@ -457,7 +457,7 @@ void gpu_island_boost(const unsigned int *const labels_per_pixel, const float *c
                      boost);
 }
 
-void gpu_label_stats(const unsigned int *const labels, const float *const image, const float *const local_noise,
+void gpu_label_stats(const IslandLabel *const labels, const float *const image, const float *const local_noise,
                      const size_t n_pixels, const size_t n_x, const unsigned int n_labels, float *const value,
                      float *const out_local_noise, long *const peak_y, long *const peak_x,
                      unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)

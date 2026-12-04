@@ -12,8 +12,12 @@
 #include <span>
 #include <xtensor/containers/xtensor.hpp>
 
+#include "common/island_label.hpp"
+
 namespace breifast::islands
 {
+using common::IslandLabel;
+
 /**
  * \brief Result of label_islands(): a labeled image plus the peak of each island.
  */
@@ -22,7 +26,7 @@ struct IslandLabels
   /**
    * \brief Same shape as the input mask. `0` = background, `1..peak_per_label.size()` = island IDs.
    */
-  xt::xtensor<size_t, 2> labels;
+  xt::xtensor<IslandLabel, 2> labels;
 
   struct PeakInfo
   {
@@ -36,8 +40,8 @@ struct IslandLabels
   std::vector<PeakInfo> peak_per_label;
 
 private:
-  std::vector<size_t> parents;
-  std::vector<size_t> root_to_compact_id;
+  std::vector<IslandLabel> parents;
+  std::vector<IslandLabel> root_to_compact_id;
 
   friend void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const xt::xtensor<float, 2> &image,
                             const xt::xtensor<float, 2> &local_noise);
@@ -79,8 +83,8 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
  * \param flux           flux of the island, the numerator of every ratio
  * \return the ratio of the largest absolute value
  */
-float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_x,
-                   const IslandLabels::PeakInfo &peak, size_t label, float flux);
+float island_boost(std::span<const IslandLabel> labels, std::span<const float> baseline_flux, size_t n_x,
+                   const IslandLabels::PeakInfo &peak, IslandLabel label, float flux);
 
 /**
  * \brief Sets `out` to `value` on the pixels of island `label`, scanning its bounding box only.
@@ -92,7 +96,7 @@ float island_boost(std::span<const size_t> labels, std::span<const float> baseli
  * \param value   the value to write
  * \param out     [in,out] `[n_y, n_x]` image, row major; the other pixels are left as they are
  */
-void fill_island(std::span<const size_t> labels, size_t n_x, const IslandLabels::PeakInfo &peak, size_t label,
+void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLabels::PeakInfo &peak, IslandLabel label,
                  float value, std::span<float> out);
 
 /**

@@ -16,14 +16,15 @@
 #include "gpu_kernels.hpp"
 #include "gpu_test_utils.hpp"
 
-using breifast::gpu::DeviceVector;
+using breifast::common::IslandLabel;
+using breifast::common::SnrFilterParams;
 using breifast::gpu::background_label;
+using breifast::gpu::DeviceVector;
 using breifast::gpu::gpu_snr_and_filters;
 using breifast::gpu::Stream;
 using breifast::gpu::test::download;
 using breifast::gpu::test::download_scalar;
 using breifast::gpu::test::upload;
-using breifast::common::SnrFilterParams;
 using Catch::Matchers::Equals;
 using Catch::Matchers::RangeEquals;
 
@@ -172,7 +173,7 @@ Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const st
   auto device_histogram2 = upload(std::vector<unsigned long long>(n_bins, histogram_prefill));
   DeviceVector<float> device_min(1);
   DeviceVector<float> device_max(1);
-  auto device_labels = upload(std::vector<unsigned int>(n, 7U));
+  auto device_labels = upload(std::vector<IslandLabel>(n, 7U));
 
   const Stream stream;
   gpu_snr_and_filters(device_plane, device_noise, snr_cutoff_values.empty() ? nullptr : device_snr_cutoff.data(),
@@ -187,10 +188,10 @@ Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const st
     mask += value ? '1' : '0';
   }
   // The initial labels of gpu_label_islands, for the mask just written.
-  std::vector<unsigned int> expected_labels(n);
+  std::vector<IslandLabel> expected_labels(n);
   for (size_t i_pixel = 0; i_pixel < n; ++i_pixel)
   {
-    expected_labels[i_pixel] = mask[i_pixel] == '1' ? static_cast<unsigned int>(i_pixel) : background_label;
+    expected_labels[i_pixel] = mask[i_pixel] == '1' ? static_cast<IslandLabel>(i_pixel) : background_label;
   }
   CHECK(download(device_labels, stream) == expected_labels);
   return {download(device_out, stream),

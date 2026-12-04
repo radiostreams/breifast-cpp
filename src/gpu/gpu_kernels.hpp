@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "common/island_label.hpp"
 #include "common/snr_filter_params.hpp"
 #include "gpu_runtime.hpp"
 
@@ -12,12 +13,14 @@
  */
 namespace breifast::gpu
 {
+using common::IslandLabel;
+
 /**
  * \brief Initial label of a pixel outside the mask, before gpu_label_islands.
  *
  * A pixel inside the mask starts at its flat index.
  */
-constexpr unsigned int background_label = ~0U;
+constexpr IslandLabel background_label = ~0U;
 
 /**
  * \brief Device scratch of gpu_median and gpu_median_abs.
@@ -47,7 +50,7 @@ struct LabelScratch
    */
   void ensure(std::size_t n_pixels);
 
-  DeviceVector<unsigned int> root_ranks;
+  DeviceVector<IslandLabel> root_ranks;
   DeviceVector<std::byte> scan_storage;
 };
 
@@ -245,7 +248,7 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
                          const float *median_noise, size_t n_pixels, const common::SnrFilterParams &params,
                          float *out_snr, const bool *accept_mask, bool *image_mask, unsigned long long *histogram0,
                          unsigned long long *histogram1, unsigned long long *histogram2, float *out_min_sigma,
-                         float *out_max_sigma, unsigned int *labels, cudaStream_t stream = nullptr);
+                         float *out_max_sigma, IslandLabel *labels, cudaStream_t stream = nullptr);
 
 /**
  * \brief Local RMS noise map: a sliding `boxsize x boxsize` window over `plane`, edge-corrected, square root of the
@@ -440,7 +443,7 @@ void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float
  * \param scratch    [in,out] Grown to at least `n_y * n_x` pixels; on exit holds the rank of each root.
  * \param stream     Stream the work is enqueued on.
  */
-void gpu_label_islands(const bool *mask, size_t n_y, size_t n_x, unsigned int *labels, unsigned int *out_count,
+void gpu_label_islands(const bool *mask, size_t n_y, size_t n_x, IslandLabel *labels, unsigned int *out_count,
                        LabelScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
@@ -455,7 +458,7 @@ void gpu_label_islands(const bool *mask, size_t n_y, size_t n_x, unsigned int *l
  * \param scratch  The scratch gpu_label_islands filled.
  * \param stream   Stream the work is enqueued on.
  */
-void gpu_number_islands(const bool *mask, size_t n, unsigned int *labels, const LabelScratch &scratch,
+void gpu_number_islands(const bool *mask, size_t n, IslandLabel *labels, const LabelScratch &scratch,
                         cudaStream_t stream = nullptr);
 
 /**
@@ -468,7 +471,7 @@ void gpu_number_islands(const bool *mask, size_t n, unsigned int *labels, const 
  * \param labels  [out] `[n]` labels, written completely.
  * \param stream  Stream the work is enqueued on.
  */
-void gpu_init_labels(const bool *mask, size_t n, unsigned int *labels, cudaStream_t stream = nullptr);
+void gpu_init_labels(const bool *mask, size_t n, IslandLabel *labels, cudaStream_t stream = nullptr);
 
 /**
  * \brief Per-label statistics of a labeled image: the `peak_per_label` outputs of the CPU label_islands() pass.
@@ -497,7 +500,7 @@ void gpu_init_labels(const bool *mask, size_t n, unsigned int *labels, cudaStrea
  * \param scratch          [in,out] Grown to at least `n_labels` islands.
  * \param stream           Stream the work is enqueued on.
  */
-void gpu_label_stats(const unsigned int *labels, const float *image, const float *local_noise, size_t n_pixels,
+void gpu_label_stats(const IslandLabel *labels, const float *image, const float *local_noise, size_t n_pixels,
                      size_t n_x, unsigned int n_labels, float *value, float *out_local_noise, long *peak_y,
                      long *peak_x, unsigned int *island_size, IslandScratch &scratch, cudaStream_t stream = nullptr);
 
@@ -517,7 +520,7 @@ void gpu_label_stats(const unsigned int *labels, const float *image, const float
  * \param scratch           [in,out] Grown to at least `n_labels` islands.
  * \param stream            Stream the work is enqueued on.
  */
-void gpu_island_boost(const unsigned int *labels_per_pixel, const float *baseline_flux, size_t n_pixels,
+void gpu_island_boost(const IslandLabel *labels_per_pixel, const float *baseline_flux, size_t n_pixels,
                       unsigned int n_labels, const float *flux_per_label, float *boost, IslandScratch &scratch,
                       cudaStream_t stream = nullptr);
 } // namespace breifast::gpu
