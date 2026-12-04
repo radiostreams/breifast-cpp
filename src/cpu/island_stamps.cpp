@@ -103,7 +103,7 @@ float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> 
 
   if (mask_count > 0 && adjacent_noise != 0.F)
   {
-    beam_chi2_value = xt::sum(diff * diff)() / (adjacent_noise * adjacent_noise * mask_count);
+    beam_chi2_value = xt::sum(diff * diff)() / (adjacent_noise * adjacent_noise * static_cast<float>(mask_count));
   }
   return beam_chi2_value;
 }

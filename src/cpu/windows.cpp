@@ -51,7 +51,7 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
 
     for (long i_x = 0; i_x < n_x; ++i_x)
     {
-      row_sums[i_y * n_x + i_x] = accumulator;
+      row_sums[i_y * n_x + i_x] = static_cast<float>(accumulator);
       row_counts[i_y * n_x + i_x] = count;
 
       const auto entering_column = i_x + window_size - radius;

@@ -335,7 +335,5 @@ template <typename T> float median_of(std::span<const T> values, std::vector<T> 
 }
 
 template float median_of_abs<float>(std::span<const float>, std::vector<float> &);
-template float median_of_abs<double>(std::span<const double>, std::vector<double> &);
 template float median_of<float>(std::span<const float>, std::vector<float> &);
-template float median_of<double>(std::span<const double>, std::vector<double> &);
 } // namespace breifast::detail::median

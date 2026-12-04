@@ -61,9 +61,7 @@ template <typename T> float median_of_abs(std::span<const T> values, std::vector
  */
 template <typename T> float median_of(std::span<const T> values, std::vector<T> &scratch);
 
-// Defined in order_statistics.cpp for float and double.
+// Defined in order_statistics.cpp for float.
 extern template float median_of_abs<float>(std::span<const float>, std::vector<float> &);
-extern template float median_of_abs<double>(std::span<const double>, std::vector<double> &);
 extern template float median_of<float>(std::span<const float>, std::vector<float> &);
-extern template float median_of<double>(std::span<const double>, std::vector<double> &);
 } // namespace breifast::detail::median

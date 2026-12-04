@@ -46,7 +46,7 @@ inline float max_to_std_ratio(const size_t n)
     constexpr float x_ampl = 10.F;
     float x_prev = -10.F;
     float f_prev = 0.5F * (1.F + std::erf(x_prev / std::sqrt(2.F)));
-    float F_prev = 1.F - std::pow(1.f - f_prev, n);
+    float F_prev = 1.F - std::pow(1.f - f_prev, static_cast<float>(n));
     for (size_t i = 1; i < n_samples; ++i)
     {
       const auto x_val = -x_ampl + static_cast<float>(i) * 2.F * x_ampl / static_cast<float>(n_samples - 1);

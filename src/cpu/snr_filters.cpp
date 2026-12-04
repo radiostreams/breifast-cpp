@@ -71,9 +71,9 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     mask3.store_unaligned(image_mask_ptr + i_pixel);
 
-    auto bin_index = xsimd::floor(snr + xsimd::batch<float>(params.max_sigma_bin));
-    bin_index -= xsimd::select(bin_index == xsimd::batch<float>(2 * params.max_sigma_bin), xsimd::batch<float>(1.F),
-                               xsimd::batch<float>(0.F));
+    auto bin_index = xsimd::floor(snr + xsimd::batch<float>(static_cast<float>(params.max_sigma_bin)));
+    bin_index -= xsimd::select(bin_index == xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin)),
+                               xsimd::batch<float>(1.F), xsimd::batch<float>(0.F));
 
     const auto in_range = bin_index >= xsimd::batch<float>(0.F) &&
                           bin_index < xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin));

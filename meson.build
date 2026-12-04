@@ -6,13 +6,15 @@ project('breifast-helpers-cpp', 'cpp',
 
 # Step 14: -O2 without -march ran scalar SSE2 on an AVX-512 part; -O3 -march is 19% faster on one thread.
 add_project_arguments('-march=' + get_option('march'), '-fno-math-errno', language : 'cpp')
+# implicit narrowing conversions are made explicit where the code means them
+add_project_arguments('-Wconversion', language : 'cpp')
 
 # GPU targets (src/gpu), off by default so CPU-only builds need no nvcc. nvcc 12.4 takes host gcc 13 at most and
 # C++20 at most, so cuda_ccbindir points it at the system gcc. The nix shell exports NVCC_APPEND_FLAGS with
 # -Xcompiler -B/usr/bin (as cpp_args above) so nvcc links with the system ld and glibc.
 have_gpu = add_languages('cuda', required : get_option('gpu'), native : false)
 if have_gpu
-  add_project_arguments('-arch=' + get_option('gpu_arch'), '-lineinfo', language : 'cuda')
+  add_project_arguments('-arch=' + get_option('gpu_arch'), '-lineinfo', '-Xcompiler=-Wconversion', language : 'cuda')
   cudart_dep = dependency('cudart', method : 'pkg-config')
   cudart_libdir = cudart_dep.get_variable(pkgconfig : 'libdir')
 

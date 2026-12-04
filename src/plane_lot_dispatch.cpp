@@ -370,7 +370,7 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
 
     detection_arrays.add(island.coordinates.first, island.coordinates.second, island.island_size, item.stokes_label,
                          band.label, flux, island.local_noise, island.local_noise / median_noise, island.value,
-                         rms != 0.F ? flux / rms : 0.F, statistics.signal_to_noise_extended_box,
+                         rms != 0.F ? static_cast<float>(flux / rms) : 0.F, statistics.signal_to_noise_extended_box,
                          lmad != 0.F ? flux / lmad : 0.F, flux / noise_global_mad(),
                          group.selfnoise_raw(island.coordinates.first, island.coordinates.second),
                          noise_map(island.coordinates.first, island.coordinates.second) / noisemap0_at_peak,

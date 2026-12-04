@@ -285,12 +285,13 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
     const bool mask3 = mask2 && (params.reject_noise_threshold == 0.F ||
                                  noise <= params.median_noise * params.reject_noise_threshold);
 
-    float bin_index = std::floor(snr + params.max_sigma_bin);
-    if (bin_index == 2 * params.max_sigma_bin)
+    const auto max_sigma_bin = static_cast<float>(params.max_sigma_bin);
+    float bin_index = std::floor(snr + max_sigma_bin);
+    if (bin_index == 2 * max_sigma_bin)
     {
       bin_index -= 1.F;
     }
-    if (0.F <= bin_index && bin_index < 2 * params.max_sigma_bin)
+    if (0.F <= bin_index && bin_index < 2 * max_sigma_bin)
     {
       const auto bin = static_cast<size_t>(bin_index);
       if (mask0 && params.histogram_detail > 1)
