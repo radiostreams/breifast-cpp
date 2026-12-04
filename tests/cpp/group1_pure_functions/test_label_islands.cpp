@@ -351,6 +351,49 @@ TEST_CASE("count_islands_per_cell without islands gives empty cells and no flood
   CHECK(n_flooded == 0);
 }
 
+TEST_CASE("island_flood_status keeps the islands of a clear cell, tags or drops those of a flooded cell",
+          "[island_flood_status]")
+{
+  // Three islands in cell (0, 0), one in cell (0, 2).
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(0, 1, 0, 1), island_with_box(1, 3, 2, 4),
+                                                     island_with_box(3, 4, 1, 2), island_with_box(0, 2, 9, 10)};
+  std::vector<std::int32_t> counts(n_cells, 0);
+  count_islands_per_cell(peaks, cells_n_x, cell_size, 2, counts);
+
+  const auto status = [&](size_t i, size_t cell_hard)
+  { return island_flood_status(peaks[i], counts, cells_n_x, cell_size, 2, cell_hard); };
+
+  CHECK(status(3, 0) == FloodStatus::clear);   // 1 island <= cell_max
+  CHECK(status(0, 0) == FloodStatus::dropped); // flooded, cell_hard 0 drops
+  CHECK(status(0, 3) == FloodStatus::tagged);  // 3 islands <= cell_hard
+  CHECK(status(1, 2) == FloodStatus::dropped); // 3 islands > cell_hard
+}
+
+namespace
+{
+IslandLabels::PeakInfo island_with_peak(size_t y, size_t x)
+{
+  IslandLabels::PeakInfo peak;
+  peak.coordinates = {y, x};
+  return peak;
+}
+} // namespace
+
+TEST_CASE("peak_near_edge drops the peaks less than margin pixels from each border", "[peak_near_edge]")
+{
+  // 9 x 10 plane, margin 2: rows 2..6 and columns 2..7 are kept.
+  CHECK_FALSE(peak_near_edge(island_with_peak(2, 2), 9, 10, 2));
+  CHECK_FALSE(peak_near_edge(island_with_peak(6, 7), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(1, 5), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(4, 1), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(7, 5), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(4, 8), 9, 10, 2));
+  // No margin keeps the corner.
+  CHECK_FALSE(peak_near_edge(island_with_peak(0, 0), 9, 10, 0));
+  // A margin wider than half the plane drops everything.
+  CHECK(peak_near_edge(island_with_peak(4, 5), 9, 10, 5));
+}
+
 namespace
 {
 constexpr size_t dipole_n = 12; // the dipole tests use a 12 x 12 plane

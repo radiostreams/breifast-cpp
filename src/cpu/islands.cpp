@@ -190,6 +190,33 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
                                                    { return static_cast<size_t>(count) > cell_max; }));
 }
 
+FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
+                                size_t n_x, size_t cell_size, size_t cell_max, size_t cell_hard)
+{
+  assert(cell_size > 0);
+  const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
+  const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
+  const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
+  assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < cell_counts.size());
+  const auto count = static_cast<size_t>(cell_counts[cell_y * n_cells_x + cell_x]);
+  if (count <= cell_max)
+  {
+    return FloodStatus::clear;
+  }
+  return (cell_hard != 0 && count <= cell_hard) ? FloodStatus::tagged : FloodStatus::dropped;
+}
+
+bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, long margin)
+{
+  if (margin <= 0)
+  {
+    return false;
+  }
+  const auto y = static_cast<long>(peak.coordinates.first);
+  const auto x = static_cast<long>(peak.coordinates.second);
+  return x < margin || y < margin || x >= static_cast<long>(n_x) - margin || y >= static_cast<long>(n_y) - margin;
+}
+
 DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, long peak_y, long peak_x,
                             float peak_flux, const DipoleSources &sources, double radius)
 {

@@ -100,6 +100,41 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
                               size_t cell_max, std::span<std::int32_t> out_cell_counts);
 
 /**
+ * \brief What the local flood cap does with one island.
+ */
+enum class FloodStatus : std::uint8_t
+{
+  clear,   ///< its cell holds at most cell_max islands
+  tagged,  ///< its cell is flooded, but holds at most cell_hard islands: kept and flagged
+  dropped, ///< its cell is flooded
+};
+
+/**
+ * \brief What the local flood cap does with one island, from the counts of count_islands_per_cell().
+ *
+ * \param peak         the island, from label_islands()
+ * \param cell_counts  the counts written by count_islands_per_cell() with the same n_x and cell_size
+ * \param n_x          number of columns of the plane
+ * \param cell_size    side of a cell, in pixels
+ * \param cell_max     a cell with more islands than this is flooded
+ * \param cell_hard    a flooded cell with at most this many islands keeps them as tagged; 0 drops them all
+ * \return the island's status
+ */
+FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
+                                size_t n_x, size_t cell_size, size_t cell_max, size_t cell_hard);
+
+/**
+ * \brief Whether the island's peak lies less than `margin` pixels from the border of the plane.
+ *
+ * \param peak    the island, from label_islands()
+ * \param n_y     number of rows of the plane
+ * \param n_x     number of columns of the plane
+ * \param margin  width of the border, in pixels; 0 or less never drops
+ * \return true when the peak is in the border
+ */
+bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, long margin);
+
+/**
  * \brief The reference sources the dipole step measures detections against, in pixel coordinates.
  */
 struct DipoleSources
