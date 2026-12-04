@@ -155,21 +155,52 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
   return result;
 }
 
-float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_y, size_t n_x,
-                   size_t label, float flux)
+float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_x,
+                   const IslandLabels::PeakInfo &peak, size_t label, float flux)
 {
-  assert(labels.size() == n_y * n_x);
-  assert(baseline_flux.size() == n_y * n_x);
+  assert(baseline_flux.size() == labels.size());
+  assert(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x);
 
-  const auto labels_image =
-      xt::adapt(labels.data(), labels.size(), xt::no_ownership(), std::array<size_t, 2>{n_y, n_x});
-  const auto baseline_image =
-      xt::adapt(baseline_flux.data(), baseline_flux.size(), xt::no_ownership(), std::array<size_t, 2>{n_y, n_x});
-  const auto island_mask = xt::equal(labels_image, label);
-  const xt::xtensor<float, 1> ratio = flux / xt::filter(baseline_image, island_mask);
-  assert(ratio.size() > 0);
-  const auto max_abs_index = xt::argmax(xt::abs(ratio))();
-  return ratio(max_abs_index);
+  float boost = 0.F;
+  [[maybe_unused]] bool found = false;
+  for (size_t y = peak.y_begin; y < peak.y_end; ++y)
+  {
+    for (size_t x = peak.x_begin; x < peak.x_end; ++x)
+    {
+      const size_t i = y * n_x + x;
+      if (labels[i] != label)
+      {
+        continue;
+      }
+      const float ratio = flux / baseline_flux[i];
+      if (!found || std::abs(ratio) > std::abs(boost))
+      {
+        boost = ratio;
+        found = true;
+      }
+    }
+  }
+  assert(found);
+  return boost;
+}
+
+void fill_island(std::span<const size_t> labels, size_t n_x, const IslandLabels::PeakInfo &peak, size_t label,
+                 float value, std::span<float> out)
+{
+  assert(out.size() == labels.size());
+  assert(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x);
+
+  for (size_t y = peak.y_begin; y < peak.y_end; ++y)
+  {
+    for (size_t x = peak.x_begin; x < peak.x_end; ++x)
+    {
+      const size_t i = y * n_x + x;
+      if (labels[i] == label)
+      {
+        out[i] = value;
+      }
+    }
+  }
 }
 
 size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,

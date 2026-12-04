@@ -200,6 +200,20 @@ float usable_band_sum(std::span<const float> values, std::span<const bool> usabl
   return sum;
 }
 
+float usable_band_weighted_sum(std::span<const float> values, std::span<const float> weights,
+                               std::span<const bool> usable, long band_start, long band_stop)
+{
+  assert(band_stop <= static_cast<long>(values.size()) && band_stop <= static_cast<long>(weights.size()) &&
+         band_stop <= static_cast<long>(usable.size()));
+  float sum = 0.F;
+  for (long b = band_start; b < band_stop; ++b)
+  {
+    const auto i = static_cast<size_t>(b);
+    sum += usable[i] ? values[i] * weights[i] : 0.F;
+  }
+  return sum;
+}
+
 void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, long band_start,
                              long band_stop, std::span<double> out)
 {

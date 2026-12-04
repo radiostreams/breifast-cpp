@@ -69,19 +69,31 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
 /**
  * \brief Flux boost of one island: the ratio `flux / baseline_flux` with the largest absolute value among its pixels.
  *
- * Computed with the xtensor expressions the detection loop used. The first pixel in row-major order wins a tie. Scans
- * the whole label image.
+ * The first pixel in row-major order wins a tie. Scans the island's bounding box only.
  *
  * \param labels         `[n_y, n_x]` island labels from label_islands(), row major
  * \param baseline_flux  `[n_y, n_x]` baseline flux, row major
- * \param n_y            number of rows
  * \param n_x            number of columns
- * \param label          island to evaluate, `1..count`; a label without any pixel throws
+ * \param peak           the island, from label_islands(), providing its bounding box
+ * \param label          island to evaluate, `1..count`; it must have a pixel in the bounding box
  * \param flux           flux of the island, the numerator of every ratio
  * \return the ratio of the largest absolute value
  */
-float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_y, size_t n_x,
-                   size_t label, float flux);
+float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_x,
+                   const IslandLabels::PeakInfo &peak, size_t label, float flux);
+
+/**
+ * \brief Sets `out` to `value` on the pixels of island `label`, scanning its bounding box only.
+ *
+ * \param labels  `[n_y, n_x]` island labels from label_islands(), row major
+ * \param n_x     number of columns
+ * \param peak    the island, from label_islands(), providing its bounding box
+ * \param label   island to fill, `1..count`
+ * \param value   the value to write
+ * \param out     [in,out] `[n_y, n_x]` image, row major; the other pixels are left as they are
+ */
+void fill_island(std::span<const size_t> labels, size_t n_x, const IslandLabels::PeakInfo &peak, size_t label,
+                 float value, std::span<float> out);
 
 /**
  * \brief Counts the islands whose bounding-box centre falls in each `cell_size x cell_size` cell of the plane.

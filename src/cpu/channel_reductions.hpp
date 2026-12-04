@@ -100,6 +100,19 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
 float usable_band_sum(std::span<const float> values, std::span<const bool> usable, long band_start, long band_stop);
 
 /**
+ * \brief Sum of `values[b] * weights[b]` over the usable bands of [band_start, band_stop), accumulated in float.
+ *
+ * \param values      one value per channel
+ * \param weights     one weight per channel
+ * \param usable      one flag per channel
+ * \param band_start  first band of the slice
+ * \param band_stop   one past the last band of the slice
+ * \return the sum, 0 when no band is usable
+ */
+float usable_band_weighted_sum(std::span<const float> values, std::span<const float> weights,
+                               std::span<const bool> usable, long band_start, long band_stop);
+
+/**
  * \brief Coefficients of the per-band noise models of a slice: `w_b^2 / (sum w)^2` over its usable bands.
  *
  * Sums in double. A band that is not usable gets 0, and every band gets 0 when the usable weights sum to 0.

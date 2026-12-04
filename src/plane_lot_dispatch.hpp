@@ -369,7 +369,7 @@ struct SpectronConfig
 
   bool beam_size = false;
   bool fixed_beam = false;          ///< beam_kernel is not None
-  std::vector<double> fixed_kernel; ///< (2*fixed_halfsize+1)^2
+  std::vector<float> fixed_kernel;  ///< (2*fixed_halfsize+1)^2
   long fixed_halfsize = 0;
   double fixed_bmaj = 0.; ///< the scalar bmaj of a fixed beam (dipole radius)
 

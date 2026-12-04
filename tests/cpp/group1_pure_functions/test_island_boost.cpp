@@ -8,7 +8,9 @@
 
 #include "cpu/islands.hpp"
 
+using breifast::islands::fill_island;
 using breifast::islands::island_boost;
+using breifast::islands::IslandLabels;
 using Catch::Approx;
 
 namespace
@@ -42,6 +44,27 @@ const std::vector<float> baseline = {
     -0.396190345287323F,  -1.0913288593292236F, -1.3552087545394897F, 0.5F,                 -1.1093499660491943F,
     1.1702960729599F,     0.7165876626968384F,
 };
+
+/**
+ * \brief An island whose bounding box is the whole `n_y x n_x` plane.
+ */
+IslandLabels::PeakInfo whole_plane(size_t n_y, size_t n_x)
+{
+  IslandLabels::PeakInfo peak;
+  peak.y_end = n_y;
+  peak.x_end = n_x;
+  return peak;
+}
+
+IslandLabels::PeakInfo island_with_box(size_t y_begin, size_t y_end, size_t x_begin, size_t x_end)
+{
+  IslandLabels::PeakInfo peak;
+  peak.y_begin = y_begin;
+  peak.y_end = y_end;
+  peak.x_begin = x_begin;
+  peak.x_end = x_end;
+  return peak;
+}
 } // namespace
 
 TEST_CASE("island_boost matches numpy for three islands of a seeded-random baseline", "[island_boost]")
@@ -53,9 +76,12 @@ TEST_CASE("island_boost matches numpy for three islands of a seeded-random basel
   REQUIRE(labels.size() == n_y * n_x);
   REQUIRE(baseline.size() == n_y * n_x);
 
-  CHECK_THAT(island_boost(labels, baseline, n_y, n_x, 1, 7.5F), Catch::Matchers::WithinRel(17.838232040405273, 1e-6));
-  CHECK_THAT(island_boost(labels, baseline, n_y, n_x, 2, 7.5F), Catch::Matchers::WithinRel(15.0, 1e-6));
-  CHECK_THAT(island_boost(labels, baseline, n_y, n_x, 3, 7.5F), Catch::Matchers::WithinRel(-18.930294036865234, 1e-6));
+  CHECK_THAT(island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 1, 7.5F),
+             Catch::Matchers::WithinRel(17.838232040405273, 1e-6));
+  CHECK_THAT(island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 2, 7.5F),
+             Catch::Matchers::WithinRel(15.0, 1e-6));
+  CHECK_THAT(island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 3, 7.5F),
+             Catch::Matchers::WithinRel(-18.930294036865234, 1e-6));
 }
 
 TEST_CASE("island_boost gives the first pixel in raster order when two ratios tie on magnitude", "[island_boost]")
@@ -63,12 +89,12 @@ TEST_CASE("island_boost gives the first pixel in raster order when two ratios ti
   // flux 1 over baselines 0.5 and -0.5 gives ratios 2 and -2. numpy argmax of np.abs([2, -2]) is 0, then of
   // np.abs([-2, 2]) is 0 again: the first pixel wins and keeps its sign.
   const std::vector<size_t> two_pixels = {1, 1};
-  CHECK(island_boost(two_pixels, std::vector<float>{0.5F, -0.5F}, 1, 2, 1, 1.F) == 2.F);
-  CHECK(island_boost(two_pixels, std::vector<float>{-0.5F, 0.5F}, 1, 2, 1, 1.F) == -2.F);
+  CHECK(island_boost(two_pixels, std::vector<float>{0.5F, -0.5F}, 2, whole_plane(1, 2), 1, 1.F) == 2.F);
+  CHECK(island_boost(two_pixels, std::vector<float>{-0.5F, 0.5F}, 2, whole_plane(1, 2), 1, 1.F) == -2.F);
 
   // The same tie across rows: raster order puts (0, 1) before (1, 0).
   const std::vector<size_t> diagonal = {0, 1, 1, 0};
-  CHECK(island_boost(diagonal, std::vector<float>{9.F, -0.5F, 0.5F, 9.F}, 2, 2, 1, 1.F) == -2.F);
+  CHECK(island_boost(diagonal, std::vector<float>{9.F, -0.5F, 0.5F, 9.F}, 2, whole_plane(2, 2), 1, 1.F) == -2.F);
 }
 
 TEST_CASE("island_boost is the plain ratio for a one-pixel island and infinite where the baseline is 0",
@@ -77,10 +103,37 @@ TEST_CASE("island_boost is the plain ratio for a one-pixel island and infinite w
   // numpy: 6 / 4 = 1.5 for the one-pixel island, other islands and background do not enter.
   const std::vector<size_t> image = {2, 0, 1, 0, 3, 3};
   const std::vector<float> flux_baseline = {100.F, 100.F, 4.F, 100.F, 100.F, 0.F};
-  CHECK(island_boost(image, flux_baseline, 2, 3, 1, 6.F) == 1.5F);
+  CHECK(island_boost(image, flux_baseline, 3, whole_plane(2, 3), 1, 6.F) == 1.5F);
 
   // Island 3 has a finite ratio (6 / 100) and a pixel with baseline 0. That pixel gives +inf or -inf by the sign of the
   // flux and wins the argmax.
-  CHECK(island_boost(image, flux_baseline, 2, 3, 3, 6.F) == std::numeric_limits<float>::infinity());
-  CHECK(island_boost(image, flux_baseline, 2, 3, 3, -6.F) == -std::numeric_limits<float>::infinity());
+  CHECK(island_boost(image, flux_baseline, 3, whole_plane(2, 3), 3, 6.F) == std::numeric_limits<float>::infinity());
+  CHECK(island_boost(image, flux_baseline, 3, whole_plane(2, 3), 3, -6.F) == -std::numeric_limits<float>::infinity());
+}
+
+TEST_CASE("island_boost over the island's bounding box gives the same value as over the whole plane", "[island_boost]")
+{
+  // The bounding boxes of the three islands of the 6x7 label image.
+  CHECK(island_boost(labels, baseline, n_x, island_with_box(0, 2, 1, 4), 1, 7.5F) ==
+        island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 1, 7.5F));
+  CHECK(island_boost(labels, baseline, n_x, island_with_box(3, 5, 5, 7), 2, 7.5F) ==
+        island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 2, 7.5F));
+  CHECK(island_boost(labels, baseline, n_x, island_with_box(4, 6, 0, 2), 3, 7.5F) ==
+        island_boost(labels, baseline, n_x, whole_plane(n_y, n_x), 3, 7.5F));
+}
+
+TEST_CASE("fill_island writes the pixels of its island only, also where another island shares the bounding box",
+          "[fill_island]")
+{
+  // Island 1 is an L whose bounding box (rows 0..2, columns 0..2) holds a pixel of island 2 at (1, 1).
+  const std::vector<size_t> nested = {
+      1, 1, 1,
+      1, 2, 0,
+      1, 0, 0,
+  };
+  std::vector<float> image(9, -1.F);
+
+  fill_island(nested, 3, island_with_box(0, 3, 0, 3), 1, 5.F, image);
+
+  CHECK(image == std::vector<float>{5.F, 5.F, 5.F, 5.F, -1.F, -1.F, 5.F, -1.F, -1.F});
 }

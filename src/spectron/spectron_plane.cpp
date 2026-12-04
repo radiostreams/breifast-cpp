@@ -1130,7 +1130,7 @@ void process_plane(const Config &cfg, PlaneInputs &in, PlaneResult &out)
         if (cfg.beam_size)
         {
           if (cfg.fixed_beam)
-            bk = cfg.fixed_kernel;
+            bk.assign(cfg.fixed_kernel.begin(), cfg.fixed_kernel.end());
           else if (bk.empty())
           {
             float sa = 0.F, sb = 0.F, sp = 0.F;

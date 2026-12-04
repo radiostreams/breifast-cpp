@@ -284,8 +284,8 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
   if (config.baseline_flux.has_value())
   {
     boost_value = breifast::islands::island_boost({islands.labels.data(), islands.labels.size()},
-                                                  {config.baseline_flux->data(), config.baseline_flux->size()}, n_y,
-                                                  n_x, label, flux);
+                                                  {config.baseline_flux->data(), config.baseline_flux->size()}, n_x,
+                                                  island, label, flux);
   }
 
   return {flux, signal_to_noise_extended_box, beam_chi2_value, rms, lmad, boost_value};
