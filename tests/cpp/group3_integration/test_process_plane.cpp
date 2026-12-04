@@ -162,7 +162,7 @@ TEST_CASE("process_plane's histograms reflect only the last band processed, not 
   const auto result = process_plane(scratch, config, item, group);
 
   // Bins {10: 3, 13: 1}, confirmed via an independent Python reference script.
-  std::vector<long> expected(20, 0);
+  std::vector<std::int64_t> expected(20, 0);
   expected[10] = 3;
   expected[13] = 1;
   CHECK_THAT(result.histograms[0], Equals(expected));

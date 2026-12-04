@@ -331,9 +331,9 @@ TEST_CASE("append_band_result keeps the CPU histogram, median and sigma order", 
   append_band_result(first_band, {"I", "first"}, 2.F, true, result);
 
   CHECK(result.detections.size() == 0);
-  CHECK_THAT(result.histograms[0], Equals(std::vector<long>{1, 2}));
-  CHECK_THAT(result.histograms[1], Equals(std::vector<long>{3, 4}));
-  CHECK_THAT(result.histograms[2], Equals(std::vector<long>{5, 6}));
+  CHECK_THAT(result.histograms[0], Equals(std::vector<std::int64_t>{1, 2}));
+  CHECK_THAT(result.histograms[1], Equals(std::vector<std::int64_t>{3, 4}));
+  CHECK_THAT(result.histograms[2], Equals(std::vector<std::int64_t>{5, 6}));
   CHECK_THAT(result.median_noises, Equals(std::vector<double>{20.0, 10.0}));
   REQUIRE(result.min_sigma.has_value() == true);
   REQUIRE(result.max_sigma.has_value() == true);

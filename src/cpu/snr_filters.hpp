@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstdint>
 #include <cstddef>
 #include <span>
 
@@ -35,6 +36,6 @@ using common::SnrFilterSummary;
 SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const float> noise_map,
                                  std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
                                  const SnrFilterParams &params, std::span<float> out_snr, std::span<bool> image_mask,
-                                 std::array<std::span<long>, 3> histograms);
+                                 std::array<std::span<std::int64_t>, 3> histograms);
 
 } // namespace breifast::plane_lot::detail

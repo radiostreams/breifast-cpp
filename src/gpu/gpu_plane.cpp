@@ -30,7 +30,7 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
   {
     result.histograms[i].resize(histograms[i]->size());
     std::transform(histograms[i]->begin(), histograms[i]->end(), result.histograms[i].begin(),
-                   [](const unsigned long long value) { return static_cast<long>(value); });
+                   [](const unsigned long long value) { return static_cast<std::int64_t>(value); });
   }
   result.median_noises.push_back(band.median_noise);
   if (band.min_sigma < std::numeric_limits<float>::infinity())

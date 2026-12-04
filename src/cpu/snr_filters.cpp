@@ -14,7 +14,7 @@ namespace breifast::plane_lot::detail
 SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const float> noise_map,
                                  std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
                                  const SnrFilterParams &params, std::span<float> out_snr, std::span<bool> image_mask,
-                                 std::array<std::span<long>, 3> histograms)
+                                 std::array<std::span<std::int64_t>, 3> histograms)
 {
   const size_t n_pixels = plane.size();
   assert(noise_map.size() == n_pixels && out_snr.size() == n_pixels && image_mask.size() == n_pixels);
@@ -79,7 +79,7 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
                           bin_index < xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin));
     alignas(64) int32_t bins[xsimd::batch<float>::size];
     xsimd::batch_cast<int32_t>(bin_index).store_aligned(bins);
-    const auto add_to_histogram = [&](std::span<long> histogram, const xsimd::batch_bool<float> &mask)
+    const auto add_to_histogram = [&](std::span<std::int64_t> histogram, const xsimd::batch_bool<float> &mask)
     {
       for (auto bits = (mask && in_range).mask(); bits != 0; bits &= bits - 1)
       {

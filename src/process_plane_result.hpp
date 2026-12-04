@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -37,7 +38,7 @@ struct ProcessPlaneResult
   DetectionArrays detections;
   std::optional<float> min_sigma;
   std::optional<float> max_sigma;
-  std::array<std::vector<long>, 3> histograms;
+  std::array<std::vector<std::int64_t>, 3> histograms;
   std::vector<double> median_noises;
   std::optional<SpectralVarianceStats> variance_stats;
 };

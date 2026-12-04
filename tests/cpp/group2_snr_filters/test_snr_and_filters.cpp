@@ -99,7 +99,7 @@ struct Outputs
   SnrFilterSummary summary;
   std::vector<float> snr;
   std::string mask; // one '0' or '1' per pixel
-  std::array<std::vector<long>, 3> histograms;
+  std::array<std::vector<std::int64_t>, 3> histograms;
 };
 
 /**
@@ -129,7 +129,7 @@ std::vector<float> band_1_2_mean(const std::vector<float> &cube)
  * \param plane_values       the plane
  * \return the outputs of the call: summary, snr, final mask and histograms
  */
-Outputs run_snr_and_filters(float snr_prefill, long histogram_prefill, const std::string &accepted = accept,
+Outputs run_snr_and_filters(float snr_prefill, std::int64_t histogram_prefill, const std::string &accepted = accept,
                             const std::vector<float> &plane_values = plane)
 {
   SnrFilterParams params;
@@ -180,7 +180,7 @@ TEST_CASE("snr_and_filters matches a seeded-random 37-pixel plane with every sta
     -0.168917626F,
   };
   const std::string expected_mask = "0100000000000000011001000000001000010";
-  const std::array<std::vector<long>, 3> expected_histograms = {{
+  const std::array<std::vector<std::int64_t>, 3> expected_histograms = {{
       {0, 0, 3, 3, 7, 8, 7, 1, 0, 1},
       {0, 0, 3, 3, 0, 1, 7, 1, 0, 1},
       {0, 0, 2, 3, 0, 0, 6, 1, 0, 1},
@@ -234,7 +234,7 @@ TEST_CASE("snr_and_filters returns the empty summary and leaves the histograms w
   CHECK_THAT(out.mask, Equals(std::string(n_pixels, '0')));
   for (const auto &histogram : out.histograms)
   {
-    CHECK_THAT(histogram, Equals(std::vector<long>(2 * max_sigma_bin, 5)));
+    CHECK_THAT(histogram, Equals(std::vector<std::int64_t>(2 * max_sigma_bin, 5)));
   }
 }
 
@@ -255,7 +255,7 @@ TEST_CASE("snr_and_filters leaves a NaN SNR out of the mask, the histograms and 
   CHECK(out.mask[35] == '0');
   for (size_t i_histogram = 0; i_histogram < 3; ++i_histogram)
   {
-    std::vector<long> expected = reference.histograms[i_histogram];
+    std::vector<std::int64_t> expected = reference.histograms[i_histogram];
     REQUIRE(expected[9] == 1);
     REQUIRE(expected[7] == 1);
     expected[9] = 0;

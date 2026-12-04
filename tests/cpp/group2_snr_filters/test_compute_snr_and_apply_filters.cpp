@@ -338,7 +338,7 @@ TEST_CASE("compute_snr_and_apply_filters bins snr into histogram_detail-gated bu
   // -3.0 -> bin 0 (lower boundary).       -0.5 -> bin 2.        0.5 -> bin 3.
   //  2.5 -> bin 5 (normal top bin).        3.7 -> floor(6.7)=6 == 2*max_sigma_bin: clamped into bin 5.
   //  4.5 -> floor(7.5)=7, >= 6: dropped (only the exact ==2*max_sigma_bin case clamps).
-  const std::vector<long> expected_histogram = {1, 0, 1, 1, 0, 2};
+  const std::vector<std::int64_t> expected_histogram = {1, 0, 1, 1, 0, 2};
   REQUIRE(result.histograms[0].size() == 6);
   REQUIRE(result.histograms[1].size() == 6);
   REQUIRE(result.histograms[2].size() == 6);

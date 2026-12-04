@@ -88,8 +88,8 @@ void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtenso
   const auto summary = plane_lot::detail::snr_and_filters(
       {plane.data(), plane.size()}, {noise_map.data(), noise_map.size()}, snr_cutoff_plane, flux_cutoff_plane, params,
       {scratch.snr.data(), scratch.snr.size()}, {image_mask.data(), image_mask.size()},
-      {std::span<long>(scratch.histograms[0]), std::span<long>(scratch.histograms[1]),
-       std::span<long>(scratch.histograms[2])});
+      {std::span<std::int64_t>(scratch.histograms[0]), std::span<std::int64_t>(scratch.histograms[1]),
+       std::span<std::int64_t>(scratch.histograms[2])});
 
   result.histograms = scratch.histograms;
   if (summary.min_sigma < std::numeric_limits<float>::infinity())
@@ -653,7 +653,7 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
 common::SnrFilterSummary spectron_snr_stage(ProcessBandScratch &scratch, const SpectronConfig &config,
                                             const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
                                             std::span<const bool> usable, float median_noise, float threshold,
-                                            std::array<std::span<long>, 3> histograms)
+                                            std::array<std::span<std::int64_t>, 3> histograms)
 {
   const size_t n_pixels = scratch.plane.size();
 
@@ -1169,7 +1169,7 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   out.last_mednoise = noise.median;
 
   // the histograms the detail level asks for, created by the first slice that reaches them
-  std::array<std::span<long>, 3> histograms;
+  std::array<std::span<std::int64_t>, 3> histograms;
   for (size_t level = 0; level < 3; ++level)
   {
     if (config.histogram_detail > (level == 2 ? 0 : 1))

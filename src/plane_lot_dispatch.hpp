@@ -406,7 +406,7 @@ struct SpectronPlaneResult
 
   bool any_minsig = false;
   double minsig = 0., maxsig = 0.;
-  std::optional<std::vector<long>> hist[3];
+  std::optional<std::vector<std::int64_t>> hist[3];
   std::vector<double> mednoises;
   double last_mednoise = 0.; ///< the `mednoise` the detection table divides by (the last band's)
 
@@ -486,7 +486,7 @@ struct ProcessBandScratch
   std::vector<double> column_accumulators;
   std::vector<std::int64_t> column_counts;
   xt::xtensor<float, 2> snr;
-  std::array<std::vector<long>, 3> histograms;
+  std::array<std::vector<std::int64_t>, 3> histograms;
   xt::xtensor<float, 2> windows_sums;
   xt::xtensor<float, 2> plane;
   std::vector<float> median_scratch;
