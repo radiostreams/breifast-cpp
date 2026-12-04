@@ -34,7 +34,14 @@ std::vector<PlaneResult> process_lot(const Config &config, LotInputs &lot, int n
     in.cube_u = plane.cube_u;
     in.cube_u_band_stride = plane.cube_u_band_stride;
 
-    process_plane(config, in, results[index]);
+    if (config.use_port)
+    {
+      process_plane(config, in, results[index]);
+    }
+    else
+    {
+      breifast::process_spectron_plane(config, in, results[index]);
+    }
   };
 
   numa_parallel_for(lot.planes.size(), num_threads,

@@ -448,7 +448,14 @@ py::dict process_plane_spectron(const Config &config, py::array cube, long stoke
         in.cube_u_band_stride = ny * nx;
       }
     }
-    process_plane(config, in, out);
+    if (config.use_port)
+    {
+      process_plane(config, in, out);
+    }
+    else
+    {
+      breifast::process_spectron_plane(config, in, out);
+    }
     if (cube_strided) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
       scatter_planes<float>(slot_buf.data(), nfreq, slot, sb, sy, sx, ny, nx);
   }
@@ -680,7 +687,8 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("dip_x", &Config::dip_x)
       .def_readwrite("dip_y", &Config::dip_y)
       .def_readwrite("dip_flux", &Config::dip_flux)
-      .def_readwrite("dipole_radius", &Config::dipole_radius);
+      .def_readwrite("dipole_radius", &Config::dipole_radius)
+      .def_readwrite("use_port", &Config::use_port);
 
   m.def("process_plane_spectron", &breifast::spectron::process_plane_spectron, py::arg("config"), py::arg("cube"),
         py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"),

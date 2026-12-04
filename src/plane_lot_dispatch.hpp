@@ -32,9 +32,10 @@
 #include <xtensor/views/xview.hpp>
 
 #include "cpu/beam_kernel.hpp"
+#include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"
-#include "detection_arrays.hpp"
 #include "cpu/scalar_reductions.hpp"
+#include "detection_arrays.hpp"
 #include "host_memory.hpp"
 #include "process_plane_result.hpp"
 
@@ -327,6 +328,8 @@ struct SpectronConfig
 
   std::vector<double> dip_x, dip_y, dip_flux; ///< empty: no dipole test
   double dipole_radius = 0.;
+
+  bool use_port = true; ///< temporary: run the port in src/spectron (true) or process_spectron_plane (false)
 };
 
 /**
@@ -345,7 +348,8 @@ struct SpectronPlaneInputs
   std::vector<float> chanwidth;      ///< nfreq
   BandArray<uint8_t> accept_mask;    ///< (nfreq, ny, nx)
   BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
-  BandArray<float> snr_cutoff, flux_cutoff;
+  BandArray<float> snr_cutoff;
+  BandArray<float> flux_cutoff;
 
   // 2D noise terms, float32
   const float *selfnoise_offset = nullptr;
@@ -410,12 +414,45 @@ struct SpectronPlaneResult
       localnoise, boost;
 
   /**
+   * \brief One detection, as spectron_measure_island() measures it.
+   */
+  struct Detection
+  {
+    long y = 0;                      ///< row of the peak pixel
+    long x = 0;                      ///< column of the peak pixel
+    long size = 0;                   ///< number of pixels of the island
+    bool flooded = false;            ///< kept in a flooded cell under flood_cell_hard
+    std::string band;                ///< label of the band slice
+    float flux = 0.F;                ///< plane value at the peak
+    double abs_snr = 0.;             ///< |snr| at the peak
+    float snr_extended_box = 0.F;    ///< flux / (donut extreme / max_to_std_ratio)
+    float snr_donut_rms = 0.F;       ///< flux / donut stddev
+    float snr_donut_lmad = 0.F;      ///< flux / donut lmad
+    float snr_global_mad = 0.F;      ///< flux / global MAD noise
+    float noise_ratio = 0.F;         ///< noise map / base noise at the peak
+    float local_noise = 0.F;         ///< max noise over the island
+    float selfnoise = 0.F;           ///< raw selfnoise at the peak
+    float boost = 0.F;               ///< flux boost against the baseline image, 0 without one
+    float beam_chi2 = 0.F;           ///< reduced chi2 of the beam fit, 0 without beam_size
+    plane_lot::detail::PsfShape psf; ///< NaNs without beam_size
+    islands::DipoleMeasure dipole;   ///< the defaults without the dipole test
+  };
+
+  /**
+   * \brief Appends `detection` to the detection columns, and counts it in flood_tagged when it is flooded.
+   *
+   * \param detection  the detection to append
+   */
+  void add(const Detection &detection);
+
+  /**
    * \brief The peak of an island above the nominal threshold.
    */
   struct NominalPeak
   {
     double abs_snr; ///< |snr| at the peak
-    size_t y, x;    ///< the peak pixel, the first in raster order (the tail calibration counts distinct positions)
+    size_t y;       ///< row of the peak pixel, the first in raster order (the tail calibration counts distinct positions)
+    size_t x;       ///< column of the peak pixel
   };
   /**
    * \brief Nominal-threshold islands, by band label: one peak per island, in label order.
@@ -423,7 +460,11 @@ struct SpectronPlaneResult
   std::vector<std::pair<std::string, std::vector<NominalPeak>>> nominal_peaks;
 
   // counters the caller adds to its own
-  long flood_dropped_islands = 0, flood_dropped_cells = 0, edge_dropped = 0, rms_dropped = 0, flood_tagged = 0;
+  long flood_dropped_islands = 0;
+  long flood_dropped_cells = 0;
+  long edge_dropped = 0;
+  long rms_dropped = 0;
+  long flood_tagged = 0;
 
   // spectral variance (nfreq > 1)
   bool has_variance = false;
@@ -450,6 +491,14 @@ struct ProcessBandScratch
   xt::xtensor<float, 2> stamp;
   xt::xtensor<float, 2> beam_stamp;
   islands::IslandLabels islands;
+  std::vector<double> band_mean;              ///< band means of the spectron path: mean image, cutoff maps
+  std::vector<float> snr_cutoff;              ///< a spectron slice's SNR cutoff map, averaged over its usable bands
+  std::vector<float> flux_cutoff;             ///< a spectron slice's flux cutoff map, averaged over its usable bands
+  xt::xtensor<bool, 2> nominal_mask;          ///< a spectron slice's pixels above the nominal threshold
+  xt::xtensor<float, 2> beam_kernel;          ///< a spectron slice's beam kernel
+  xt::xtensor<float, 2> psf_stamp;            ///< stamp of a spectron detection's PSF-shape measurement
+  std::vector<long> psf_distance;             ///< workspace of stamp_psf_shape()
+  std::vector<double> band_iv;                ///< a spectron single-band slice's inverse variance, for pb_ivar
 };
 
 /**
@@ -614,4 +663,17 @@ inline std::vector<ProcessPlaneResult> run_lot_core(LotBatch &lot, const PlaneCo
 {
   return run_batch_core(lot.planes, lot.groups, config, num_threads);
 }
+
+/**
+ * \brief Processes one (interval, Stokes) plane on the spectron path: every band slice, its detections, and the
+ *        plane's spectral-variance moments.
+ *
+ * Starts where the plane's cube slots are loaded and the plane is gated in. Forms Stokes P first when `in.cube_u` is
+ * set. Runs the band slices in reverse, as procres does.
+ *
+ * \param config  the run's settings
+ * \param in      the plane's inputs; [in,out] the cube slots and, when set, the run's accumulators are modified
+ * \param out     [out] the plane's result
+ */
+void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out);
 } // namespace breifast
