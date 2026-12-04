@@ -187,6 +187,35 @@ TEST_CASE("spectral_variance_moments adds the plane into the run's accumulators"
   CHECK_THAT(band_counts, Equals(std::vector<std::int64_t>{1, 1, 0}));
 }
 
+TEST_CASE("spectral_variance_moments writes the squares of every channel, the skipped one included, and the same sums",
+          "[spectral_variance_moments]")
+{
+  // Channel 1 is skipped and all NaN: its squares are NaN, and the sums stay those of channels 0, 2 and 3.
+  const auto cube = make_cube();
+  const auto expected = run_spectral_variance_moments(channel_flags);
+  Sums sums{std::vector<float>(n_pixels), std::vector<float>(n_pixels), std::vector<float>(n_pixels)};
+  std::vector<float> band_squares(n_channels * n_pixels, -1.F);
+
+  spectral_variance_moments(cube, n_pixels, channel_flags, n_pixels, sums.sum2, sums.sum3, sums.sum4, std::nullopt,
+                            band_squares);
+
+  for (size_t i = 0; i < cube.size(); ++i)
+  {
+    INFO("i=" << i);
+    if (std::isnan(cube[i]))
+    {
+      CHECK(std::isnan(band_squares[i]));
+    }
+    else
+    {
+      CHECK(band_squares[i] == cube[i] * cube[i]);
+    }
+  }
+  CHECK_THAT(sums.sum2, Equals(expected.sum2));
+  CHECK_THAT(sums.sum3, Equals(expected.sum3));
+  CHECK_THAT(sums.sum4, Equals(expected.sum4));
+}
+
 TEST_CASE("spectral_variance_moments reads the channels cube_stride apart and never the gaps between them",
           "[spectral_variance_moments]")
 {

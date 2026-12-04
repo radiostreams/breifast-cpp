@@ -154,9 +154,12 @@ struct VarianceAccumulators
  * \param out_sum3          [out] `[n_pixels]` sums of the cubes
  * \param out_sum4          [out] `[n_pixels]` sums of the fourth powers
  * \param accumulators      [in,out] the run's accumulators to add the plane into (spectron), or nullopt
+ * \param out_band_squares  [out] `[n_channels, n_pixels]` v^2 of every channel, the skipped ones included (they are
+ *                          then read for it), or empty to skip
  */
 void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
                                std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
                                std::span<float> out_sum3, std::span<float> out_sum4,
-                               const std::optional<VarianceAccumulators> &accumulators = std::nullopt);
+                               const std::optional<VarianceAccumulators> &accumulators = std::nullopt,
+                               std::span<float> out_band_squares = {});
 } // namespace breifast::plane_lot::detail

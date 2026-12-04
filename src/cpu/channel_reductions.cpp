@@ -234,11 +234,14 @@ void band_model_coefficients(std::span<const float> weights, std::span<const boo
 void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
                                std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
                                std::span<float> out_sum3, std::span<float> out_sum4,
-                               const std::optional<VarianceAccumulators> &accumulators)
+                               const std::optional<VarianceAccumulators> &accumulators,
+                               std::span<float> out_band_squares)
 {
   const size_t n_channels = nonzero_channels.size();
   assert(holds_channels(cube.size(), cube_stride, n_channels, n_pixels));
   assert(out_sum2.size() == n_pixels && out_sum3.size() == n_pixels && out_sum4.size() == n_pixels);
+  assert(out_band_squares.empty() || out_band_squares.size() == n_channels * n_pixels);
+  const bool write_band_squares = !out_band_squares.empty();
 
   std::fill(out_sum2.begin(), out_sum2.end(), 0.F);
   std::fill(out_sum3.begin(), out_sum3.end(), 0.F);
@@ -275,8 +278,17 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
   for (size_t i_channel = 0; i_channel < n_channels; ++i_channel)
   {
     const float *__restrict local_cube_ptr = cube_ptr + i_channel * cube_stride;
+    float *const band_squares_ptr = write_band_squares ? out_band_squares.data() + i_channel * n_pixels : nullptr;
     if (!nonzero_channels[i_channel])
     {
+      // a skipped channel is read only for its squares
+      if (write_band_squares)
+      {
+        for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+        {
+          band_squares_ptr[i_pixel] = local_cube_ptr[i_pixel] * local_cube_ptr[i_pixel];
+        }
+      }
       continue;
     }
 #pragma GCC ivdep
@@ -289,6 +301,10 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
       sum_pow2_ptr[i_pixel] += value2;
       sum_pow3_ptr[i_pixel] += value3;
       sum_pow4_ptr[i_pixel] += value4;
+      if (write_band_squares)
+      {
+        band_squares_ptr[i_pixel] = value2;
+      }
 
       if (accumulators.has_value())
       {
