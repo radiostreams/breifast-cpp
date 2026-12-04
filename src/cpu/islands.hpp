@@ -113,7 +113,7 @@ void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLa
  * \return the number of flooded cells
  */
 size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
-                              size_t cell_max, std::span<std::int32_t> out_cell_counts);
+                              std::int32_t cell_max, std::span<std::int32_t> out_cell_counts);
 
 /**
  * \brief What the local flood cap does with one island.
@@ -137,7 +137,7 @@ enum class FloodStatus : std::uint8_t
  * \return the island's status
  */
 FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
-                                size_t n_x, size_t cell_size, size_t cell_max, size_t cell_hard);
+                                size_t n_x, size_t cell_size, std::int32_t cell_max, std::int32_t cell_hard);
 
 /**
  * \brief Whether the island's peak lies less than `margin` pixels from the border of the plane.

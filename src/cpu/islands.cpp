@@ -205,7 +205,7 @@ void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLa
 }
 
 size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
-                              size_t cell_max, std::span<std::int32_t> out_cell_counts)
+                              std::int32_t cell_max, std::span<std::int32_t> out_cell_counts)
 {
   assert(cell_size > 0);
   const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
@@ -218,19 +218,19 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
     assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < out_cell_counts.size());
     ++out_cell_counts[cell_y * n_cells_x + cell_x];
   }
-  return static_cast<size_t>(std::ranges::count_if(out_cell_counts, [&](std::int32_t count)
-                                                   { return static_cast<size_t>(count) > cell_max; }));
+  return static_cast<size_t>(
+      std::ranges::count_if(out_cell_counts, [&](std::int32_t count) { return count > cell_max; }));
 }
 
 FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
-                                size_t n_x, size_t cell_size, size_t cell_max, size_t cell_hard)
+                                size_t n_x, size_t cell_size, std::int32_t cell_max, std::int32_t cell_hard)
 {
   assert(cell_size > 0);
   const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
   const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
   const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
   assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < cell_counts.size());
-  const auto count = static_cast<size_t>(cell_counts[cell_y * n_cells_x + cell_x]);
+  const std::int32_t count = cell_counts[cell_y * n_cells_x + cell_x];
   if (count <= cell_max)
   {
     return FloodStatus::clear;

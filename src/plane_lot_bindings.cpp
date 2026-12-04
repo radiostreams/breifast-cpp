@@ -433,11 +433,11 @@ void check_config(const SpectronConfig &config)
     throw std::invalid_argument(where("config") + ": ny * nx must be between 1 and 2^31 - 1 pixels");
   }
   if (config.boxsize < 0 || config.inner_boxsize < 0 || config.edge_margin < 0 || config.fixed_halfsize < 0 ||
-      config.flood_cell_size < 0)
+      config.flood_cell_size < 0 || config.flood_cell_max < 0 || config.flood_cell_hard < 0)
   {
     throw std::invalid_argument(where("config") +
-                                ": boxsize, inner_boxsize, edge_margin, fixed_halfsize and flood_cell_size must be "
-                                "non-negative");
+                                ": boxsize, inner_boxsize, edge_margin, fixed_halfsize, flood_cell_size, "
+                                "flood_cell_max and flood_cell_hard must be non-negative");
   }
 }
 

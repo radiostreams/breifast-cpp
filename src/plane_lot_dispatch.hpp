@@ -320,9 +320,9 @@ struct SpectronConfig
   bool nominal_peaks = false; ///< flood_rate_early_planes and flood_rate_max
   double threshold = 6.;       ///< the nominal detection threshold (tail calibration counts islands above it)
 
-  long flood_cell_max = 0;
+  std::int32_t flood_cell_max = 0;
   std::int32_t flood_cell_size = 0;
-  long flood_cell_hard = 0;
+  std::int32_t flood_cell_hard = 0;
   std::int32_t edge_margin = 0;
   double min_sigma_rms = 0.;
 

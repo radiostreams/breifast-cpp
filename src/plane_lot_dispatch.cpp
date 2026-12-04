@@ -746,8 +746,8 @@ std::vector<std::int32_t> spectron_detection_islands(ProcessBandScratch &scratch
     const auto n_y = static_cast<size_t>(config.ny);
     const auto n_x = static_cast<size_t>(config.nx);
     cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
-    out.flood_dropped_cells += static_cast<long>(islands::count_islands_per_cell(
-        peaks, n_x, cell_size, static_cast<size_t>(config.flood_cell_max), cell_counts));
+    out.flood_dropped_cells +=
+        static_cast<long>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
   }
   return cell_counts;
 }
@@ -808,9 +808,9 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
 
   if (!cell_counts.empty())
   {
-    const auto status = islands::island_flood_status(
-        peak, cell_counts, n_x, static_cast<size_t>(config.flood_cell_size),
-        static_cast<size_t>(config.flood_cell_max), static_cast<size_t>(config.flood_cell_hard));
+    const auto status =
+        islands::island_flood_status(peak, cell_counts, n_x, static_cast<size_t>(config.flood_cell_size),
+                                     config.flood_cell_max, config.flood_cell_hard);
     if (status == islands::FloodStatus::dropped)
     {
       ++out.flood_dropped_islands;

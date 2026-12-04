@@ -360,7 +360,7 @@ TEST_CASE("island_flood_status keeps the islands of a clear cell, tags or drops 
   std::vector<std::int32_t> counts(n_cells, 0);
   count_islands_per_cell(peaks, cells_n_x, cell_size, 2, counts);
 
-  const auto status = [&](size_t i, size_t cell_hard)
+  const auto status = [&](size_t i, std::int32_t cell_hard)
   { return island_flood_status(peaks[i], counts, cells_n_x, cell_size, 2, cell_hard); };
 
   CHECK(status(3, 0) == FloodStatus::clear);   // 1 island <= cell_max
