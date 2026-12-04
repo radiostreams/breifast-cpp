@@ -403,7 +403,7 @@ struct SpectronPlaneResult
 {
   bool returned_early = false; ///< no usable band: process_plane returned before the band loop
   std::vector<uint8_t> usable;
-  long live_without_finite = 0;
+  std::int32_t live_without_finite = 0;
 
   bool any_minsig = false;
   double minsig = 0., maxsig = 0.;
@@ -465,11 +465,11 @@ struct SpectronPlaneResult
   std::vector<std::pair<std::string, std::vector<NominalPeak>>> nominal_peaks;
 
   // counters the caller adds to its own
-  long flood_dropped_islands = 0;
-  long flood_dropped_cells = 0;
-  long edge_dropped = 0;
-  long rms_dropped = 0;
-  long flood_tagged = 0;
+  std::int32_t flood_dropped_islands = 0;
+  std::int32_t flood_dropped_cells = 0;
+  std::int32_t edge_dropped = 0;
+  std::int32_t rms_dropped = 0;
+  std::int32_t flood_tagged = 0;
 
   // spectral variance (nfreq > 1)
   bool has_variance = false;

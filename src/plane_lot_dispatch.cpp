@@ -748,7 +748,7 @@ std::vector<std::int32_t> spectron_detection_islands(ProcessBandScratch &scratch
     const auto n_x = static_cast<size_t>(config.nx);
     cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
     out.flood_dropped_cells +=
-        static_cast<long>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
+        static_cast<std::int32_t>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
   }
   return cell_counts;
 }
