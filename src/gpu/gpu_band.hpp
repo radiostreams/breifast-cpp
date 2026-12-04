@@ -47,8 +47,8 @@ struct GpuPlaneInput
 
   std::int32_t boxsize = 0;
   std::int32_t inner_boxsize = 0;
-  long histogram_detail = 0;
-  long max_sigma_bin = 0;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 0;
 
   float ddenoise_scaling_factor = 1.F;
   float reject_noise_threshold = 0.F;

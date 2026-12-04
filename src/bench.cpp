@@ -121,8 +121,8 @@ PlaneConfig load_config(const nlohmann::json &m, const std::string &base_dir)
   config.ddenoise_scaling_factor = m.at("ddenoise_scaling_factor").get<float>();
   config.full_bandwidth = m.at("full_bandwidth").get<float>();
   config.reject_noise_threshold = m.at("reject_noise_threshold").get<float>();
-  config.histogram_detail = m.at("histogram_detail").get<long>();
-  config.max_sigma_bin = m.at("max_sigma_bin").get<long>();
+  config.histogram_detail = m.at("histogram_detail").get<std::int32_t>();
+  config.max_sigma_bin = m.at("max_sigma_bin").get<std::int32_t>();
   config.threshold = m.at("threshold").get<float>();
   config.save_stat_cubes = m.at("save_stat_cubes").get<bool>();
   config.beam_size_enabled = m.at("beam_size_enabled").get<bool>();

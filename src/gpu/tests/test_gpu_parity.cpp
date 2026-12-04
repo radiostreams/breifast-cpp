@@ -32,7 +32,7 @@ struct Fixture
   PlaneConfig config;
 };
 
-Fixture make_fixture(const bool use_rms, const long histogram_detail)
+Fixture make_fixture(const bool use_rms, const std::int32_t histogram_detail)
 {
   Fixture fixture;
   fixture.item.stokes_cube.resize({n_channels, n_y, n_x});

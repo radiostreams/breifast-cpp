@@ -134,7 +134,7 @@ Outputs run_snr_and_filters(float snr_prefill, std::int64_t histogram_prefill, c
 {
   SnrFilterParams params;
   params.median_noise = 1.F;
-  params.max_sigma_bin = static_cast<long>(max_sigma_bin);
+  params.max_sigma_bin = static_cast<std::int32_t>(max_sigma_bin);
   params.histogram_detail = 2;
   params.reject_noise_threshold = 1.2F;
   params.threshold = 1.F;

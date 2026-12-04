@@ -360,7 +360,7 @@ TEST_CASE("compute_snr_and_apply_filters gates histogram0/1 on histogram_detail>
   const PlaneBatchGroup group;
   const BandSlice band{.start = 0, .stop = 1};
 
-  const auto run_with_detail = [&](const long detail)
+  const auto run_with_detail = [&](const std::int32_t detail)
   {
     auto image_mask = make_mask({{true}});
     PlaneConfig config;

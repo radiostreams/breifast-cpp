@@ -110,8 +110,8 @@ public:
   float ddenoise_scaling_factor = 1.f;
   float full_bandwidth = 0.f;
   float reject_noise_threshold = 0.f;
-  long histogram_detail = 0;
-  long max_sigma_bin = 200;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 200;
   float threshold = 0.f;
   bool save_stat_cubes = false;
   bool beam_size_enabled = false;
@@ -315,8 +315,8 @@ struct SpectronConfig
   double ddenoise_scaling_factor = 0.;
   float full_bandwidth = 0.F;
   double reject_noise_threshold = 0.;
-  long histogram_detail = 0;
-  long max_sigma_bin = 200;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 200;
   bool skip_detection = false;
   bool nominal_peaks = false; ///< flood_rate_early_planes and flood_rate_max
   double threshold = 6.;       ///< the nominal detection threshold (tail calibration counts islands above it)

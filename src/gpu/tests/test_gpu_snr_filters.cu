@@ -109,7 +109,7 @@ SnrFilterParams default_params()
   params.inv_band_size = 0.5F;
   params.band_start = 1;
   params.band_stop = 3;
-  params.max_sigma_bin = static_cast<long>(max_sigma_bin);
+  params.max_sigma_bin = static_cast<std::int32_t>(max_sigma_bin);
   params.histogram_detail = 2;
   params.reject_noise_threshold = 1.2F;
   params.threshold = 1.F;
