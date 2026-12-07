@@ -175,6 +175,9 @@ endif
 # static one -static-libstdc++ appends: name the archive here, after every other library that needs it, or the module
 # loads the system libstdc++ and needs its GLIBCXX version on the deployment hosts.
 ext_link_args += ['-l:libstdc++.a']
+# Keeps the static libstdc++ symbols out of the module's dynamic table: exported, its GNU_UNIQUE locale facet ids bind
+# to the libstdc++.so.6 numpy loads, while the rest of the locale stays in the module's copy
+ext_link_args += ['-Wl,--exclude-libs,ALL']
 
 ext_module = py.extension_module(
   'breifast_helpers',
