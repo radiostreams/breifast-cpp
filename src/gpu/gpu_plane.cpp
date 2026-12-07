@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
-#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
 
+#include "common/check.hpp"
 #include "gpu_band.hpp"
 #include "gpu_plane.hpp"
 
@@ -22,7 +24,7 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
                         bool use_rms_noise_estimator, breifast::ProcessPlaneResult &result)
 {
   const NvtxRange range{"append detections"};
-  assert(max_to_std_ratio >= 0.F);
+  BREIFAST_CHECK(max_to_std_ratio >= 0.F, "the max to std ratio is not negative");
 
   const std::array<const std::vector<unsigned long long> *, 3> histograms{&band.histogram0, &band.histogram1,
                                                                           &band.histogram2};
@@ -30,7 +32,7 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
   {
     result.histograms[i].resize(histograms[i]->size());
     std::transform(histograms[i]->begin(), histograms[i]->end(), result.histograms[i].begin(),
-                   [](const unsigned long long value) { return static_cast<long>(value); });
+                   [](const unsigned long long value) { return static_cast<std::int64_t>(value); });
   }
   result.median_noises.push_back(band.median_noise);
   if (band.min_sigma < std::numeric_limits<float>::infinity())
@@ -41,7 +43,9 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
 
   const size_t count = band.label_count;
   const auto &islands = band.islands;
-  assert(std::apply([count](const auto &...column) { return ((column.size() >= count) && ...); }, islands.tie()));
+  BREIFAST_CHECK(
+      std::apply([count](const auto &...column) { return ((column.size() >= count) && ...); }, islands.tie()),
+      "every island column holds the island count");
 
   auto &detections = result.detections;
   detections.reserve(detections.size() + count);
@@ -54,8 +58,8 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
     const float noisemap0_at_peak =
         use_rms_noise_estimator ? std::max(islands.rms_at_peak[j], band.rms_floor) : band.global_mad;
 
-    detections.add(islands.peak_y[j], islands.peak_x[j], static_cast<long>(islands.island_size[j]), labels.stokes_label,
-                   labels.band_label, flux, islands.peak_local_noise[j],
+    detections.add(islands.peak_y[j], islands.peak_x[j], static_cast<std::int64_t>(islands.island_size[j]),
+                   labels.stokes_label, labels.band_label, flux, islands.peak_local_noise[j],
                    islands.peak_local_noise[j] / band.median_noise, islands.peak_value[j],
                    rms != 0.F ? flux / rms : 0.F, adjacent_noise != 0.F ? flux / adjacent_noise : 0.F,
                    lmad != 0.F ? flux / lmad : 0.F, flux / band.global_mad, islands.selfnoise_at_peak[j],
@@ -65,33 +69,57 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
 
 namespace
 {
-/// Sum of a (2 * halfsize + 1)^2 beam kernel, with the same xtensor expression as the CPU stamp_beam_chi2, so that both
-/// backends divide by the same float.
-float beam_kernel_sum(const float *kernel, long halfsize)
+/**
+ * \brief Sum of a (2 * halfsize + 1)^2 beam kernel.
+ *
+ * Computed with the same xtensor expression as the CPU stamp_beam_chi2, so that both backends divide by the same float.
+ *
+ * \param kernel    host array of (2 * halfsize + 1)^2 floats
+ * \param halfsize  half side of the kernel
+ * \return the sum of the kernel
+ */
+float beam_kernel_sum(const float *kernel, std::int32_t halfsize)
 {
   const auto side = static_cast<std::size_t>(2 * halfsize + 1);
   return xt::sum(xt::adapt(kernel, side * side, xt::no_ownership(), std::array<std::size_t, 2>{side, side}))();
 }
 
-/// Copies `array` into `buffer` on `stream`, growing it if needed, and returns the device pointer.
-template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const Array &array, cudaStream_t stream)
+/**
+ * \brief Copies `array` into `buffer`, growing it if needed, and returns the device pointer.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy
+ * \return the device pointer of `buffer`
+ */
+template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const Array &array)
 {
   buffer.assign(array.data(), array.size());
   return buffer.data();
 }
 
-/// Same for an optional input: null when it is absent.
-template <typename T, typename Array>
-T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array, cudaStream_t stream)
+/**
+ * \brief Same for an optional input: null when it is absent.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy, when there is one
+ * \return the device pointer of `buffer`, or null when `array` is absent
+ */
+template <typename T, typename Array> T *upload(DeviceVector<T> &buffer, const std::optional<Array> &array)
 {
-  return array ? upload(buffer, *array, stream) : nullptr;
+  return array ? upload(buffer, *array) : nullptr;
 }
 
-/// `upload`, but an absent optional input empties the buffer: its data() is then null, so that a buffer kept from an
-/// earlier call never passes for this call's input.
+/**
+ * \brief `upload`, but an absent optional input empties the buffer.
+ *
+ * Its data() is then null, so that a buffer kept from an earlier call never passes for this call's input.
+ *
+ * \param buffer  [in,out] the device buffer to fill
+ * \param array   the host array to copy
+ */
 template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, const Array &array)
 {
-  upload(buffer, array, Stream::local_stream());
+  upload(buffer, array);
 }
 
 template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, const std::optional<Array> &array)
@@ -106,25 +134,31 @@ template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, co
   }
 }
 
-/// Spectral variance moments of the slot's cube, after the bands, as the CPU compute_spectral_variance_stats computes
-/// them: copied from the slot's buffers straight into the result.
+/**
+ * \brief Spectral variance moments of the slot's cube, after the bands.
+ *
+ * As the CPU compute_spectral_variance_stats computes them: copied from the slot's buffers straight into the result.
+ *
+ * \param slot   [in,out] the slot whose cube and buffers are used
+ * \param plane  the plane's device inputs
+ * \param item   the plane being processed
+ * \return the sums of the second, third and fourth powers, and the nonzero channels mask
+ */
 SpectralVarianceStats spectral_variance_stats(GpuSlot &slot, const GpuPlaneInput &plane, const PlaneBatchItem &item)
 {
-  assert(plane.n_channels <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
   const std::size_t n_pixels = plane.n_pixels();
-  const bool *const nonzero_channels =
-      upload(slot.inputs.nonzero_channels, item.nonzero_channels, Stream::local_stream());
+  const bool *const nonzero_channels = upload(slot.inputs.nonzero_channels, item.nonzero_channels);
   slot.sum_pow2.ensure(n_pixels);
   slot.sum_pow3.ensure(n_pixels);
   slot.sum_pow4.ensure(n_pixels);
   gpu_spectral_variance_moments(plane.cube, nonzero_channels, slot.sum_pow2, slot.sum_pow3, slot.sum_pow4, n_pixels,
-                                static_cast<int>(plane.n_channels), Stream::local_stream());
+                                plane.n_channels, Stream::local_stream());
 
   SpectralVarianceStats stats;
   for (auto [host, device] : {std::pair{&stats.sum_pow2, &slot.sum_pow2}, std::pair{&stats.sum_pow3, &slot.sum_pow3},
                               std::pair{&stats.sum_pow4, &slot.sum_pow4}})
   {
-    host->resize({plane.n_y, plane.n_x});
+    host->resize({static_cast<std::size_t>(plane.n_y), static_cast<std::size_t>(plane.n_x)});
     CHECK_GPU(cudaMemcpyAsync(host->data(), device->data(), n_pixels * sizeof(float), cudaMemcpyDeviceToHost,
                               Stream::local_stream()));
   }
@@ -180,13 +214,33 @@ void GpuSharedInputs::assign(std::span<const PlaneBatchGroup> batch_groups, cons
   }
 }
 
+std::size_t gpu_slot_bytes(const PlaneBatchItem &item, const PlaneConfig &config)
+{
+  const std::size_t n_channels = item.stokes_cube.shape(0);
+  const std::size_t n_pixels = item.stokes_cube.shape(1) * item.stokes_cube.shape(2);
+  // GpuPlaneBuffers: the cube, the weights and the nonzero channels
+  const std::size_t inputs = n_channels * (n_pixels * sizeof(float) + sizeof(float) + sizeof(bool));
+  // GpuBandWorkspace's plane, noise_map, snr and rms_map, and the slot's three moments
+  const std::size_t float_maps = 7 * n_pixels * sizeof(float);
+  // the labels and LabelScratch's root ranks
+  const std::size_t label_maps = 2 * n_pixels * sizeof(IslandLabel);
+  const std::size_t mask = n_pixels * sizeof(bool);
+  const std::size_t rms_scratch =
+      gpu_rms_noise_map_scratch_size(static_cast<std::int32_t>(item.stokes_cube.shape(1)),
+                                     static_cast<std::int32_t>(item.stokes_cube.shape(2)), config.boxsize) *
+      sizeof(double);
+  // GpuBandResult's three histograms
+  const std::size_t histograms = 3 * 2 * static_cast<std::size_t>(config.max_sigma_bin) * sizeof(unsigned long long);
+  return inputs + float_maps + label_maps + mask + rms_scratch + histograms;
+}
+
 ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &shared, const PlaneBatchItem &item,
                                      const PlaneConfig &config)
 {
   const NvtxRange range{"plane"};
-  const std::size_t n_channels = item.stokes_cube.shape(0);
-  const std::size_t n_y = item.stokes_cube.shape(1);
-  const std::size_t n_x = item.stokes_cube.shape(2);
+  const auto n_channels = static_cast<std::int32_t>(item.stokes_cube.shape(0));
+  const auto n_y = static_cast<std::int32_t>(item.stokes_cube.shape(1));
+  const auto n_x = static_cast<std::int32_t>(item.stokes_cube.shape(2));
 
   auto &inputs = slot.inputs;
   const auto &group_inputs = shared.groups[item.group_index];
@@ -194,8 +248,8 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
   {
     const NvtxRange upload_range{"upload"};
     return GpuPlaneInput{
-        .cube = upload(inputs.cube, item.stokes_cube, Stream::local_stream()),
-        .weights = upload(inputs.weights, item.weights, Stream::local_stream()),
+        .cube = upload(inputs.cube, item.stokes_cube),
+        .weights = upload(inputs.weights, item.weights),
         .mean_image = group_inputs.mean_image.data(),
         .selfnoise_offset = group_inputs.selfnoise_offset.data(),
         .selfnoise_raw = group_inputs.selfnoise_raw.data(),
@@ -232,12 +286,12 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
     const std::string band_name = "band " + slice->label;
     const NvtxRange band_range{band_name};
     const auto beam = beam_kernel_for_band(item, *slice, config);
-    const auto beam_halfsize = static_cast<long>(beam.halfsize);
+    const auto beam_halfsize = beam.halfsize;
     const GpuBand band{
         .start = slice->start,
         .stop = slice->stop,
         .selfnoise_scale_factor = slice->selfnoise_scale_factor,
-        .beam_kernel = upload(inputs.beam_kernel, beam.kernel, Stream::local_stream()),
+        .beam_kernel = upload(inputs.beam_kernel, beam.kernel),
         .beam_halfsize = beam_halfsize,
         .beam_kernel_sum = beam.kernel ? beam_kernel_sum(beam.kernel->data(), beam_halfsize) : 0.F,
         .accept_mask = group_inputs.band_masks.data() + i_band * plane.n_pixels(),

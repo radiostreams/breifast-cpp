@@ -1,3 +1,9 @@
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <tuple>
+#include <vector>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -150,7 +156,7 @@ TEST_CASE("label_islands matches a seeded-random 5x6 mask against a Python refer
 
   const auto result = label_islands(mask, image, local_noise);
 
-  const size_t expected_labels[5][6] = {
+  const breifast::common::IslandLabel expected_labels[5][6] = {
       {1, 0, 0, 2, 2, 0}, {1, 1, 0, 0, 2, 0}, {0, 1, 1, 0, 0, 0}, {0, 0, 0, 3, 0, 0}, {4, 0, 5, 0, 0, 6}};
   for (size_t i_y = 0; i_y < 5; ++i_y)
   {
@@ -212,7 +218,7 @@ TEST_CASE("label_islands matches a seeded-random 8x8 mask against a Python refer
 
   const auto result = label_islands(mask, image, local_noise);
 
-  const size_t expected_labels[8][8] = {
+  const breifast::common::IslandLabel expected_labels[8][8] = {
       {0, 1, 1, 0, 0, 0, 0, 0}, {2, 0, 0, 3, 0, 4, 4, 0}, {0, 5, 0, 0, 0, 4, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
       {6, 0, 0, 0, 0, 7, 7, 0}, {0, 8, 0, 0, 0, 0, 0, 0}, {9, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 10, 10, 10}};
   for (size_t i_y = 0; i_y < 8; ++i_y)
@@ -244,4 +250,264 @@ TEST_CASE("label_islands matches a seeded-random 8x8 mask against a Python refer
     CHECK_THAT(peak.value, Catch::Matchers::WithinRel(static_cast<double>(e.value), 1e-4));
     CHECK_THAT(peak.local_noise, Catch::Matchers::WithinRel(static_cast<double>(e.local_noise), 1e-4));
   }
+}
+
+TEST_CASE("label_islands reports each island's bounding box, end exclusive", "[label_islands]")
+{
+  // Island 1 is a U whose first pixel in raster order, (0, 3), is not its leftmost: the box must still reach column 1.
+  // Island 2 is the single pixel (3, 4).
+  const auto mask = make_mask({{false, false, false, true, false},
+                               {false, true, false, true, false},
+                               {false, true, true, true, false},
+                               {false, false, false, false, true}});
+  const auto image = make_plane(
+      {{0.F, 0.F, 0.F, 1.F, 0.F}, {0.F, 1.F, 0.F, 1.F, 0.F}, {0.F, 1.F, 1.F, 1.F, 0.F}, {0.F, 0.F, 0.F, 0.F, 1.F}});
+  const auto local_noise = image;
+
+  const auto result = label_islands(mask, image, local_noise);
+
+  REQUIRE(result.peak_per_label.size() == 2);
+  const auto &u_shape = result.peak_per_label[0];
+  CHECK(u_shape.y_begin == 0);
+  CHECK(u_shape.y_end == 3);
+  CHECK(u_shape.x_begin == 1);
+  CHECK(u_shape.x_end == 4);
+  const auto &single = result.peak_per_label[1];
+  CHECK(single.y_begin == 3);
+  CHECK(single.y_end == 4);
+  CHECK(single.x_begin == 4);
+  CHECK(single.x_end == 5);
+}
+
+namespace
+{
+/**
+ * \brief An island known only by its bounding box, end exclusive.
+ */
+IslandLabels::PeakInfo island_with_box(size_t y_begin, size_t y_end, size_t x_begin, size_t x_end)
+{
+  IslandLabels::PeakInfo peak;
+  peak.y_begin = y_begin;
+  peak.y_end = y_end;
+  peak.x_begin = x_begin;
+  peak.x_end = x_end;
+  return peak;
+}
+
+// A 9 x 10 plane with cells of 4 is a 3 x 3 grid whose last row and last column of cells are partial.
+constexpr size_t cells_n_x = 10;
+constexpr size_t cell_size = 4;
+constexpr size_t n_cells = 3 * 3;
+} // namespace
+
+TEST_CASE("count_islands_per_cell counts the islands of each cell and the flooded cells", "[count_islands_per_cell]")
+{
+  // Bounding-box centres (y, x) and their cells: (0, 0), (2, 3) and (3, 1) in cell (0, 0); (1, 9) in the partial
+  // column, cell (0, 2); (8, 9) in the partial corner, cell (2, 2).
+  const std::vector<IslandLabels::PeakInfo> peaks = {
+      island_with_box(0, 1, 0, 1),  island_with_box(1, 3, 2, 4), island_with_box(0, 2, 9, 10),
+      island_with_box(8, 9, 8, 10), island_with_box(3, 4, 1, 2),
+  };
+  std::vector<std::int32_t> counts(n_cells, 0);
+
+  const size_t n_flooded = count_islands_per_cell(peaks, cells_n_x, cell_size, 2, counts);
+
+  CHECK(counts == std::vector<std::int32_t>{3, 0, 1, 0, 0, 0, 0, 0, 1});
+  CHECK(n_flooded == 1); // only cell (0, 0) has more than 2 islands
+  CHECK(count_islands_per_cell(peaks, cells_n_x, cell_size, 0, counts) == 3);
+}
+
+TEST_CASE("count_islands_per_cell puts an island in the cell of its bounding-box centre", "[count_islands_per_cell]")
+{
+  // The box starts in cell (0, 0) and spans rows 2..6, columns 2..7: its centre (4, 5) is in cell (1, 1).
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(2, 7, 2, 8)};
+  std::vector<std::int32_t> counts(n_cells, 0);
+
+  count_islands_per_cell(peaks, cells_n_x, cell_size, 0, counts);
+
+  CHECK(counts == std::vector<std::int32_t>{0, 0, 0, 0, 1, 0, 0, 0, 0});
+}
+
+TEST_CASE("count_islands_per_cell overwrites the stale values of out_cell_counts", "[count_islands_per_cell]")
+{
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(0, 1, 0, 1), island_with_box(8, 9, 8, 10)};
+  std::vector<std::int32_t> from_zero(n_cells, 0);
+  std::vector<std::int32_t> from_garbage(n_cells, 1000);
+
+  const size_t n_from_zero = count_islands_per_cell(peaks, cells_n_x, cell_size, 0, from_zero);
+  const size_t n_from_garbage = count_islands_per_cell(peaks, cells_n_x, cell_size, 0, from_garbage);
+
+  CHECK(from_garbage == from_zero);
+  CHECK(n_from_garbage == n_from_zero);
+}
+
+TEST_CASE("count_islands_per_cell without islands gives empty cells and no flooded cell", "[count_islands_per_cell]")
+{
+  std::vector<std::int32_t> counts(n_cells, 5);
+
+  const size_t n_flooded = count_islands_per_cell({}, cells_n_x, cell_size, 0, counts);
+
+  CHECK(counts == std::vector<std::int32_t>(n_cells, 0));
+  CHECK(n_flooded == 0);
+}
+
+TEST_CASE("island_flood_status keeps the islands of a clear cell, tags or drops those of a flooded cell",
+          "[island_flood_status]")
+{
+  // Three islands in cell (0, 0), one in cell (0, 2).
+  const std::vector<IslandLabels::PeakInfo> peaks = {island_with_box(0, 1, 0, 1), island_with_box(1, 3, 2, 4),
+                                                     island_with_box(3, 4, 1, 2), island_with_box(0, 2, 9, 10)};
+  std::vector<std::int32_t> counts(n_cells, 0);
+  count_islands_per_cell(peaks, cells_n_x, cell_size, 2, counts);
+
+  const auto status = [&](size_t i, std::int32_t cell_hard)
+  { return island_flood_status(peaks[i], counts, cells_n_x, cell_size, 2, cell_hard); };
+
+  CHECK(status(3, 0) == FloodStatus::clear);   // 1 island <= cell_max
+  CHECK(status(0, 0) == FloodStatus::dropped); // flooded, cell_hard 0 drops
+  CHECK(status(0, 3) == FloodStatus::tagged);  // 3 islands <= cell_hard
+  CHECK(status(1, 2) == FloodStatus::dropped); // 3 islands > cell_hard
+}
+
+namespace
+{
+IslandLabels::PeakInfo island_with_peak(size_t y, size_t x)
+{
+  IslandLabels::PeakInfo peak;
+  peak.coordinates = {y, x};
+  return peak;
+}
+} // namespace
+
+TEST_CASE("peak_near_edge drops the peaks less than margin pixels from each border", "[peak_near_edge]")
+{
+  // 9 x 10 plane, margin 2: rows 2..6 and columns 2..7 are kept.
+  CHECK_FALSE(peak_near_edge(island_with_peak(2, 2), 9, 10, 2));
+  CHECK_FALSE(peak_near_edge(island_with_peak(6, 7), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(1, 5), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(4, 1), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(7, 5), 9, 10, 2));
+  CHECK(peak_near_edge(island_with_peak(4, 8), 9, 10, 2));
+  // No margin keeps the corner.
+  CHECK_FALSE(peak_near_edge(island_with_peak(0, 0), 9, 10, 0));
+  // A margin wider than half the plane drops everything.
+  CHECK(peak_near_edge(island_with_peak(4, 5), 9, 10, 5));
+}
+
+namespace
+{
+constexpr size_t dipole_n = 12; // the dipole tests use a 12 x 12 plane
+
+/**
+ * \brief A zero 12 x 12 plane with the given (y, x, value) pixels set.
+ */
+std::vector<float> dipole_plane(std::initializer_list<std::tuple<size_t, size_t, float>> pixels, float fill = 0.F)
+{
+  std::vector<float> plane(dipole_n * dipole_n, fill);
+  for (const auto &[y, x, value] : pixels)
+  {
+    plane[y * dipole_n + x] = value;
+  }
+  return plane;
+}
+
+/**
+ * \brief Runs island_dipole on a 12 x 12 plane.
+ */
+DipoleMeasure run_island_dipole(const std::vector<float> &plane, std::int32_t peak_y, std::int32_t peak_x,
+                                float peak_flux, const std::vector<double> &x, const std::vector<double> &y,
+                                const std::vector<double> &flux, double radius)
+{
+  return island_dipole(plane, dipole_n, dipole_n, peak_y, peak_x, peak_flux, DipoleSources{x, y, flux}, radius);
+}
+} // namespace
+
+TEST_CASE("island_dipole without a source within the radius returns the defaults", "[island_dipole]")
+{
+  const auto plane = dipole_plane({});
+
+  // The only source is at distance 5 from the peak (1, 1), beyond the radius 4.9.
+  const auto beyond = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 4.9);
+  const auto no_source = run_island_dipole(plane, 1, 1, 2.F, {}, {}, {}, 100.);
+
+  for (const auto &measure : {beyond, no_source})
+  {
+    CHECK(measure.source_flux == 0.);
+    CHECK(std::isnan(measure.mirror_ratio));
+    CHECK(std::isnan(measure.separation));
+  }
+}
+
+TEST_CASE("island_dipole measures the nearest source", "[island_dipole]")
+{
+  // From the peak (1, 1): the source (y, x) = (20, 20) is far, (4, 5) is at 5 (3-4-5 triangle), (1, 8) is at 7.
+  const auto plane = dipole_plane({});
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {20., 5., 8.}, {20., 4., 1.}, {1., 2., 3.}, 10.);
+
+  CHECK(measure.source_flux == 2.);
+  CHECK(measure.separation == 5.);
+}
+
+TEST_CASE("island_dipole takes the largest opposite-sign pixel of the window around the mirror point",
+          "[island_dipole]")
+{
+  // Peak (1, 1), source (4, 5): separation 5, mirror point (7, 9), window half-width round(0.6 * 5) = 3, so rows 4..10
+  // and columns 6..11. The positive 10 has the peak's sign, the -8 at column 5 is just outside the window: the answer
+  // is the -3, the largest negative pixel inside.
+  const auto plane = dipole_plane({{8, 8, 10.F}, {7, 5, -8.F}, {5, 10, -3.F}, {9, 7, -1.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.source_flux == 7.);
+  CHECK(measure.mirror_ratio == -3. / 2.);
+}
+
+TEST_CASE("island_dipole falls back to the mirror pixel when no pixel of the window has the opposite sign",
+          "[island_dipole]")
+{
+  // Same geometry, every pixel positive: the mirror pixel (7, 9) holds 0.5.
+  const auto plane = dipole_plane({{7, 9, 0.5F}}, 1.F);
+
+  const auto measure = run_island_dipole(plane, 1, 1, 2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.mirror_ratio == 0.25);
+}
+
+TEST_CASE("island_dipole leaves the mirror ratio NaN off the plane or for a zero peak", "[island_dipole]")
+{
+  const auto plane = dipole_plane({{7, 9, -3.F}});
+
+  // Source (8, 1) at 7 from the peak (1, 1): the mirror point (15, 1) is below the 12 rows.
+  const auto off_plane = run_island_dipole(plane, 1, 1, 2.F, {1.}, {8.}, {7.}, 10.);
+  // On-plane geometry of the window test, with a zero peak.
+  const auto zero_peak = run_island_dipole(plane, 1, 1, 0.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(off_plane.source_flux == 7.);
+  CHECK(off_plane.separation == 7.);
+  CHECK(std::isnan(off_plane.mirror_ratio));
+  CHECK(zero_peak.separation == 5.);
+  CHECK(std::isnan(zero_peak.mirror_ratio));
+}
+
+TEST_CASE("island_dipole takes the largest positive pixel for a negative peak", "[island_dipole]")
+{
+  // Window of the window test; the -10 has the peak's sign.
+  const auto plane = dipole_plane({{8, 8, -10.F}, {5, 10, 4.F}, {9, 7, 1.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 1, -2.F, {5.}, {4.}, {7.}, 10.);
+
+  CHECK(measure.mirror_ratio == 4. / -2.);
+}
+
+TEST_CASE("island_dipole rounds the mirror point half to even", "[island_dipole]")
+{
+  // Peak (1, 0), source (1, 2.25): separation 2.25, mirror column 4.5 rounds to 4, half-width round(1.35) = 1. The
+  // window is columns 3..5 and holds the -1; rounding to 5 would give columns 4..6 and the -5 instead.
+  const auto plane = dipole_plane({{1, 3, -1.F}, {1, 6, -5.F}});
+
+  const auto measure = run_island_dipole(plane, 1, 0, 1.F, {2.25}, {1.}, {7.}, 10.);
+
+  CHECK(measure.separation == 2.25);
+  CHECK(measure.mirror_ratio == -1.);
 }

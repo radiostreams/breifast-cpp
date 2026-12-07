@@ -127,16 +127,16 @@ TEST_CASE("run_batch_core matches an independent Python reference across a batch
     PlaneConfig config;
     config.subtract_mean = false;
     config.use_rms_noise_estimator = lot_case.at("use_rms_noise_estimator").get<bool>();
-    config.boxsize = lot_case.at("boxsize").get<long>();
-    config.inner_boxsize = lot_case.at("inner_boxsize").get<long>();
+    config.boxsize = lot_case.at("boxsize").get<std::int32_t>();
+    config.inner_boxsize = lot_case.at("inner_boxsize").get<std::int32_t>();
     config.ddenoise_scaling_factor = lot_case.at("ddenoise_scaling_factor").get<float>();
     config.reject_noise_threshold = 0.F;
     config.threshold = lot_case.at("threshold").get<float>();
     config.beam_size_enabled = false;
     for (const auto &b : lot_case.at("band_slices"))
     {
-      config.band_slices.push_back(BandSlice{.start = b.at("start").get<long>(),
-                                             .stop = b.at("stop").get<long>(),
+      config.band_slices.push_back(BandSlice{.start = b.at("start").get<std::int32_t>(),
+                                             .stop = b.at("stop").get<std::int32_t>(),
                                              .selfnoise_scale_factor = b.at("selfnoise_scale_factor").get<float>(),
                                              .label = b.at("label").get<std::string>()});
     }

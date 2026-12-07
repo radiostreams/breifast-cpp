@@ -1,11 +1,12 @@
-#include <cassert>
-#include <climits>
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
 
-#include <cub/device/device_scan.cuh>
-#include <cuda/std/functional>
-#include <thrust/iterator/counting_iterator.h>
-#include <thrust/iterator/transform_iterator.h>
+#include <cub/warp/warp_scan.cuh>
 
+#include "common/check.hpp"
 #include "gpu_kernels.hpp"
 
 #include "gpu_device_utils.cuh"
@@ -16,157 +17,445 @@ namespace breifast::gpu
 
 namespace
 {
-__device__ inline long min_of(long i, long radius)
+__device__ inline std::int32_t min_of(std::int32_t i, std::int32_t radius)
 {
-  const long bound = i - radius;
+  const std::int32_t bound = i - radius;
   return bound > 0 ? bound : 0;
 }
 
-__device__ inline long max_of(long i, long window_size, long radius, long n)
+__device__ inline std::int32_t max_of(std::int32_t i, std::int32_t window_size, std::int32_t radius, std::int32_t n)
 {
-  const long bound = i + window_size - radius;
+  const std::int32_t bound = i + window_size - radius;
   return bound < n ? bound : n;
 }
 
-/// The square of a value, in double.
-struct SquareToDouble
+/**
+ * \brief Warps of a tile_prefix block: each takes 32 / tile_warps rows of the tile, then as many columns.
+ */
+constexpr std::int32_t tile_warps = 8;
+
+/**
+ * \brief Step 1 of a part of the RMS map: the 2D prefix of plane^2 inside each 32 x 32 tile of the part's region, into
+ * part_prefix.
+ *
+ * A block of 32 x tile_warps threads takes one tile: it loads it coalesced, scans its rows then its columns in shared
+ * memory, and writes it back coalesced. Launch with a grid of tiles_x x tiles_y blocks of dim3(32, tile_warps).
+ *
+ * \param plane        the image, row-major
+ * \param n_cols       number of columns of the image
+ * \param region_y0    first row of the part's region, in image coordinates
+ * \param region_x0    first column of the part's region, in image coordinates
+ * \param region_rows  rows of the part's region, already clipped to the image
+ * \param region_cols  columns of the part's region, already clipped to the image
+ * \param part_prefix  [out] region_rows x region_cols, row-major
+ * \param last_cols    [out] tiles_x x region_rows: each tile's last column
+ * \param tile_totals  [out] tiles_y x tiles_x: each tile's total
+ */
+__global__ void tile_prefix(const float *plane, std::int32_t n_cols, std::int32_t region_y0, std::int32_t region_x0,
+                            std::int32_t region_rows, std::int32_t region_cols, double *part_prefix, double *last_cols,
+                            double *tile_totals)
 {
-  __host__ __device__ double operator()(const float value) const
+  __shared__ double tile[32][33]; // padding to avoid bank sharing issues
+
+  const auto lane = static_cast<std::int32_t>(threadIdx.x);
+  const auto warp = static_cast<std::int32_t>(threadIdx.y);
+
+  const std::int32_t tile_x0 = static_cast<std::int32_t>(blockIdx.x) * 32;
+  const std::int32_t tile_y0 = static_cast<std::int32_t>(blockIdx.y) * 32;
+  const std::int32_t col = tile_x0 + lane;
+
+  // The thread's loads all in flight at once: cells outside the region load a valid clamped address and count 0,
+  // without branching, rather than each load waiting behind its own bounds check.
+  constexpr std::int32_t rows_per_warp = 32 / tile_warps;
+  float pixels[rows_per_warp];
+  bool inside[rows_per_warp];
+#pragma unroll
+  for (std::int32_t k = 0; k < rows_per_warp; ++k)
   {
-    return static_cast<double>(value) * value;
+    const std::int32_t row = tile_y0 + warp + k * tile_warps;
+    inside[k] = row < region_rows && col < region_cols;
+    const std::int32_t y = region_y0 + (inside[k] ? row : 0);
+    const std::int32_t x = region_x0 + (inside[k] ? col : 0);
+    pixels[k] = plane[static_cast<std::size_t>(y) * static_cast<std::size_t>(n_cols) + static_cast<std::size_t>(x)];
   }
-};
-
-/// The row of the pixel with a given index, the key of a segmented scan.
-struct RowOfPixel
-{
-  size_t n_x;
-
-  __host__ __device__ size_t operator()(const size_t index) const
+#pragma unroll
+  for (std::int32_t k = 0; k < rows_per_warp; ++k)
   {
-    return index / n_x;
+    tile[warp + k * tile_warps][lane] = inside[k] ? static_cast<double>(pixels[k]) * pixels[k] : 0.;
   }
-};
+  __syncthreads();
 
-/// Inclusive prefix sums of the squares of every row of `d_plane`, in double, into `d_prefix`: d_prefix[y * n_x + x] is
-/// the sum of d_plane[y][0..x]^2. The scan restarts at each row. `scan_storage` is the scan's temporary storage.
-void window_kernel(const float *d_plane, const size_t n_y, const size_t n_x, double *d_prefix,
-                   DeviceVector<std::byte> &scan_storage, cudaStream_t stream)
-{
-  const size_t n = n_y * n_x;
-  assert(n > 0 && n <= static_cast<size_t>(INT_MAX));
+  // Inclusive prefix of the tile's 32 lines along one direction: `cell(p)` is position p of line `lane`, and
+  // `finish(p, sum)` receives its prefix. Warp w adds up positions 4 w .. 4 w + 3 of every line sequentially, then each
+  // line's warp totals are summed in shared memory and added: no shuffles (warp scans in double cost two shuffles and
+  // two selects a step). The line reads hit 32 different banks per half-warp, rows thanks to the padding.
+  constexpr std::int32_t positions_per_warp = 32 / tile_warps;
+  __shared__ double warp_totals[tile_warps][32];
+  const auto prefix_lines = [&](const auto &cell, const auto &finish)
+  {
+    double sums[positions_per_warp];
+    double running = 0.;
+#pragma unroll
+    for (std::int32_t k = 0; k < positions_per_warp; ++k)
+    {
+      running += cell(warp * positions_per_warp + k);
+      sums[k] = running;
+    }
+    warp_totals[warp][lane] = running;
+    __syncthreads();
+    double before = 0.;
+#pragma unroll
+    for (std::int32_t other = 0; other < tile_warps; ++other)
+    {
+      before += other < warp ? warp_totals[other][lane] : 0.;
+    }
+#pragma unroll
+    for (std::int32_t k = 0; k < positions_per_warp; ++k)
+    {
+      finish(warp * positions_per_warp + k, sums[k] + before);
+    }
+    __syncthreads(); // the lines are whole, and warp_totals free again
+  };
 
-  const auto squares = thrust::make_transform_iterator(d_plane, SquareToDouble{});
-  const auto rows = thrust::make_transform_iterator(thrust::make_counting_iterator<size_t>(0), RowOfPixel{n_x});
+  // Along x, line = row: back into the tile.
+  prefix_lines([&](const std::int32_t column) { return tile[lane][column]; },
+               [&](const std::int32_t column, const double sum) { tile[lane][column] = sum; });
 
-  size_t bytes = 0;
-  CHECK_GPU(cub::DeviceScan::InclusiveSumByKey(nullptr, bytes, rows, squares, d_prefix, static_cast<int>(n),
-                                               cuda::std::equal_to<>{}, stream));
-  scan_storage.ensure(bytes);
-  bytes = scan_storage.size();
-  CHECK_GPU(cub::DeviceScan::InclusiveSumByKey(scan_storage.data(), bytes, rows, squares, d_prefix, static_cast<int>(n),
-                                               cuda::std::equal_to<>{}, stream));
+  // Along y, line = column: each thread ends with 4 rows of its column, and a warp's lanes are consecutive columns, so
+  // the results go straight out, coalesced, rather than through the tile again. Lane 31 holds the tile's last column,
+  // which part_carries reads again along y, and at row 31 the tile's total, packed with the other tiles' so that the
+  // corner block of part_carries reads them coalesced.
+  prefix_lines([&](const std::int32_t row) { return tile[row][lane]; },
+               [&](const std::int32_t local_row, const double sum)
+               {
+                 const std::int32_t row = tile_y0 + local_row;
+                 if (row < region_rows && col < region_cols)
+                 {
+                   part_prefix[row * region_cols + col] = sum;
+                 }
+                 if (lane == 31 && row < region_rows)
+                 {
+                   last_cols[static_cast<std::int32_t>(blockIdx.x) * region_rows + row] = sum;
+                 }
+                 if (lane == 31 && local_row == 31)
+                 {
+                   tile_totals[blockIdx.y * gridDim.x + blockIdx.x] = sum;
+                 }
+               });
 }
 
-/// The value at position k of a column-by-column walk of a [n_y, n_x] plane: line k / n_y is column x, and the position
-/// k % n_y within it is row y.
-struct ColumnWalkValue
-{
-  const float *plane;
-  size_t n_y;
-  size_t n_x;
+/**
+ * \brief What each 32 x 32 tile of the part adds to its values to turn them into the prefix of the whole part.
+ *
+ * For a pixel (y, x) of tile (tile_row, tile_col):
+ *
+ *   S(y, x) = part_prefix[y][x] + above[tile_row][x] + left[tile_col][y] + corner[tile_row][tile_col]
+ *
+ *   above:  the tiles directly above, columns up to x: the sum of their last rows at column x
+ *   left:   the tiles directly to the left, rows up to y: the sum of their last columns at row y
+ *   corner: the tiles above and to the left: the sum of their totals
+ *
+ * All three in one launch, part_carries. The tiles counted are always before another tile, so they are whole: the last
+ * tile of a line counts 0.
+ */
+constexpr std::int32_t carry_warps = 8;          ///< warps of a part_carries block
+constexpr std::int32_t carry_tiles_per_warp = 8; ///< tile slots of a thread in an above or left block
+constexpr std::int32_t max_carry_tiles = carry_warps * carry_tiles_per_warp; ///< 64: regions of up to 2048 x 2048
+static_assert(carry_warps * 32 == static_cast<std::int32_t>(block_size));
 
-  __host__ __device__ double operator()(const size_t k) const
+/**
+ * \brief Exclusive sums down the tiles of 32 neighbouring lines, lane l taking line first_line + l.
+ *
+ * in[tile * in_stride + line] is the line's value at a tile, and out[tile * out_stride + line] receives the sum of its
+ * values at the tiles before. Warp w takes tile slots 8 w to 8 w + 7. The neighbouring lines of a warp are
+ * neighbouring addresses, so the loads and stores are coalesced. Lanes past the last line and slots past the last tile
+ * load a valid clamped address and count 0, without branching.
+ *
+ * \param in          the value of every line at every tile
+ * \param in_stride   distance between the values of consecutive tiles in `in`
+ * \param out         [out] the sum of the values of every line at the tiles before each tile
+ * \param out_stride  distance between the sums of consecutive tiles in `out`
+ * \param first_line  first of the 32 lines of the block
+ * \param n_lines     number of lines
+ * \param n_tiles     number of tiles along a line
+ */
+__device__ void carry_lines(const double *in, const std::int32_t in_stride, double *out, const std::int32_t out_stride,
+                            const std::int32_t first_line, const std::int32_t n_lines, const std::int32_t n_tiles)
+{
+  __shared__ double warp_totals[carry_warps][32];
+  const auto thread = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t lane = thread % 32;
+  const std::int32_t warp = thread / 32;
+  const std::int32_t line = first_line + lane;
+  const bool line_inside = line < n_lines;
+  const std::int32_t loaded_line = line_inside ? line : n_lines - 1;
+  const std::int32_t first_tile = warp * carry_tiles_per_warp;
+
+  double values[carry_tiles_per_warp];
+  double warp_total = 0.;
+#pragma unroll
+  for (std::int32_t k = 0; k < carry_tiles_per_warp; ++k)
   {
-    return plane[(k % n_y) * n_x + k / n_y];
+    const std::int32_t tile = first_tile + k;
+    const bool counted = line_inside && tile < n_tiles - 1;
+    const double loaded = in[(counted ? tile : 0) * in_stride + loaded_line];
+    values[k] = counted ? loaded : 0.;
+    warp_total += values[k];
   }
-};
+  warp_totals[warp][lane] = warp_total;
+  __syncthreads();
 
-/// The column of position k of a column-by-column walk, the key of a segmented scan.
-struct ColumnOfWalkIndex
-{
-  size_t n_y;
-
-  __host__ __device__ size_t operator()(const size_t k) const
+  double before = 0.; // the line's values at the tiles of the warps before this one
+#pragma unroll
+  for (std::int32_t other_warp = 0; other_warp < carry_warps; ++other_warp)
   {
-    return k / n_y;
+    before += other_warp < warp ? warp_totals[other_warp][lane] : 0.;
   }
-};
-
-/// Inclusive prefix sums down every column of `d_plane`, in double, into `d_prefix` in transposed layout:
-/// d_prefix[x * n_y + y] is the sum of d_plane[0..y][x]. The scan restarts at each column.
-void window_kernel_cols(const float *d_plane, const size_t n_y, const size_t n_x, double *d_prefix,
-                        DeviceVector<std::byte> &scan_storage, cudaStream_t stream)
-{
-  const size_t n = n_y * n_x;
-  assert(n > 0 && n <= static_cast<size_t>(INT_MAX));
-
-  const auto indices = thrust::make_counting_iterator<size_t>(0);
-  const auto values = thrust::make_transform_iterator(indices, ColumnWalkValue{d_plane, n_y, n_x});
-  const auto columns = thrust::make_transform_iterator(indices, ColumnOfWalkIndex{n_y});
-
-  size_t bytes = 0;
-  CHECK_GPU(cub::DeviceScan::InclusiveSumByKey(nullptr, bytes, columns, values, d_prefix, static_cast<int>(n),
-                                               cuda::std::equal_to<>{}, stream));
-  scan_storage.ensure(bytes);
-  bytes = scan_storage.size();
-  CHECK_GPU(cub::DeviceScan::InclusiveSumByKey(scan_storage.data(), bytes, columns, values, d_prefix,
-                                               static_cast<int>(n), cuda::std::equal_to<>{}, stream));
+#pragma unroll
+  for (std::int32_t k = 0; k < carry_tiles_per_warp; ++k)
+  {
+    const std::int32_t tile = first_tile + k;
+    if (line_inside && tile < n_tiles)
+    {
+      out[tile * out_stride + line] = before;
+    }
+    before += values[k];
+  }
 }
 
-__global__ void window_diff(const double *in, const size_t n_y, const size_t n_x, long box_size, float* out)
+/**
+ * \brief The exclusive sums of a warp's 64 values, lane l holding values 2 l and 2 l + 1.
+ *
+ * sums[k] is the sum of all the values before values[k].
+ *
+ * \param values  the two values of the lane
+ * \param sums    [out] the exclusive sums of the two values of the lane
+ */
+__device__ void warp_exclusive_sums(const double (&values)[2], double (&sums)[2])
 {
-  const auto i = global_index();
-  if (i < n_x * n_y)
+  using WarpScan = cub::WarpScan<double>;
+  __shared__ typename WarpScan::TempStorage scan_storage[carry_warps];
+  double before = 0.;
+  WarpScan(scan_storage[threadIdx.x / 32]).ExclusiveSum(values[0] + values[1], before);
+  sums[0] = before;
+  sums[1] = before + values[0];
+}
+
+/**
+ * \brief corner: the 2D exclusive prefix of the tile totals.
+ *
+ * In shared memory: down the tile rows, then along the tile columns. The totals come packed from tile_prefix: gathered
+ * from the tiles' last columns instead, 4096 scattered loads from one block, they were the critical path of
+ * part_carries. Each warp takes 8 columns, then 8 rows, 2 values per lane.
+ *
+ * \param tile_totals  tiles_y x tiles_x: each tile's total, packed
+ * \param tiles_y      number of tile rows of the region
+ * \param tiles_x      number of tile columns of the region
+ * \param corner       [out] tiles_y x tiles_x: the sum of the totals of the tiles above and to the left of each tile
+ */
+__device__ void carry_corners(const double *tile_totals, const std::int32_t tiles_y, const std::int32_t tiles_x,
+                              double *corner)
+{
+  __shared__ double totals[max_carry_tiles][max_carry_tiles + 1]; // + 1: the column reads hit different banks
+  const auto thread = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t lane = thread % 32;
+  const std::int32_t warp = thread / 32;
+
+  // A thread's loads all in flight before its stores, rather than each store waiting on its load.
+  constexpr auto n_threads = static_cast<std::int32_t>(block_size);
+  constexpr std::int32_t loads_per_thread = max_carry_tiles * max_carry_tiles / n_threads;
+  static_assert(max_carry_tiles * max_carry_tiles % n_threads == 0);
+  double loaded[loads_per_thread];
+#pragma unroll
+  for (std::int32_t k = 0; k < loads_per_thread; ++k)
   {
-    const auto y = i / n_x;
-    const auto x = i % n_x;
-    const auto row_offset = y * n_x;
-    const long radius = box_size / 2;
-    const long window_size = box_size > 0 ? box_size : 1;
-    const long lo = min_of(x, radius);
-    const long hi = max_of(x, window_size, radius, n_x);
-    const auto sum = in[row_offset + hi - 1] - (lo > 0 ? in[row_offset + lo - 1] : 0.);
-    out[i] = static_cast<float>(sum);
+    const std::int32_t index = thread + k * n_threads;
+    const std::int32_t tile_row = index / max_carry_tiles;
+    const std::int32_t tile_col = index % max_carry_tiles;
+    const bool counted = tile_row < tiles_y - 1 && tile_col < tiles_x - 1;
+    const double value = tile_totals[(counted ? tile_row * tiles_x + tile_col : 0)];
+    loaded[k] = counted ? value : 0.;
+  }
+#pragma unroll
+  for (std::int32_t k = 0; k < loads_per_thread; ++k)
+  {
+    const std::int32_t index = thread + k * n_threads;
+    totals[index / max_carry_tiles][index % max_carry_tiles] = loaded[k];
+  }
+  __syncthreads();
+
+  for (std::int32_t tile_col = warp; tile_col < max_carry_tiles; tile_col += carry_warps) // down the tile rows
+  {
+    const double values[2] = {totals[2 * lane][tile_col], totals[2 * lane + 1][tile_col]};
+    double sums[2];
+    warp_exclusive_sums(values, sums);
+    totals[2 * lane][tile_col] = sums[0];
+    totals[2 * lane + 1][tile_col] = sums[1];
+  }
+  __syncthreads();
+
+  for (std::int32_t tile_row = warp; tile_row < max_carry_tiles; tile_row += carry_warps) // along the tile columns
+  {
+    const double values[2] = {totals[tile_row][2 * lane], totals[tile_row][2 * lane + 1]};
+    double sums[2];
+    warp_exclusive_sums(values, sums);
+#pragma unroll
+    for (std::int32_t k = 0; k < 2; ++k)
+    {
+      const std::int32_t tile_col = 2 * lane + k;
+      if (tile_row < tiles_y && tile_col < tiles_x)
+      {
+        corner[tile_row * tiles_x + tile_col] = sums[k];
+      }
+    }
   }
 }
 
-/// The vertical window sums from the transposed prefix of window_kernel_cols, as the root of the mean over the whole
-/// box. Index i walks down the columns, so that the prefix is read coalesced and the strided accesses are the writes.
-/// Returns each pixel's RMS as the median's first pass reads it.
-struct WindowDiffCols
+/**
+ * \brief Step 2 of a part: above, left and corner in one launch.
+ *
+ * Blocks 0 .. above_blocks - 1 take 32 columns each (above), the next left_blocks 32 rows each (left), the last one the
+ * corners. The role is the same for a whole block. Launch with carry_blocks() blocks of block_size.
+ *
+ * \param part_prefix  region_rows x region_cols, row-major: the prefix inside each tile, from tile_prefix
+ * \param last_cols    tiles_x x region_rows: each tile's last column, from tile_prefix
+ * \param tile_totals  tiles_y x tiles_x: each tile's total, from tile_prefix
+ * \param region_rows  rows of the part's region
+ * \param region_cols  columns of the part's region
+ * \param above        [out] tiles_y x region_cols
+ * \param left         [out] tiles_x x region_rows
+ * \param corner       [out] tiles_y x tiles_x
+ */
+__global__ void part_carries(const double *part_prefix, const double *last_cols, const double *tile_totals,
+                             std::int32_t region_rows, std::int32_t region_cols, double *above, double *left,
+                             double *corner)
 {
-  const double *in;
-  size_t n_y;
-  size_t n_x;
-  long box_size;
-  float *out;
+  const std::int32_t tiles_y = (region_rows + 31) / 32;
+  const std::int32_t tiles_x = (region_cols + 31) / 32;
+  const std::int32_t above_blocks = (region_cols + 31) / 32;
+  const std::int32_t left_blocks = (region_rows + 31) / 32;
+  const auto block = static_cast<std::int32_t>(blockIdx.x);
 
-  __device__ float operator()(const size_t i) const
+  if (block < above_blocks)
   {
-    const auto x = i / n_y;
-    const auto y = i % n_y;
-    const long radius = box_size / 2;
-    const long window_size = box_size > 0 ? box_size : 1;
-    const long lo_y = min_of(y, radius);
-    const long hi_y = max_of(y, window_size, radius, n_y);
-    const long lo_x = min_of(x, radius);
-    const long hi_x = max_of(x, window_size, radius, n_x);
-    const auto column_offset = x * n_y;
-    const double sum = in[column_offset + hi_y - 1] - (lo_y > 0 ? in[column_offset + lo_y - 1] : 0.);
-    const long count = (hi_y - lo_y) * (hi_x - lo_x);
-    const auto value = static_cast<float>(sqrt(sum / static_cast<double>(count)));
-    out[y * n_x + x] = value;
-    return value;
+    // A tile row's last row at column x: part_prefix[(32 tile_row + 31) * region_cols + x]. With one tile row nothing
+    // is counted and row 31 may not exist, so the clamped loads read row 0 instead.
+    carry_lines(part_prefix + (tiles_y > 1 ? 31 * region_cols : 0), 32 * region_cols, above, region_cols, block * 32,
+                region_cols, tiles_y);
   }
-  __device__ float4 load4(const size_t i4) const
+  else if (block < above_blocks + left_blocks)
   {
-    return {(*this)(4 * i4), (*this)(4 * i4 + 1), (*this)(4 * i4 + 2), (*this)(4 * i4 + 3)};
+    carry_lines(last_cols, region_rows, left, region_rows, (block - above_blocks) * 32, region_rows, tiles_x);
   }
-};
+  else
+  {
+    carry_corners(tile_totals, tiles_y, tiles_x, corner);
+  }
+}
 
-// The base noise is max(rms[p], *base_noise) with an RMS map, else *base_noise. Stores each pixel's noise as the
-// median's first pass reads it.
+/**
+ * \brief Blocks of part_carries for a region.
+ *
+ * \param region_rows  rows of the region
+ * \param region_cols  columns of the region
+ * \return the number of blocks to launch
+ */
+unsigned int carry_blocks(const std::int32_t region_rows, const std::int32_t region_cols)
+{
+  return static_cast<unsigned int>((region_cols + 31) / 32 + (region_rows + 31) / 32 + 1);
+}
+
+/**
+ * \brief Grid of box_rms for a part: one block row per output row, enough block_size blocks to cover its columns.
+ *
+ * \param part_rows  rows of outputs of the part
+ * \param part_cols  columns of outputs of the part
+ * \return the grid to launch
+ */
+dim3 box_rms_grid(const std::int32_t part_rows, const std::int32_t part_cols)
+{
+  return {static_cast<unsigned int>((part_cols + block_size - 1) / block_size), static_cast<unsigned int>(part_rows)};
+}
+
+/**
+ * \brief Step 3 of a part of the RMS map: each output's RMS from its box sum, 4 values of the part's prefix
+ * (part_prefix plus above, left and corner).
+ *
+ * One thread per output: block row blockIdx.y takes output row blockIdx.y of the part, its threads the columns. Launch
+ * with box_rms_grid(part_rows, part_cols) blocks of block_size. Indices are 32-bit: a region is at most
+ * 2048^2 values (check_gpu_rms_box()); only the output offset is 64-bit.
+ *
+ * \param part_prefix  the prefix inside each tile of the part's region, from tile_prefix
+ * \param above        the carries from the tiles above, from part_carries
+ * \param left         the carries from the tiles to the left, from part_carries
+ * \param corner       the carries from the tiles above and to the left, from part_carries
+ * \param region_y0    first row of the part's region, in image coordinates
+ * \param region_x0    first column of the part's region, in image coordinates
+ * \param region_rows  rows of the part's region
+ * \param region_cols  columns of the part's region
+ * \param part_y0      first row of the part's outputs
+ * \param part_x0      first column of the part's outputs
+ * \param part_cols    columns of the part's outputs
+ * \param n_rows       rows of the image
+ * \param n_cols       columns of the image
+ * \param box_size     side of the box of an output
+ * \param rms          [out] n_rows x n_cols
+ */
+__global__ void box_rms(const double *part_prefix, const double *above, const double *left, const double *corner,
+                        std::int32_t region_y0, std::int32_t region_x0, std::int32_t region_rows,
+                        std::int32_t region_cols, std::int32_t part_y0, std::int32_t part_x0, std::int32_t part_cols,
+                        std::int32_t n_rows, std::int32_t n_cols, std::int32_t box_size, float *rms)
+{
+  const auto part_col = static_cast<std::int32_t>(global_index_x());
+  if (part_col >= part_cols)
+  {
+    return;
+  }
+  const std::int32_t y = part_y0 + static_cast<std::int32_t>(blockIdx.y);
+  const std::int32_t x = part_x0 + part_col;
+
+  const std::int32_t radius = box_size / 2;
+  const std::int32_t window_size = box_size > 0 ? box_size : 1;
+  const std::int32_t row_min = min_of(y, radius);
+  const std::int32_t row_max = max_of(y, window_size, radius, n_rows) - 1;
+  const std::int32_t col_min = min_of(x, radius);
+  const std::int32_t col_max = max_of(x, window_size, radius, n_cols) - 1;
+
+  // The prefix of the whole part at a position of the region, 0 above or left of it. Unsigned past the check, so the
+  // divisions by 32 are shifts.
+  const auto rows = static_cast<unsigned int>(region_rows);
+  const auto cols = static_cast<unsigned int>(region_cols);
+  const unsigned int tiles_x = (cols + 31) / 32;
+  const auto prefix_at = [&](const std::int32_t region_y, const std::int32_t region_x)
+  {
+    if (region_y < 0 || region_x < 0)
+    {
+      return 0.;
+    }
+    const auto ry = static_cast<unsigned int>(region_y);
+    const auto rx = static_cast<unsigned int>(region_x);
+    return part_prefix[ry * cols + rx] + above[(ry / 32) * cols + rx] + left[(rx / 32) * rows + ry] +
+           corner[(ry / 32) * tiles_x + rx / 32];
+  };
+
+  // The box's last row and column, and the row and column just before it, in region coordinates.
+  const std::int32_t last_row = row_max - region_y0;
+  const std::int32_t row_before = row_min - 1 - region_y0;
+  const std::int32_t last_col = col_max - region_x0;
+  const std::int32_t col_before = col_min - 1 - region_x0;
+  const double box_sum = prefix_at(last_row, last_col) - prefix_at(row_before, last_col) -
+                         prefix_at(last_row, col_before) + prefix_at(row_before, col_before);
+
+  const std::int32_t count = (row_max - row_min + 1) * (col_max - col_min + 1); // at most 1025^2: exact in float
+  rms[static_cast<size_t>(y) * static_cast<size_t>(n_cols) + static_cast<size_t>(x)] =
+      sqrtf(static_cast<float>(box_sum) / static_cast<float>(count));
+}
+
+/**
+ * \brief The noise of each pixel, stored as the median's first pass reads it.
+ *
+ * The base noise is max(rms[p], *base_noise) with an RMS map, else *base_noise.
+ */
 struct CombineNoise
 {
   const float *rms;
@@ -176,6 +465,12 @@ struct CombineNoise
   float selfnoise_scale;
   float dde_scale;
   float *out_noise_map;
+
+  /**
+   * \brief 5 blocks per SM for its radix pass, what its 43 registers allow: memory bound already, it gains nothing
+   * from fewer.
+   */
+  static constexpr unsigned int min_blocks_per_sm = 5;
 
   __device__ float noise(const float rms_value, const float offset, const float dde) const
   {
@@ -198,22 +493,124 @@ struct CombineNoise
     return value;
   }
 };
+
+/**
+ * \brief Outputs per side of a part of the RMS map.
+ *
+ * A part's prefix covers its outputs plus the reach of the box (1935 x 1935 doubles, 30 MB, with a box of 400) and
+ * stays in L2 from its tile scans to its box sums.
+ */
+constexpr std::int32_t rms_part_size = 1536;
+
+/**
+ * \brief Where gpu_rms_noise_map's scratch holds each array, sized for the largest part's region.
+ *
+ * In order: part_prefix, then above, left, corner and last_cols.
+ */
+struct RmsScratchLayout
+{
+  std::int32_t max_rows;
+  std::int32_t max_cols;
+  std::int32_t max_tiles_y;
+  std::int32_t max_tiles_x;
+
+  RmsScratchLayout(const std::int32_t n_y, const std::int32_t n_x, const std::int32_t boxsize)
+  {
+    const std::int32_t window_size = boxsize > 0 ? boxsize : 1;
+    max_rows = std::min(rms_part_size + window_size - 1, n_y);
+    max_cols = std::min(rms_part_size + window_size - 1, n_x);
+    max_tiles_y = (max_rows + 31) / 32;
+    max_tiles_x = (max_cols + 31) / 32;
+  }
+  std::size_t prefix_size() const
+  {
+    return static_cast<std::size_t>(max_rows * max_cols);
+  }
+  std::size_t above_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_y * max_cols);
+  }
+  std::size_t left_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_x * max_rows);
+  } // also last_cols
+  std::size_t corner_size() const
+  {
+    return static_cast<std::size_t>(max_tiles_y * max_tiles_x);
+  } // also tile_totals
+  std::size_t total() const
+  {
+    return prefix_size() + above_size() + 2 * left_size() + 2 * corner_size();
+  }
+};
 } // namespace
 
-void gpu_rms_noise_map(const float *plane, size_t n_y, size_t n_x, long boxsize, float *row_window_sums,
-                       double *row_prefix, DeviceVector<std::byte> &row_prefix_scan_storage, float *out_rms,
-                       float *out_median, MedianScratch &scratch, cudaStream_t stream)
+std::size_t gpu_rms_noise_map_scratch_size(const std::int32_t n_y, const std::int32_t n_x, const std::int32_t boxsize)
 {
-  assert(n_y > 0 && n_x > 0);
+  return RmsScratchLayout(n_y, n_x, boxsize).total();
+}
 
-  // The horizontal pass: the per-row prefix sums of the squares, then every pixel's window sum from two of them.
-  window_kernel(plane, n_y, n_x, row_prefix, row_prefix_scan_storage, stream);
-  launch_per_element(window_diff, n_y * n_x, stream, row_prefix, n_y, n_x, boxsize, row_window_sums);
-  // The vertical pass: the prefix sums down each column of those sums, then the root of the mean from two of them,
-  // as the first pass of the RMS median.
-  window_kernel_cols(row_window_sums, n_y, n_x, row_prefix, row_prefix_scan_storage, stream);
-  radix_median(WindowDiffCols{row_prefix, n_y, n_x, boxsize, out_rms}, out_rms, n_y * n_x, false, 1.F, out_median,
-               scratch, stream);
+void check_gpu_rms_box(const std::int32_t n_y, const std::int32_t n_x, const std::int32_t boxsize)
+{
+  const RmsScratchLayout layout(n_y, n_x, boxsize);
+  if (layout.max_tiles_y > max_carry_tiles || layout.max_tiles_x > max_carry_tiles)
+  {
+    constexpr std::int32_t max_region = max_carry_tiles * 32;
+    throw std::invalid_argument("the GPU RMS noise map takes boxes of at most " +
+                                std::to_string(max_region - rms_part_size + 1) + " on planes with a side over " +
+                                std::to_string(max_region) + ": got " + std::to_string(boxsize) + " on a " +
+                                std::to_string(n_y) + " x " + std::to_string(n_x) + " plane");
+  }
+}
+
+void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize, double *scratch,
+                       float *out_rms, float *out_median, MedianScratch &median_scratch, cudaStream_t stream)
+{
+  BREIFAST_CHECK(n_y > 0 && n_x > 0, "the plane is not empty");
+  check_gpu_rms_box(n_y, n_x, boxsize);
+  const RmsScratchLayout layout(n_y, n_x, boxsize);
+
+  double *part_prefix = scratch;
+  double *above = part_prefix + layout.prefix_size();
+  double *left = above + layout.above_size();
+  double *corner = left + layout.left_size();
+  double *last_cols = corner + layout.corner_size();
+  double *tile_totals = last_cols + layout.left_size();
+
+  const std::int32_t rows = n_y;
+  const std::int32_t cols = n_x;
+  const std::int32_t radius = boxsize / 2;
+  const std::int32_t window_size = boxsize > 0 ? boxsize : 1;
+
+  // The parts one after the other on the stream, sharing the scratch. A part's region is its outputs plus the rows and
+  // columns their boxes reach, clipped to the image.
+  for (std::int32_t part_y0 = 0; part_y0 < rows; part_y0 += rms_part_size)
+  {
+    const std::int32_t part_rows = std::min(rms_part_size, rows - part_y0);
+    const std::int32_t region_y0 = std::max(part_y0 - radius, 0);
+    const std::int32_t region_rows = std::min(part_y0 + part_rows + window_size - radius - 1, rows) - region_y0;
+    for (std::int32_t part_x0 = 0; part_x0 < cols; part_x0 += rms_part_size)
+    {
+      const std::int32_t part_cols = std::min(rms_part_size, cols - part_x0);
+      const std::int32_t region_x0 = std::max(part_x0 - radius, 0);
+      const std::int32_t region_cols = std::min(part_x0 + part_cols + window_size - radius - 1, cols) - region_x0;
+      const std::int32_t tiles_y = (region_rows + 31) / 32;
+      const std::int32_t tiles_x = (region_cols + 31) / 32;
+
+      const dim3 tile_grid(static_cast<unsigned int>(tiles_x), static_cast<unsigned int>(tiles_y));
+      tile_prefix<<<tile_grid, dim3(32, tile_warps), 0, stream>>>(plane, cols, region_y0, region_x0, region_rows,
+                                                                  region_cols, part_prefix, last_cols, tile_totals);
+      CHECK_GPU(cudaGetLastError());
+      launch(part_carries, carry_blocks(region_rows, region_cols), block_size, stream, part_prefix, last_cols,
+             tile_totals, region_rows, region_cols, above, left, corner);
+      box_rms<<<box_rms_grid(part_rows, part_cols), block_size, 0, stream>>>(
+          part_prefix, above, left, corner, region_y0, region_x0, region_rows, region_cols, part_y0, part_x0, part_cols,
+          rows, cols, boxsize, out_rms);
+      CHECK_GPU(cudaGetLastError());
+    }
+  }
+  radix_median(RadixValues{out_rms}, out_rms, static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x), false, 1.F,
+               out_median, median_scratch, stream);
 }
 
 void gpu_combine_noise_map(const float *rms, const float *base_noise, const float *selfnoise_offset,
@@ -221,7 +618,7 @@ void gpu_combine_noise_map(const float *rms, const float *base_noise, const floa
                            float *out_noise_map, const size_t n_pixels, float *out_median, MedianScratch &scratch,
                            cudaStream_t stream)
 {
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   radix_median(CombineNoise{rms, base_noise, selfnoise_offset, dde_noise, selfnoise_scale, dde_scale, out_noise_map},
                out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream);
 }

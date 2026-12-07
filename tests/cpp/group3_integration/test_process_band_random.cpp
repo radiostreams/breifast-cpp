@@ -98,22 +98,22 @@ TEST_CASE("process_band matches an independent Python reference across a batch o
     }
 
     BandSlice band{.start = 0,
-                   .stop = static_cast<long>(n_channels),
+                   .stop = static_cast<std::int32_t>(n_channels),
                    .selfnoise_scale_factor = c.at("selfnoise_scale_factor").get<float>(),
                    .label = "bandA"};
 
     PlaneConfig config;
     config.subtract_mean = c.at("subtract_mean").get<bool>();
     config.use_rms_noise_estimator = c.at("use_rms_noise_estimator").get<bool>();
-    config.boxsize = c.at("boxsize").get<long>();
-    config.inner_boxsize = c.at("inner_boxsize").get<long>();
+    config.boxsize = c.at("boxsize").get<std::int32_t>();
+    config.inner_boxsize = c.at("inner_boxsize").get<std::int32_t>();
     config.ddenoise_scaling_factor = c.at("ddenoise_scaling_factor").get<float>();
     config.reject_noise_threshold = 0.F;
     config.threshold = c.at("threshold").get<float>();
     config.beam_size_enabled = false;
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band(scratch, item, group, band, config, /*snr_cutoff_plane=*/{}, /*flux_cutoff_plane=*/{}, result);
 
     const auto &expected_detections = c.at("detections");
     INFO("case_id=" << c.at("case_id").get<int>() << " n=" << n_y << " n_channels=" << n_channels

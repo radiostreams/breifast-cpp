@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_vector.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
@@ -27,7 +28,9 @@ constexpr std::size_t n_y = 3;
 constexpr std::size_t n_x = 4;
 constexpr std::size_t n_channels = 2;
 
-// A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+/**
+ * \brief A 2-channel plane of ones, 3x4 by default, accepted at (0, 0) only, which yields one size-1 island there.
+ */
 struct Plane
 {
   PlaneBatchItem item;
@@ -79,23 +82,23 @@ TEST_CASE("gpu_process_plane produces the expected plane result", "[gpu][integra
   CHECK(result.detections.peak_y()[0] == 0);
   CHECK(result.detections.peak_x()[0] == 0);
   CHECK(result.detections.island_size()[0] == 1);
-  CHECK_THAT(result.detections.flux()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.local_noise()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.local_noise_median_ratio()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.signal_to_noise()[0], WithinRel(1.F, 1e-6));
+  CHECK_THAT(result.detections.flux()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.local_noise()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.local_noise_median_ratio()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.signal_to_noise()[0], WithinRel(1.F, 1e-6F));
   CHECK_THAT(result.detections.signal_to_noise_rms()[0], WithinAbs(0.F, 1e-6));
   CHECK_THAT(result.detections.signal_to_noise_extended_box()[0], WithinRel(expected_extended_box_snr, 1e-6));
   CHECK_THAT(result.detections.signal_to_noise_local_mad()[0], WithinRel(1.0 / 1.4826, 1e-6));
-  CHECK_THAT(result.detections.signal_to_noise_global_mad()[0], WithinRel(1.F / 1.4826F, 1e-6));
-  CHECK_THAT(result.detections.self_noise()[0], WithinRel(1.F, 1e-6));
-  CHECK_THAT(result.detections.excess_noise_factor()[0], WithinRel(1.F, 1e-6));
+  CHECK_THAT(result.detections.signal_to_noise_global_mad()[0], WithinRel(1.F / 1.4826F, 1e-6F));
+  CHECK_THAT(result.detections.self_noise()[0], WithinRel(1.F, 1e-6F));
+  CHECK_THAT(result.detections.excess_noise_factor()[0], WithinRel(1.F, 1e-6F));
   CHECK_THAT(result.detections.beam_chi2()[0], WithinAbs(0.F, 1e-6));
   CHECK_THAT(result.detections.boost()[0], WithinAbs(0.F, 1e-6));
 
   REQUIRE(result.min_sigma.has_value() == true);
   REQUIRE(result.max_sigma.has_value() == true);
-  CHECK_THAT(*result.min_sigma, WithinRel(1.F, 1e-6));
-  CHECK_THAT(*result.max_sigma, WithinRel(1.F, 1e-6));
+  CHECK_THAT(*result.min_sigma, WithinRel(1.F, 1e-6F));
+  CHECK_THAT(*result.max_sigma, WithinRel(1.F, 1e-6F));
   CHECK(result.histograms[2][6] == 1L);
   REQUIRE(result.median_noises.size() == 1);
   CHECK_THAT(result.median_noises[0], WithinRel(1.0, 1e-9));
@@ -179,6 +182,38 @@ TEST_CASE("gpu_process_plane gives the same result on a reused slot", "[gpu][int
   check_same(run(small), fresh_small);
   check_same(run(large), fresh_large);
 }
+
+TEST_CASE("gpu_slot_bytes counts what a slot holds after a plane", "[gpu][integration]")
+{
+  if (!gpu::memory_pool_ready())
+  {
+    SKIP("the slot's buffers are measured in the memory pool");
+  }
+  const auto pool_used = []
+  {
+    int device = 0;
+    CHECK_GPU(cudaGetDevice(&device));
+    cudaMemPool_t pool = nullptr;
+    CHECK_GPU(cudaDeviceGetDefaultMemPool(&pool, device));
+    std::uint64_t used = 0;
+    CHECK_GPU(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used));
+    return used;
+  };
+  // Large enough for the per-pixel buffers to outweigh what the estimate leaves out.
+  const Plane plane(512, 1024);
+  gpu::GpuSharedInputs shared;
+  shared.assign(std::span{&plane.group, 1}, plane.config);
+  const std::uint64_t before = pool_used();
+  gpu::GpuSlot slot;
+  const gpu::StreamScope scope{slot.stream}; // as run_batch_core_gpu: the slot's buffers come from the pool
+  (void)gpu::gpu_process_plane(slot, shared, plane.item, plane.config);
+  const auto held = static_cast<double>(pool_used() - before);
+  const auto estimate = static_cast<double>(gpu::gpu_slot_bytes(plane.item, plane.config));
+  UNSCOPED_INFO("held " << held << " bytes, estimated " << estimate);
+  CHECK(held >= 0.9 * estimate);
+  CHECK(held <= estimate / 0.9);
+}
+
 TEST_CASE("GpuSharedInputs empties an input that the next assign does not have", "[gpu]")
 {
   Plane with_cutoff;
@@ -268,9 +303,9 @@ TEST_CASE("append_band_result appends detections in the order the bands are appe
 
   REQUIRE(detections.size() == 3);
   CHECK_THAT(detections.band_label(), Equals(std::vector<std::string>{"high", "high", "low"}));
-  CHECK_THAT(detections.peak_y(), Equals(std::vector<long>{3, 6, 1}));
-  CHECK_THAT(detections.peak_x(), Equals(std::vector<long>{4, 7, 2}));
-  CHECK_THAT(detections.island_size(), Equals(std::vector<long>{5, 8, 3}));
+  CHECK_THAT(detections.peak_y(), Equals(std::vector<std::int64_t>{3, 6, 1}));
+  CHECK_THAT(detections.peak_x(), Equals(std::vector<std::int64_t>{4, 7, 2}));
+  CHECK_THAT(detections.island_size(), Equals(std::vector<std::int64_t>{5, 8, 3}));
 
   CHECK(detections.flux()[0] == Approx(20.F));
   CHECK(detections.local_noise_median_ratio()[0] == Approx(4.F / 5.F));
@@ -329,9 +364,9 @@ TEST_CASE("append_band_result keeps the CPU histogram, median and sigma order", 
   append_band_result(first_band, {"I", "first"}, 2.F, true, result);
 
   CHECK(result.detections.size() == 0);
-  CHECK_THAT(result.histograms[0], Equals(std::vector<long>{1, 2}));
-  CHECK_THAT(result.histograms[1], Equals(std::vector<long>{3, 4}));
-  CHECK_THAT(result.histograms[2], Equals(std::vector<long>{5, 6}));
+  CHECK_THAT(result.histograms[0], Equals(std::vector<std::int64_t>{1, 2}));
+  CHECK_THAT(result.histograms[1], Equals(std::vector<std::int64_t>{3, 4}));
+  CHECK_THAT(result.histograms[2], Equals(std::vector<std::int64_t>{5, 6}));
   CHECK_THAT(result.median_noises, Equals(std::vector<double>{20.0, 10.0}));
   REQUIRE(result.min_sigma.has_value() == true);
   REQUIRE(result.max_sigma.has_value() == true);

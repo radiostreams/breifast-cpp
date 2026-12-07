@@ -21,6 +21,8 @@ using breifast::gpu::gpu_donut_std;
 using breifast::gpu::gpu_gather_at_peaks;
 using breifast::gpu::gpu_stamp_abs_extreme;
 using breifast::gpu::gpu_stamp_beam_chi2;
+using breifast::gpu::IslandLabel;
+using breifast::gpu::IslandScratch;
 using breifast::gpu::Stamp;
 using breifast::gpu::StampWindows;
 using breifast::gpu::Stream;
@@ -33,13 +35,17 @@ namespace
 {
 constexpr float lmad_scale = 1.4826F;
 
-// Square stamps of odd side laid side by side on a plane, each window centred on its stamp and inside the plane, so
-// that the windows read exactly the stamps (inner_half -1: nothing zeroed).
+/**
+ * \brief Square stamps of odd side laid side by side on a plane.
+ *
+ * Each window is centred on its stamp and inside the plane, so that the windows read exactly the stamps (inner_half -1:
+ * nothing zeroed).
+ */
 struct StampLayout
 {
   DeviceVector<float> plane;
-  DeviceVector<long> peak_y;
-  DeviceVector<long> peak_x;
+  DeviceVector<std::int64_t> peak_y;
+  DeviceVector<std::int64_t> peak_x;
   StampWindows windows;
 
   explicit StampLayout(const std::vector<std::vector<float>> &stamps)
@@ -68,16 +74,21 @@ struct StampLayout
     peak_y = upload(centre_y);
     peak_x = upload(centre_x);
     windows = StampWindows{.plane = plane,
-                           .n_y = side,
-                           .n_x = n_x,
+                           .n_y = static_cast<std::int32_t>(side),
+                           .n_x = static_cast<std::int32_t>(n_x),
                            .peak_y = peak_y,
                            .peak_x = peak_x,
-                           .radius = static_cast<long>(side / 2),
+                           .radius = static_cast<std::int32_t>(side / 2),
                            .inner_half = -1};
   }
 };
 
-// Pads a short list of values with zeros to a 3x3 stamp.
+/**
+ * \brief Pads a short list of values with zeros to a 3x3 stamp.
+ *
+ * \param values  the leading values of the stamp, at most nine
+ * \return the nine values of the stamp
+ */
 std::vector<float> pad_to_3x3(std::vector<float> values)
 {
   values.resize(9, 0.F);
@@ -86,12 +97,14 @@ std::vector<float> pad_to_3x3(std::vector<float> values)
 
 std::vector<float> run_donut(const std::vector<std::vector<float>> &stamps, float scale)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
   const Stream stream;
-  gpu_donut_median_abs(layout.windows, n_stamps, scale, device_out, stream);
+  IslandScratch scratch;
+  scratch.ensure(n_stamps);
+  gpu_donut_median_abs(layout.windows, n_stamps, scale, device_out, scratch, stream);
   return download(device_out, stream);
 }
 
@@ -100,8 +113,16 @@ float run_donut(const std::vector<float> &stamp, float scale)
   return run_donut(std::vector<std::vector<float>>{stamp}, scale)[0];
 }
 
-// Independent host oracle: sort the absolute values of the nonzero pixels and take the middle rank, averaged with rank
-// m/2 - 1 for even m, times scale.
+/**
+ * \brief Independent host oracle for the donut median of absolute values (lmad).
+ *
+ * Sorts the absolute values of the nonzero pixels and takes the middle rank, averaged with rank m/2 - 1 for even m,
+ * times scale.
+ *
+ * \param stamp  the pixels of the stamp, zero pixels are ignored
+ * \param scale  factor the median is multiplied by
+ * \return the scaled median, 0 when no pixel is nonzero
+ */
 float host_lmad(const std::vector<float> &stamp, float scale)
 {
   std::vector<float> nonzero;
@@ -123,7 +144,11 @@ float host_lmad(const std::vector<float> &stamp, float scale)
   return scale * (m % 2 == 1 ? hi : (lo + hi) / 2.F);
 }
 
-// plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see. 6 rows, 7 columns.
+/**
+ * \brief plane(y, x) = 100 + 10 * y + x, so every pixel is nonzero and the zero fill is easy to see.
+ *
+ * 6 rows, 7 columns.
+ */
 const std::vector<float> stamp_plane = {
     100.F, 101.F, 102.F, 103.F, 104.F, 105.F, 106.F, 110.F, 111.F, 112.F, 113.F, 114.F, 115.F, 116.F,
     120.F, 121.F, 122.F, 123.F, 124.F, 125.F, 126.F, 130.F, 131.F, 132.F, 133.F, 134.F, 135.F, 136.F,
@@ -132,7 +157,13 @@ const std::vector<float> stamp_plane = {
 constexpr size_t stamp_plane_n_y = 6;
 constexpr size_t stamp_plane_n_x = 7;
 
-// 21x21 stamp from the LCG, with the central (2 * inner_half + 1)^2 block zeroed.
+/**
+ * \brief 21x21 stamp from the LCG, with the central (2 * inner_half + 1)^2 block zeroed.
+ *
+ * \param seed  initial state of the LCG
+ * \param inner_half  half side of the central block that is zeroed
+ * \return the 441 pixels of the stamp, row major
+ */
 std::vector<float> lcg_stamp(uint32_t seed, long inner_half)
 {
   constexpr size_t side = 21;
@@ -156,12 +187,15 @@ std::vector<float> lcg_stamp(uint32_t seed, long inner_half)
 
 std::vector<float> run_abs_extreme(const std::vector<std::vector<float>> &stamps)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
+  IslandScratch scratch;
+  scratch.ensure(n_stamps);
+
   const Stream stream;
-  gpu_stamp_abs_extreme(layout.windows, n_stamps, device_out, stream);
+  gpu_stamp_abs_extreme(layout.windows, n_stamps, device_out, scratch, stream);
   return download(device_out, stream);
 }
 
@@ -170,7 +204,12 @@ float run_abs_extreme(const std::vector<float> &stamp)
   return run_abs_extreme(std::vector<std::vector<float>>{stamp})[0];
 }
 
-// Copies the cells of each island's stamp out, to check what the stamp kernels read.
+/**
+ * \brief Copies the cells of each island's stamp out, to check what the stamp kernels read.
+ *
+ * \param windows  the stamp windows, one block per island
+ * \param stamps  [out] the stamps one after the other, `stamp.size()` cells each
+ */
 __global__ void read_stamps_kernel(const StampWindows windows, float *stamps)
 {
   const Stamp stamp(windows, blockIdx.x);
@@ -181,11 +220,11 @@ __global__ void read_stamps_kernel(const StampWindows windows, float *stamps)
   }
 }
 
-std::vector<float> read_stamps(const std::vector<float> &plane, size_t n_y, size_t n_x,
-                               const std::vector<long> &centre_y, const std::vector<long> &centre_x, long radius,
-                               long inner_half)
+std::vector<float> read_stamps(const std::vector<float> &plane, std::int32_t n_y, std::int32_t n_x,
+                               const std::vector<long> &centre_y, const std::vector<long> &centre_x,
+                               std::int32_t radius, std::int32_t inner_half)
 {
-  const auto n_stamps = static_cast<unsigned int>(centre_y.size());
+  const auto n_stamps = static_cast<IslandLabel>(centre_y.size());
   const size_t side = static_cast<size_t>(2 * radius + 1);
   const auto device_plane = upload(plane);
   const auto device_cy = upload(centre_y);
@@ -206,12 +245,15 @@ std::vector<float> read_stamps(const std::vector<float> &plane, size_t n_y, size
 
 std::vector<float> run_donut_std(const std::vector<std::vector<float>> &stamps)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
+  IslandScratch scratch;
+  scratch.ensure(n_stamps);
+
   const Stream stream;
-  gpu_donut_std(layout.windows, n_stamps, device_out, stream);
+  gpu_donut_std(layout.windows, n_stamps, device_out, scratch, stream);
   return download(device_out, stream);
 }
 
@@ -220,7 +262,12 @@ float run_donut_std(const std::vector<float> &stamp)
   return run_donut_std(std::vector<std::vector<float>>{stamp})[0];
 }
 
-// Independent host oracle: population standard deviation of the nonzero pixels.
+/**
+ * \brief Independent host oracle: population standard deviation of the nonzero pixels.
+ *
+ * \param stamp  the pixels of the stamp, zero pixels are ignored
+ * \return the standard deviation, 0 when no pixel is nonzero
+ */
 double host_std(const std::vector<float> &stamp)
 {
   double sum = 0.;
@@ -246,7 +293,7 @@ double host_std(const std::vector<float> &stamp)
 std::vector<float> run_beam_chi2(const std::vector<std::vector<float>> &stamps, const std::vector<float> &kernel,
                                  const std::vector<float> &adjacent_noise, float inv_max_to_std_ratio = 1.F)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   std::vector<float> extreme(adjacent_noise.size());
   for (size_t i = 0; i < extreme.size(); ++i)
   {
@@ -562,8 +609,8 @@ TEST_CASE("gpu_gather_at_peaks reads four maps at each peak, and 0 without an RM
   const auto device_noise = upload(noise_map);
   const auto device_rms = upload(rms_map);
   const auto device_selfnoise = upload(selfnoise);
-  const auto device_peak_y = upload(std::vector<long>{0L, 0L, 3L});
-  const auto device_peak_x = upload(std::vector<long>{0L, 2L, 3L});
+  const auto device_peak_y = upload(std::vector<std::int64_t>{0, 0, 3});
+  const auto device_peak_x = upload(std::vector<std::int64_t>{0, 2, 3});
   DeviceVector<float> flux(3);
   DeviceVector<float> noise_at_peak(3);
   DeviceVector<float> rms_at_peak(3);

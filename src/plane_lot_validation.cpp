@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -104,6 +106,12 @@ void validate_plane_inputs(const std::vector<PlaneBatchItem> &items, const std::
     if (n_channels == 0 || n_y == 0 || n_x == 0)
     {
       fail(where + "stokes_cube has the empty shape " + format_shape(item.stokes_cube.shape()));
+    }
+    // the kernels index a plane's pixels with 32-bit signed integers
+    if (n_y * n_x > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+    {
+      fail(where + "stokes_cube planes have " + std::to_string(n_y * n_x) +
+           " pixels, more than the 2^31 - 1 supported");
     }
     const std::array cube_shape{n_channels, n_y, n_x};
     const std::array plane_shape{n_y, n_x};

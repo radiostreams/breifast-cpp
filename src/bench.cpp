@@ -1,12 +1,17 @@
-// Standalone executable that replays one real process_lot()/run_batch_core() call. Loads a lot dumped by breifast.py's
-// BREIFAST_DUMP_LOT hook and converted to a manifest.json + raw-array directory by small_test/dump_lot_for_cpp.py.
-//
-// Usage: bench <manifest_dir> [num_threads] [repeat] [max_items] [gpu] [pinned]
-//   num_threads: number of threads to bused by compute loops, <=0 means automatic (all CPUs). Default 0.
-//   repeat: number of times to re-run run_batch_core().
-//   max_items: keep only the first max_items planes, <=0 means all. Default 0.
-//   gpu: run run_batch_core_gpu() instead of the CPU path. Only in the bench_gpu build (-DBREIFAST_BENCH_GPU).
-//   pinned: with gpu, take the cubes from the pinned host memory pool, as the extension module does.
+/**
+ * \file bench.cpp
+ * \brief Standalone executable that replays one real process_lot()/run_batch_core() call.
+ *
+ * Loads a lot dumped by breifast.py's BREIFAST_DUMP_LOT hook and converted to a manifest.json + raw-array directory by
+ * small_test/dump_lot_for_cpp.py.
+ *
+ * Usage: bench \<manifest_dir\> [num_threads] [repeat] [max_items] [gpu] [pinned]
+ *   num_threads: number of threads to be used by compute loops, <=0 means automatic (all CPUs). Default 0.
+ *   repeat: number of times to re-run run_batch_core().
+ *   max_items: keep only the first max_items planes, <=0 means all. Default 0.
+ *   gpu: run run_batch_core_gpu() instead of the CPU path. Only in the bench_gpu build (-DBREIFAST_BENCH_GPU).
+ *   pinned: with gpu, take the cubes from the pinned host memory pool, as the extension module does.
+ */
 
 #include <algorithm>
 #include <chrono>
@@ -72,8 +77,8 @@ std::optional<xt::xtensor<T, N>> load_optional_tensor(const nlohmann::json &j, c
 BandSlice load_band_slice(const nlohmann::json &j)
 {
   BandSlice band;
-  band.start = j.at("start").get<long>();
-  band.stop = j.at("stop").get<long>();
+  band.start = j.at("start").get<std::int32_t>();
+  band.stop = j.at("stop").get<std::int32_t>();
   band.selfnoise_scale_factor = j.at("selfnoise_scale_factor").get<float>();
   band.label = j.at("label").get<std::string>();
   return band;
@@ -111,17 +116,17 @@ PlaneConfig load_config(const nlohmann::json &m, const std::string &base_dir)
   PlaneConfig config;
   config.subtract_mean = m.at("subtract_mean").get<bool>();
   config.use_rms_noise_estimator = m.at("use_rms_noise_estimator").get<bool>();
-  config.boxsize = m.at("boxsize").get<long>();
-  config.inner_boxsize = m.at("inner_boxsize").get<long>();
+  config.boxsize = m.at("boxsize").get<std::int32_t>();
+  config.inner_boxsize = m.at("inner_boxsize").get<std::int32_t>();
   config.ddenoise_scaling_factor = m.at("ddenoise_scaling_factor").get<float>();
   config.full_bandwidth = m.at("full_bandwidth").get<float>();
   config.reject_noise_threshold = m.at("reject_noise_threshold").get<float>();
-  config.histogram_detail = m.at("histogram_detail").get<long>();
-  config.max_sigma_bin = m.at("max_sigma_bin").get<long>();
+  config.histogram_detail = m.at("histogram_detail").get<std::int32_t>();
+  config.max_sigma_bin = m.at("max_sigma_bin").get<std::int32_t>();
   config.threshold = m.at("threshold").get<float>();
   config.save_stat_cubes = m.at("save_stat_cubes").get<bool>();
   config.beam_size_enabled = m.at("beam_size_enabled").get<bool>();
-  config.fixed_beam_halfsize = m.at("fixed_beam_halfsize").get<long>();
+  config.fixed_beam_halfsize = m.at("fixed_beam_halfsize").get<std::int32_t>();
   config.fixed_beam_kernel = load_optional_tensor<double, 2>(m, "fixed_beam_kernel", base_dir);
   config.baseline_flux = load_optional_tensor<float, 2>(m, "baseline_flux", base_dir);
   for (const auto &band_json : m.at("band_slices"))
@@ -173,7 +178,16 @@ double to_seconds(const timeval &tv)
   return static_cast<double>(tv.tv_sec) + static_cast<double>(tv.tv_usec) * 1e-6;
 }
 
-// vmstat counters are system-wide; on an exclusive node they are effectively this process's.
+/**
+ * \brief Prints the CPU and vmstat counters accumulated between two read_proc_counters() snapshots.
+ *
+ * The vmstat counters are system-wide; on an exclusive node they are effectively this process's.
+ *
+ * \param before   counters read before the measured region
+ * \param after    counters read after the measured region
+ * \param elapsed  wall-clock duration of the measured region, in seconds
+ * \param threads  number of threads available to the region, for the CPU utilisation
+ */
 void print_proc_counters_delta(const ProcCounters &before, const ProcCounters &after, double elapsed, int threads)
 {
   const double user = to_seconds(after.usage.ru_utime) - to_seconds(before.usage.ru_utime);
@@ -209,7 +223,7 @@ int main(int argc, char **argv)
   const int repeat = argc > 3 ? std::atoi(argv[3]) : 1;
   const int max_items = argc > 4 ? std::atoi(argv[4]) : 0;
   const bool use_gpu = argc > 5 && std::string(argv[5]) == "gpu";
-  const bool pin_cubes = argc > 6 && std::string(argv[6]) == "pinned";
+  [[maybe_unused]] const bool pin_cubes = argc > 6 && std::string(argv[6]) == "pinned";
 #ifndef BREIFAST_BENCH_GPU
   if (use_gpu)
   {

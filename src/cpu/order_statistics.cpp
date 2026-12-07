@@ -14,12 +14,15 @@ namespace
 {
 namespace radix
 {
-/// @brief Histogram bins per pass: each pass resolves 16 of the 32 key bits.
+/**
+ * \brief Histogram bins per pass: each pass resolves 16 of the 32 key bits.
+ */
 constexpr size_t n_bins = 1 << 16;
 
 /**
- * @brief Per-thread histogram (256 KB), reused by both passes and both key kinds.
- * @return This thread's histogram, `n_bins` entries.
+ * \brief Per-thread histogram (256 KB), reused by both passes and both key kinds.
+ *
+ * \return this thread's histogram, `n_bins` entries
  */
 inline std::vector<uint32_t> &histogram_scratch()
 {
@@ -28,25 +31,40 @@ inline std::vector<uint32_t> &histogram_scratch()
 }
 
 /**
- * @brief Order-preserving key of a float: `key(a) < key(b)` iff `a < b`. -0 sorts just below +0, NaN beyond +-inf.
+ * \brief Order-preserving key of a float: `key(a) < key(b)` iff `a < b`. -0 sorts just below +0, NaN beyond +-inf.
  */
 struct SignedKey
 {
-  /// @brief Key of `value`.
+  /**
+   * \brief Key of `value`.
+   *
+   * \param value  the float to key
+   * \return the key of `value`
+   */
   static uint32_t key(float value)
   {
     const auto bits = std::bit_cast<uint32_t>(value);
     const auto mask = static_cast<uint32_t>(static_cast<int32_t>(bits) >> 31) | 0x80000000U;
     return bits ^ mask;
   }
-  /// @brief Keys of a batch, lane by lane the same as the scalar key().
+  /**
+   * \brief Keys of a batch, lane by lane the same as the scalar key().
+   *
+   * \param value  the batch of floats to key
+   * \return the keys of the batch
+   */
   static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
   {
     const auto bits = xsimd::bitwise_cast<int32_t>(value);
     const auto mask = xsimd::bitwise_or(bits >> 31, xsimd::batch<int32_t>(0x80000000U));
     return xsimd::bitwise_cast<uint32_t>(bits ^ mask);
   }
-  /// @brief Inverse of key(): the float a key was made from.
+  /**
+   * \brief Inverse of key(): the float a key was made from.
+   *
+   * \param key  a key made by key()
+   * \return the float `key` was made from
+   */
   static float value(uint32_t key)
   {
     return std::bit_cast<float>(key ^ ((key & 0x80000000U) ? 0x80000000U : 0xFFFFFFFFU));
@@ -54,21 +72,51 @@ struct SignedKey
 };
 
 /**
- * @brief Key of `|value|`: the bits of a non-negative float already sort like its value.
+ * \brief SignedKey with every NaN keyed as a positive NaN, so that all NaNs sort above +inf.
+ */
+struct NanLastKey : SignedKey
+{
+  static uint32_t key(float value)
+  {
+    return SignedKey::key(std::isnan(value) ? std::abs(value) : value);
+  }
+  static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
+  {
+    return SignedKey::key(xsimd::select(xsimd::isnan(value), xsimd::abs(value), value));
+  }
+};
+
+/**
+ * \brief Key of `|value|`: the bits of a non-negative float already sort like its value.
  */
 struct AbsKey
 {
-  /// @brief Key of `|value|`.
+  /**
+   * \brief Key of `|value|`.
+   *
+   * \param value  the float to key
+   * \return the key of `|value|`
+   */
   static uint32_t key(float value)
   {
     return std::bit_cast<uint32_t>(value) & 0x7FFFFFFFU;
   }
-  /// @brief Keys of a batch, lane by lane the same as the scalar key().
+  /**
+   * \brief Keys of a batch, lane by lane the same as the scalar key().
+   *
+   * \param value  the batch of floats to key
+   * \return the keys of the batch
+   */
   static xsimd::batch<uint32_t> key(xsimd::batch<float> value)
   {
     return xsimd::bitwise_and(xsimd::bitwise_cast<uint32_t>(value), xsimd::batch<uint32_t>(0x7FFFFFFFU));
   }
-  /// @brief Inverse of key(): `|value|`.
+  /**
+   * \brief Inverse of key(): `|value|`.
+   *
+   * \param key  a key made by key()
+   * \return `|value|` for the `value` the key was made from
+   */
   static float value(uint32_t key)
   {
     return std::bit_cast<float>(key);
@@ -76,33 +124,40 @@ struct AbsKey
 };
 
 /**
- * @brief Exact median of the keys of `values`, reading `values` twice and never writing to it.
+ * \brief Exact median of the keys of `values`, reading `values` twice and never writing to it.
  *
  * Pass 1 histograms the top 16 key bits to find the bin holding rank k = n/2. Pass 2 histograms the low 16 bits of
  * the keys in that bin, which pins rank k exactly. For even n the median averages ranks k-1 and k.
  * Both passes compute keys on xsimd batches; histogram increments stay scalar, and a scalar loop covers the values past
  * the last whole batch.
- * @tparam Key SignedKey for the median of `values`, AbsKey for the median of `|values|`.
- * @param values Input, left unmodified.
- * @return Median as numpy computes it, NaN for empty input.
+ *
+ * \tparam Key       SignedKey for the median of `values`, AbsKey for the median of `|values|`,
+ *                   NanLastKey with skip_nan
+ * \tparam skip_nan  leave NaNs out, as np.nanmedian does; Key must sort them above every other value
+ * \param values  input, left unmodified
+ * \return the median as numpy computes it, NaN for empty input (or, with skip_nan, when all values are NaN)
  */
-template <typename Key> float select(std::span<const float> values)
+template <typename Key, bool skip_nan = false> float select(std::span<const float> values)
 {
   const size_t n = values.size();
   if (n == 0)
   {
     return std::numeric_limits<float>::quiet_NaN();
   }
-  const size_t k = n / 2;
   auto &histogram = histogram_scratch();
 
-  // Pass 1: the bin holding rank k, and how many keys sort below it.
+  // Pass 1: histogram of the top 16 key bits, and the number of NaNs when they are skipped.
   std::fill(histogram.begin(), histogram.end(), 0U);
 
+  size_t n_nan = 0;
   size_t i;
   for (i = 0; i + xsimd::batch<float>::size <= n; i += xsimd::batch<float>::size)
   {
     const auto batch = xsimd::load_unaligned(&values[i]);
+    if constexpr (skip_nan)
+    {
+      n_nan += static_cast<size_t>(std::popcount(xsimd::isnan(batch).mask()));
+    }
     const auto keys = Key::key(batch);
     alignas(64) uint32_t highs[xsimd::batch<float>::size];
     (keys >> 16).store_aligned(highs);
@@ -113,9 +168,22 @@ template <typename Key> float select(std::span<const float> values)
   }
   for (; i < n; ++i)
   {
+    if constexpr (skip_nan)
+    {
+      n_nan += std::isnan(values[i]) ? 1 : 0;
+    }
     histogram[Key::key(values[i]) >> 16]++;
   }
 
+  // NaN keys sort above all the others, so ranks 0 .. n_valid-1 are the values that are not NaN.
+  const size_t n_valid = n - n_nan;
+  if (n_valid == 0)
+  {
+    return std::numeric_limits<float>::quiet_NaN();
+  }
+  const size_t k = n_valid / 2;
+
+  // The bin holding rank k, and how many keys sort below it.
   uint32_t bin = 0;
   size_t below = 0;
   while (below + histogram[bin] <= k)
@@ -170,7 +238,7 @@ template <typename Key> float select(std::span<const float> values)
     }
   }
 
-  const bool need_k_minus_1 = (n % 2 == 0) && (k - 1 >= below);
+  const bool need_k_minus_1 = (n_valid % 2 == 0) && (k - 1 >= below);
   bool found_k_minus_1 = !need_k_minus_1;
   uint32_t k_low = 0;
   uint32_t k_minus_1_low = 0;
@@ -191,7 +259,7 @@ template <typename Key> float select(std::span<const float> values)
   }
 
   const float hi = Key::value((bin << 16) | k_low);
-  if (n % 2 == 1)
+  if (n_valid % 2 == 1)
   {
     return hi;
   }
@@ -209,6 +277,16 @@ float radix_median_of(std::span<const float> values)
 float radix_median_of_abs(std::span<const float> values)
 {
   return radix::select<radix::AbsKey>(values);
+}
+
+float radix_nanmedian_of(std::span<const float> values)
+{
+  return radix::select<radix::NanLastKey, true>(values);
+}
+
+float radix_nanmedian_of_abs(std::span<const float> values)
+{
+  return radix::select<radix::AbsKey, true>(values);
 }
 
 template <typename T> float median_of_abs(std::span<const T> values, std::vector<T> &scratch)
@@ -257,7 +335,5 @@ template <typename T> float median_of(std::span<const T> values, std::vector<T> 
 }
 
 template float median_of_abs<float>(std::span<const float>, std::vector<float> &);
-template float median_of_abs<double>(std::span<const double>, std::vector<double> &);
 template float median_of<float>(std::span<const float>, std::vector<float> &);
-template float median_of<double>(std::span<const double>, std::vector<double> &);
 } // namespace breifast::detail::median

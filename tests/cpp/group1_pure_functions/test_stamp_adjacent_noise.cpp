@@ -16,7 +16,11 @@ using Catch::Matchers::Equals;
 
 namespace
 {
-// A 7x7 stamp (radius 3) holding 1 .. 49 in row-major order, like np.arange(1, 50).reshape(7, 7).
+/**
+ * \brief A 7x7 stamp (radius 3) holding 1 .. 49 in row-major order, like np.arange(1, 50).reshape(7, 7).
+ *
+ * \return the stamp
+ */
 std::vector<float> counting_stamp()
 {
   std::vector<float> stamp(49);
@@ -58,7 +62,7 @@ TEST_CASE("stamp_zero_inner_box handles inner_boxsize 0, the radius itself and a
   CHECK_THAT(only_centre, Equals(expected_centre));
 
   // Half-width equal to the radius, or wider (clipped to the stamp): the whole stamp.
-  for (const long inner_boxsize : {3L, 4L, 100L})
+  for (const std::int32_t inner_boxsize : {3, 4, 100})
   {
     INFO("inner_boxsize " << inner_boxsize);
     auto whole = counting_stamp();

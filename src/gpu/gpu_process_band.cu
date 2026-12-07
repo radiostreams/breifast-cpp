@@ -1,29 +1,36 @@
 #include "gpu_band.hpp"
 
-#include <cassert>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "common/check.hpp"
 #include "gpu_runtime.hpp"
 
 namespace breifast::gpu
 {
 namespace
 {
-unsigned int read_count(const unsigned int *count, cudaStream_t stream)
+IslandLabel read_count(const IslandLabel *count, cudaStream_t stream)
 {
-  unsigned int host_count = 0;
-  CHECK_GPU(cudaMemcpyAsync(&host_count, count, sizeof(unsigned int), cudaMemcpyDeviceToHost, stream));
+  IslandLabel host_count = 0;
+  CHECK_GPU(cudaMemcpyAsync(&host_count, count, sizeof(IslandLabel), cudaMemcpyDeviceToHost, stream));
   CHECK_GPU(cudaStreamSynchronize(stream));
   return host_count;
 }
 
-/// Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+/**
+ * \brief Resizes `host` to `count` and copies the first `count` entries of `device` into it, on `stream`.
+ *
+ * \param device  the device column, at least `count` entries
+ * \param host    [out] the host column, resized to `count`
+ * \param count   number of entries to copy
+ * \param stream  stream of the asynchronous copy
+ */
 template <typename T>
 void copy_column(const DeviceVector<T> &device, std::vector<T> &host, std::size_t count, cudaStream_t stream)
 {
-  assert(count <= device.size());
+  BREIFAST_CHECK(count <= device.size(), "the device column holds the entries copied");
   host.resize(count);
   if (count > 0)
   {
@@ -48,13 +55,16 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
                       GpuBandResult &result, cudaStream_t stream)
 {
   const std::size_t n_pixels = plane.n_pixels();
-  assert(n_pixels > 0 && plane.n_channels > 0);
-  assert(band.start >= 0 && band.start < band.stop && static_cast<std::size_t>(band.stop) <= plane.n_channels);
-  assert(plane.max_sigma_bin > 0);
-  assert(plane.boxsize >= 0 && plane.inner_boxsize >= 0);
-  assert(plane.cube != nullptr && plane.weights != nullptr && plane.selfnoise_offset != nullptr &&
-         plane.selfnoise_raw != nullptr && plane.dde_noise != nullptr);
-  assert(band.beam_kernel == nullptr || (band.beam_halfsize >= 0 && plane.max_to_std_ratio > 0.F));
+  BREIFAST_CHECK(n_pixels > 0 && plane.n_channels > 0, "the plane is not empty and has channels");
+  BREIFAST_CHECK(band.start >= 0 && band.start < band.stop && band.stop <= plane.n_channels,
+                 "the band is a non-empty range inside the channels");
+  BREIFAST_CHECK(plane.max_sigma_bin > 0, "max_sigma_bin is positive");
+  BREIFAST_CHECK(plane.boxsize >= 0 && plane.inner_boxsize >= 0, "the box sizes are not negative");
+  BREIFAST_CHECK(plane.cube != nullptr && plane.weights != nullptr && plane.selfnoise_offset != nullptr &&
+                     plane.selfnoise_raw != nullptr && plane.dde_noise != nullptr,
+                 "the device inputs of the plane are set");
+  BREIFAST_CHECK(band.beam_kernel == nullptr || (band.beam_halfsize >= 0 && plane.max_to_std_ratio > 0.F),
+                 "a beam test has a non-negative half size and a positive max to std ratio");
 
   const float inv_band_size = 1.F / static_cast<float>(band.stop - band.start);
   const auto histogram_bins = static_cast<std::size_t>(2 * plane.max_sigma_bin);
@@ -71,9 +81,8 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     const float *base_noise = result.global_mad;
     if (plane.use_rms_noise_estimator)
     {
-      gpu_rms_noise_map(workspace.plane, plane.n_y, plane.n_x, plane.boxsize, workspace.row_sums, workspace.row_prefix,
-                        workspace.row_prefix_scan_storage, workspace.rms_map, result.rms_floor,
-                        workspace.median_scratch, stream);
+      gpu_rms_noise_map(workspace.plane, plane.n_y, plane.n_x, plane.boxsize, workspace.rms_scratch, workspace.rms_map,
+                        result.rms_floor, workspace.median_scratch, stream);
       rms = workspace.rms_map;
       base_noise = result.rms_floor;
     }
@@ -111,7 +120,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     }
   }
 
-  unsigned int n_islands = 0;
+  IslandLabel n_islands = 0;
   {
     const NvtxRange range{"label"};
     // An empty mask labels no island, so the count also tells whether anything passed the filters.
@@ -129,6 +138,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
 
   {
     const NvtxRange range{"island stats"};
+    gpu_number_islands(workspace.mask, n_pixels, workspace.labels, workspace.label_scratch, stream);
     gpu_label_stats(workspace.labels, workspace.snr, workspace.noise_map, n_pixels, plane.n_x, n_islands,
                     result.islands.peak_value, result.islands.peak_local_noise, result.islands.peak_y,
                     result.islands.peak_x, result.islands.island_size, workspace.island_scratch, stream);
@@ -143,9 +153,9 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
         .radius = plane.boxsize / 2,
         .inner_half = plane.inner_boxsize,
     };
-    gpu_stamp_abs_extreme(donut, n_islands, result.islands.stamp_extreme, stream);
-    gpu_donut_std(donut, n_islands, result.islands.donut_std, stream);
-    gpu_donut_median_abs(donut, n_islands, 1.4826F, result.islands.donut_lmad, stream);
+    gpu_stamp_abs_extreme(donut, n_islands, result.islands.stamp_extreme, workspace.island_scratch, stream);
+    gpu_donut_std(donut, n_islands, result.islands.donut_std, workspace.island_scratch, stream);
+    gpu_donut_median_abs(donut, n_islands, 1.4826F, result.islands.donut_lmad, workspace.island_scratch, stream);
 
     if (band.beam_kernel != nullptr)
     {
@@ -184,8 +194,7 @@ void GpuBandWorkspace::ensure(const GpuPlaneInput &input)
   noise_map.ensure(n_pixels);
   snr.ensure(n_pixels);
   mask.ensure(n_pixels);
-  row_sums.ensure(n_pixels);
-  row_prefix.ensure(n_pixels);
+  rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
   rms_map.ensure(n_pixels);
 
   labels.ensure(n_pixels);

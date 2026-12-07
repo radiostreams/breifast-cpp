@@ -1,6 +1,6 @@
 /**
- * @file islands.cpp
- * @brief Two-pass union-find implementation of label_islands().
+ * \file islands.cpp
+ * \brief Two-pass union-find implementation of label_islands().
  *
  * - Pass 1 walks the mask in raster order, assigning each `true` pixel a provisional label by looking at its
  *   already-visited up/left neighbors, and recording equivalences (via union-find) whenever two differently-labeled
@@ -8,14 +8,16 @@
  * - Pass 2 resolves every pixel's provisional label to its canonical union-find root and compacts the (possibly sparse)
  *   root values into a dense `1..count` range.
  */
+#include <algorithm>
 #include <array>
-#include <cassert>
+#include <cmath>
 #include <numeric>
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
 #include <xtensor/misc/xsort.hpp>
 #include <xtensor/views/xindex_view.hpp>
 
+#include "common/check.hpp"
 #include "islands.hpp"
 
 namespace breifast::islands
@@ -32,9 +34,9 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
   parents.clear();
   parents.push_back(0);
 
-  const auto find_root = [&](const size_t index)
+  const auto find_root = [&](const IslandLabel index)
   {
-    assert(index < parents.size());
+    BREIFAST_CHECK(index < parents.size(), "the label is in the union-find table");
     auto current_index = index;
     auto current_parent = parents[index];
     while (current_index != current_parent)
@@ -49,7 +51,7 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
     current_parent = parents[index];
     while (current_index != current_parent)
     {
-      const size_t prev_index = current_index;
+      const IslandLabel prev_index = current_index;
       current_index = current_parent;
       current_parent = parents[current_index];
       parents[prev_index] = root;
@@ -58,10 +60,10 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
     return root;
   };
 
-  const auto unite = [&](const size_t index0, const size_t index1)
+  const auto unite = [&](const IslandLabel index0, const IslandLabel index1)
   {
-    const size_t root0 = find_root(index0);
-    const size_t root1 = find_root(index1);
+    const IslandLabel root0 = find_root(index0);
+    const IslandLabel root1 = find_root(index1);
     if (root0 != root1)
     {
       parents[root1] = root0;
@@ -86,8 +88,9 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
 
       if (up == 0 && left == 0)
       {
-        labels(i_y, i_x) = parents.size();
-        parents.push_back(parents.size());
+        const auto new_label = static_cast<IslandLabel>(parents.size());
+        labels(i_y, i_x) = new_label;
+        parents.push_back(new_label);
         continue;
       }
 
@@ -121,12 +124,18 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
       if (root_to_compact_id[root] == 0)
       {
         peaks.emplace_back();
-        root_to_compact_id[root] = peaks.size();
+        root_to_compact_id[root] = static_cast<IslandLabel>(peaks.size());
+        // raster order: an island's first pixel is on its first row
+        peaks.back().y_begin = i_y;
+        peaks.back().x_begin = i_x;
       }
       label = root_to_compact_id[root];
 
       auto &peak = peaks[label - 1];
       peak.island_size++;
+      peak.y_end = i_y + 1;
+      peak.x_begin = std::min(peak.x_begin, i_x);
+      peak.x_end = std::max(peak.x_end, i_x + 1);
       const auto abs_value = std::abs(image(i_y, i_x));
       peak.local_noise = std::max(peak.local_noise, local_noise(i_y, i_x));
       if (abs_value > peak.value)
@@ -147,20 +156,162 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
   return result;
 }
 
-float island_boost(std::span<const size_t> labels, std::span<const float> baseline_flux, size_t n_y, size_t n_x,
-                   size_t label, float flux)
+float island_boost(std::span<const IslandLabel> labels, std::span<const float> baseline_flux, size_t n_x,
+                   const IslandLabels::PeakInfo &peak, IslandLabel label, float flux)
 {
-  assert(labels.size() == n_y * n_x);
-  assert(baseline_flux.size() == n_y * n_x);
+  BREIFAST_CHECK(baseline_flux.size() == labels.size(), "the baseline flux holds one value per pixel");
+  BREIFAST_CHECK(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x, "the island's box is inside the plane");
 
-  const auto labels_image =
-      xt::adapt(labels.data(), labels.size(), xt::no_ownership(), std::array<size_t, 2>{n_y, n_x});
-  const auto baseline_image =
-      xt::adapt(baseline_flux.data(), baseline_flux.size(), xt::no_ownership(), std::array<size_t, 2>{n_y, n_x});
-  const auto island_mask = xt::equal(labels_image, label);
-  const xt::xtensor<float, 1> ratio = flux / xt::filter(baseline_image, island_mask);
-  assert(ratio.size() > 0);
-  const auto max_abs_index = xt::argmax(xt::abs(ratio))();
-  return ratio(max_abs_index);
+  float boost = 0.F;
+  bool found = false;
+  for (size_t y = peak.y_begin; y < peak.y_end; ++y)
+  {
+    for (size_t x = peak.x_begin; x < peak.x_end; ++x)
+    {
+      const size_t i = y * n_x + x;
+      if (labels[i] != label)
+      {
+        continue;
+      }
+      const float ratio = flux / baseline_flux[i];
+      if (!found || std::abs(ratio) > std::abs(boost))
+      {
+        boost = ratio;
+        found = true;
+      }
+    }
+  }
+  BREIFAST_CHECK(found, "the island's box holds a pixel of the island");
+  return boost;
+}
+
+void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLabels::PeakInfo &peak, IslandLabel label,
+                 float value, std::span<float> out)
+{
+  BREIFAST_CHECK(out.size() == labels.size(), "the output holds one value per pixel");
+  BREIFAST_CHECK(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x, "the island's box is inside the plane");
+
+  for (size_t y = peak.y_begin; y < peak.y_end; ++y)
+  {
+    for (size_t x = peak.x_begin; x < peak.x_end; ++x)
+    {
+      const size_t i = y * n_x + x;
+      if (labels[i] == label)
+      {
+        out[i] = value;
+      }
+    }
+  }
+}
+
+size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
+                              std::int32_t cell_max, std::span<std::int32_t> out_cell_counts)
+{
+  BREIFAST_CHECK(cell_size > 0, "the cell size is positive");
+  const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
+
+  std::fill(out_cell_counts.begin(), out_cell_counts.end(), 0);
+  for (const auto &peak : peaks)
+  {
+    const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
+    const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
+    BREIFAST_CHECK(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < out_cell_counts.size(),
+                   "the island's cell is inside the cell grid");
+    ++out_cell_counts[cell_y * n_cells_x + cell_x];
+  }
+  return static_cast<size_t>(
+      std::ranges::count_if(out_cell_counts, [&](std::int32_t count) { return count > cell_max; }));
+}
+
+FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
+                                size_t n_x, size_t cell_size, std::int32_t cell_max, std::int32_t cell_hard)
+{
+  BREIFAST_CHECK(cell_size > 0, "the cell size is positive");
+  const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
+  const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
+  const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
+  BREIFAST_CHECK(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < cell_counts.size(),
+                 "the island's cell is inside the cell grid");
+  const std::int32_t count = cell_counts[cell_y * n_cells_x + cell_x];
+  if (count <= cell_max)
+  {
+    return FloodStatus::clear;
+  }
+  return (cell_hard != 0 && count <= cell_hard) ? FloodStatus::tagged : FloodStatus::dropped;
+}
+
+bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, std::int32_t margin)
+{
+  if (margin <= 0)
+  {
+    return false;
+  }
+  const auto y = static_cast<std::int32_t>(peak.coordinates.first);
+  const auto x = static_cast<std::int32_t>(peak.coordinates.second);
+  return x < margin || y < margin || x >= static_cast<std::int32_t>(n_x) - margin ||
+         y >= static_cast<std::int32_t>(n_y) - margin;
+}
+
+DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t peak_y,
+                            std::int32_t peak_x, float peak_flux, const DipoleSources &sources, double radius)
+{
+  BREIFAST_CHECK(plane.size() == n_y * n_x, "the plane holds n_y * n_x pixels");
+  BREIFAST_CHECK(sources.y.size() == sources.x.size() && sources.flux.size() == sources.x.size(),
+                 "the dipole sources have as many y, x and flux values");
+
+  DipoleMeasure measure;
+  double distance_min = std::numeric_limits<double>::infinity();
+  size_t i_min = 0;
+  for (size_t i_source = 0; i_source < sources.x.size(); ++i_source)
+  {
+    const double dx = sources.x[i_source] - static_cast<double>(peak_x);
+    const double dy = sources.y[i_source] - static_cast<double>(peak_y);
+    const double distance = std::sqrt(dx * dx + dy * dy);
+    if (distance < distance_min)
+    {
+      distance_min = distance;
+      i_min = i_source;
+    }
+  }
+  if (!std::isfinite(distance_min) || distance_min > radius)
+  {
+    return measure;
+  }
+
+  measure.source_flux = sources.flux[i_min];
+  measure.separation = distance_min;
+
+  const std::int32_t rows = static_cast<std::int32_t>(n_y);
+  const std::int32_t columns = static_cast<std::int32_t>(n_x);
+  // std::nearbyint rounds half to even in the default rounding mode, as Python's round()
+  const std::int32_t mirror_x =
+      static_cast<std::int32_t>(std::nearbyint(2. * sources.x[i_min] - static_cast<double>(peak_x)));
+  const std::int32_t mirror_y =
+      static_cast<std::int32_t>(std::nearbyint(2. * sources.y[i_min] - static_cast<double>(peak_y)));
+  if (mirror_y < 0 || mirror_y >= rows || mirror_x < 0 || mirror_x >= columns || peak_flux == 0.F)
+  {
+    return measure;
+  }
+
+  const std::int32_t half_width = std::clamp(static_cast<std::int32_t>(std::nearbyint(0.6 * distance_min)), 1, 4);
+  const bool want_negative = peak_flux > 0.F;
+  float best = plane[static_cast<size_t>(mirror_y * columns + mirror_x)];
+  float best_abs = -1.F;
+  for (std::int32_t i_y = std::max(mirror_y - half_width, 0); i_y < std::min(mirror_y + half_width + 1, rows); ++i_y)
+  {
+    for (std::int32_t i_x = std::max(mirror_x - half_width, 0); i_x < std::min(mirror_x + half_width + 1, columns);
+         ++i_x)
+    {
+      const float value = plane[static_cast<size_t>(i_y * columns + i_x)];
+      const bool opposite = want_negative ? value < 0.F : value > 0.F; // NaN and 0 never match
+      if (opposite && std::abs(value) > best_abs)
+      {
+        best_abs = std::abs(value);
+        best = value;
+      }
+    }
+  }
+  measure.mirror_ratio = static_cast<double>(best) / static_cast<double>(peak_flux);
+  return measure;
 }
 } // namespace breifast::islands

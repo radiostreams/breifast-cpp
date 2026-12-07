@@ -18,10 +18,20 @@ struct Result
   std::string mask; // one '0' or '1' per pixel
 };
 
-// Runs or_accept_masks on channel-major masks given as one string of '0' and '1' per channel. `out_mask` starts
-// filled with `prefill`, like per-thread scratch that still holds an earlier mask.
-Result run_or_accept_masks(const std::vector<std::string> &channels, long band_start, long band_stop,
-                           bool prefill = false)
+/**
+ * \brief Runs or_accept_masks on channel-major masks given as one string of '0' and '1' per channel.
+ *
+ * `out_mask` starts filled with `prefill`, like per-thread scratch that still holds an earlier mask.
+ *
+ * \param channels  one string of '0' and '1' per channel, all of the same length (the pixels)
+ * \param band_start  first channel of the band
+ * \param band_stop  one past the last channel of the band
+ * \param prefill  value every element of `out_mask` starts with
+ * \param usable  one flag per channel, or empty to use every channel
+ * \return whether any pixel is set, and the output mask as a string of '0' and '1'
+ */
+Result run_or_accept_masks(const std::vector<std::string> &channels, std::int32_t band_start, std::int32_t band_stop,
+                           bool prefill = false, const xt::xtensor<bool, 1> &usable = {})
 {
   const size_t n_pixels = channels.front().size();
   xt::xtensor<bool, 1> accept_mask;
@@ -39,8 +49,8 @@ Result run_or_accept_masks(const std::vector<std::string> &channels, long band_s
   out_mask.resize({n_pixels});
   out_mask.fill(prefill);
 
-  const bool any = or_accept_masks({accept_mask.data(), accept_mask.size()}, n_pixels, band_start, band_stop,
-                                   {out_mask.data(), out_mask.size()});
+  const bool any = or_accept_masks({accept_mask.data(), accept_mask.size()}, n_pixels, n_pixels, band_start, band_stop,
+                                   {out_mask.data(), out_mask.size()}, {usable.data(), usable.size()});
 
   std::string mask;
   for (size_t i = 0; i < n_pixels; ++i)
@@ -114,4 +124,85 @@ TEST_CASE("or_accept_masks sees a true pixel in the last channel and the last pi
 
   CHECK(result.any);
   CHECK_THAT(result.mask, Equals("000000000000000000000000000000001"));
+}
+
+TEST_CASE("or_accept_masks skips the channels that are not usable", "[or_accept_masks]")
+{
+  // Band [0, 5) with usable channels 1 and 3 only. Channels 0 (the first of the band), 2 (a gap) and 4 (the last) are
+  // all true: any of them leaking in would set every pixel.
+  const std::vector<std::string> channels = {
+      "1111111111111111111", "1000000001000000000", "1111111111111111111", "0000100000000000001", "1111111111111111111",
+  };
+
+  const auto result = run_or_accept_masks(channels, 0, 5, true, {false, true, false, true, false});
+
+  CHECK(result.any);
+  CHECK_THAT(result.mask, Equals("1000100001000000001"));
+}
+
+TEST_CASE("or_accept_masks returns false and an all-false mask when no channel of the band is usable",
+          "[or_accept_masks]")
+{
+  // Channel 0 is usable but outside the band [1, 3), whose channels are true but not usable. out_mask starts all true.
+  const std::vector<std::string> channels = {
+      "1111111111111111",
+      "1111111111111111",
+      "1111111111111111",
+  };
+
+  const auto result = run_or_accept_masks(channels, 1, 3, true, {true, false, false});
+
+  CHECK_FALSE(result.any);
+  CHECK_THAT(result.mask, Equals("0000000000000000"));
+}
+
+TEST_CASE("or_accept_masks reads the channels accept_mask_stride apart, and one shared mask at stride 0",
+          "[or_accept_masks]")
+{
+  const std::vector<std::string> channels = {
+      "0000100010000000010",
+      "1000000000001010000",
+      "0000000000110000000",
+  };
+  const size_t n_pixels = channels.front().size();
+  const auto expected = run_or_accept_masks(channels, 0, 3);
+
+  // the channels 4 elements apart past their 19 pixels, true in between: a read of a gap sets a pixel
+  const size_t stride = n_pixels + 4;
+  xt::xtensor<bool, 1> strided;
+  strided.resize({2 * stride + n_pixels});
+  strided.fill(true);
+  for (size_t c = 0; c < channels.size(); ++c)
+  {
+    for (size_t p = 0; p < n_pixels; ++p)
+    {
+      strided(c * stride + p) = channels[c][p] == '1';
+    }
+  }
+  xt::xtensor<bool, 1> out_mask;
+  out_mask.resize({n_pixels});
+  const bool any =
+      or_accept_masks({strided.data(), strided.size()}, stride, n_pixels, 0, 3, {out_mask.data(), out_mask.size()});
+  std::string mask;
+  for (size_t i = 0; i < n_pixels; ++i)
+  {
+    mask += out_mask(i) ? '1' : '0';
+  }
+  CHECK(any == expected.any);
+  CHECK_THAT(mask, Equals(expected.mask));
+
+  // channel 1's mask alone at stride 0: the OR over the band is that mask
+  xt::xtensor<bool, 1> shared;
+  shared.resize({n_pixels});
+  for (size_t p = 0; p < n_pixels; ++p)
+  {
+    shared(p) = channels[1][p] == '1';
+  }
+  CHECK(or_accept_masks({shared.data(), shared.size()}, 0, n_pixels, 0, 3, {out_mask.data(), out_mask.size()}));
+  mask.clear();
+  for (size_t i = 0; i < n_pixels; ++i)
+  {
+    mask += out_mask(i) ? '1' : '0';
+  }
+  CHECK_THAT(mask, Equals(channels[1]));
 }

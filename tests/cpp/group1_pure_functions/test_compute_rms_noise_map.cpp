@@ -13,9 +13,16 @@ using namespace breifast;
 
 namespace
 {
-// make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+/**
+ * \brief make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+ *
+ * \param scratch  per-thread scratch buffers used by compute_rms_noise_map
+ * \param plane  the image plane to compute the noise map of
+ * \param boxsize  side of the window of the rms
+ * \return the rms noise map, every value raised to at least the map's own median
+ */
 xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                            long boxsize)
+                                            std::int32_t boxsize)
 {
   xt::xtensor<float, 2> noise_map = compute_rms_noise_map(scratch, plane, boxsize);
   const float floor = detail::median::radix_median_of({noise_map.data(), noise_map.size()});
@@ -179,7 +186,7 @@ TEST_CASE("compute_rms_noise_map even boxsize windows are one pixel narrower tha
 TEST_CASE("compute_rms_noise_map on a uniform-value plane returns that constant everywhere",
          "[compute_rms_noise_map]")
 {
-  const auto check_uniform = [](size_t n_y, size_t n_x, float value, long boxsize)
+  const auto check_uniform = [](size_t n_y, size_t n_x, float value, std::int32_t boxsize)
   {
     ProcessBandScratch scratch;
     xt::xarray<float> plane;

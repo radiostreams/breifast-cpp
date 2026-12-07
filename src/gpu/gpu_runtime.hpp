@@ -6,7 +6,6 @@
 #include <driver_types.h>
 #include <nvtx3/nvToolsExt.h>
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -15,12 +14,19 @@
 #include <string>
 #include <utility>
 
+#include "common/check.hpp"
+
 namespace breifast::gpu
 {
-/// Whether stream-ordered allocation (cudaMallocAsync) can be used on this device. The first call also tells the
-/// device's memory pool to keep the blocks it is given back instead of returning them to the system at the next
-/// synchronisation, so that a block freed by one growth is there for the next. Never throws: any failure means false,
-/// and callers fall back to cudaMalloc. Assumes one device per process.
+/**
+ * \brief Whether stream-ordered allocation (cudaMallocAsync) can be used on this device.
+ *
+ * The first call also tells the device's memory pool to keep the blocks it is given back instead of returning them to
+ * the system at the next synchronisation, so that a block freed by one growth is there for the next. Never throws: any
+ * failure means false, and callers fall back to cudaMalloc. Assumes one device per process.
+ *
+ * \return true when cudaMallocAsync can be used
+ */
 inline bool memory_pool_ready()
 {
   static const bool ready = []() -> bool
@@ -40,15 +46,22 @@ inline bool memory_pool_ready()
   return ready;
 }
 
-/// NVTX domain of the GPU pipeline's ranges, so that Nsight Systems groups and filters them.
+/**
+ * \brief NVTX domain of the GPU pipeline's ranges, so that Nsight Systems groups and filters them.
+ *
+ * \return the domain handle, created on the first call
+ */
 inline nvtxDomainHandle_t nvtx_domain()
 {
   static const nvtxDomainHandle_t domain = nvtxDomainCreateA("breifast");
   return domain;
 }
 
-/// A range on the calling thread's timeline, from construction to destruction. Without a profiler attached, NVTX
-/// calls return at once.
+/**
+ * \brief A range on the calling thread's timeline, from construction to destruction.
+ *
+ * Without a profiler attached, NVTX calls return at once.
+ */
 class NvtxRange
 {
 public:
@@ -73,7 +86,9 @@ public:
   }
 };
 
-/// A CUDA runtime call that did not return cudaSuccess.
+/**
+ * \brief A CUDA runtime call that did not return cudaSuccess.
+ */
 class GpuError : public std::runtime_error
 {
 public:
@@ -92,8 +107,14 @@ private:
 
 namespace detail
 {
-/// True for the errors that CUDA documents as leaving the process unusable (driver_types.h: "the process must be
-/// terminated and relaunched"): every later CUDA call fails too.
+/**
+ * \brief True for the errors that CUDA documents as leaving the process unusable.
+ *
+ * driver_types.h: "the process must be terminated and relaunched"; every later CUDA call fails too.
+ *
+ * \param error  the error code to classify
+ * \return whether `error` is one of the sticky errors
+ */
 constexpr bool is_sticky(const cudaError_t error)
 {
   switch (error)
@@ -127,14 +148,23 @@ inline void check(const cudaError_t error, const char *const expression, const c
 } // namespace detail
 } // namespace breifast::gpu
 
-/// Throws GpuError when `expression`, a CUDA runtime call, does not return cudaSuccess. Kernel launches are checked
-/// with CHECK_GPU(cudaGetLastError()).
+/**
+ * \brief Throws GpuError when `expression`, a CUDA runtime call, does not return cudaSuccess.
+ *
+ * Kernel launches are checked with CHECK_GPU(cudaGetLastError()).
+ *
+ * \param expression  the CUDA runtime call to check
+ */
 #define CHECK_GPU(expression) ::breifast::gpu::detail::check((expression), #expression, __FILE__, __LINE__)
 
 namespace breifast::gpu
 {
-/// Owns a non-blocking CUDA stream. The destructor waits for the stream's work before destroying it, so a Stream
-/// declared after the buffers its work uses is destroyed first and nothing is freed while still in use.
+/**
+ * \brief Owns a non-blocking CUDA stream.
+ *
+ * The destructor waits for the stream's work before destroying it, so a Stream declared after the buffers its work uses
+ * is destroyed first and nothing is freed while still in use.
+ */
 class Stream
 {
 public:
@@ -161,18 +191,20 @@ public:
     reset();
   }
 
-  /// Waits for the work enqueued so far; throws GpuError if any of it failed.
+  /**
+   * \brief Waits for the work enqueued so far; throws GpuError if any of it failed.
+   */
   void synchronize() const
   {
     CHECK_GPU(cudaStreamSynchronize(get()));
   }
 
-  [[nodiscard]] cudaStream_t get() const noexcept
+  [[nodiscard]] cudaStream_t get() const
   {
-    assert(stream_ != nullptr && "moved-from Stream");
+    BREIFAST_CHECK(stream_ != nullptr, "the Stream was not moved from");
     return stream_;
   }
-  operator cudaStream_t() const noexcept
+  operator cudaStream_t() const
   {
     return get();
   }
@@ -195,7 +227,11 @@ private:
     return bound;
   }
 
-  /// Never throws: an error here comes from earlier work, which synchronize() reports.
+  /**
+   * \brief Waits for the stream's work and destroys it, if there is one.
+   *
+   * Never throws: an error here comes from earlier work, which synchronize() reports.
+   */
   void reset() noexcept
   {
     if (stream_ != nullptr)
@@ -209,8 +245,13 @@ private:
   cudaStream_t stream_ = nullptr;
 };
 
-/// While alive, local_stream() of the calling thread is `stream`: DeviceVector allocates on it and the plane code runs
-/// on it.
+/**
+ * \brief While alive, local_stream() of the calling thread is `stream`.
+ *
+ * DeviceVector allocates on it and the plane code runs on it.
+ *
+ * \param stream  the stream to bind to the calling thread; must outlive the scope
+ */
 class StreamScope
 {
 public:
@@ -229,23 +270,38 @@ private:
   Stream *previous_;
 };
 
-/// Owning device array, move-only. The implicit pointer conversion keeps kernel call sites short. Memory comes from the
-/// device's memory pool (cudaMallocAsync) on the calling thread's local_stream() when the device has one, else from
-/// cudaMalloc; it is freed with cudaFree, which also takes pool memory. Copies and memsets run on the stream that
-/// allocated the buffer.
+/**
+ * \brief Owning device array, move-only.
+ *
+ * The implicit pointer conversion keeps kernel call sites short. Memory comes from the device's memory pool
+ * (cudaMallocAsync) on the calling thread's local_stream() when the device has one, else from cudaMalloc; it is freed
+ * with cudaFree, which also takes pool memory. Copies and memsets run on the stream that allocated the buffer.
+ */
 template <typename T> class DeviceVector
 {
 public:
   DeviceVector() = default;
 
-  /// Uninitialised. Assert builds fill it with 0xFF bytes, so that a read before the first write shows up in tests.
+  /**
+   * \brief Allocates `n` uninitialised elements.
+   *
+   * Assert builds fill it with 0xFF bytes, so that a read before the first write shows up in tests.
+   *
+   * \param n  number of elements
+   */
   explicit DeviceVector(std::size_t n)
   {
     ensure(n);
     size_ = {n};
   }
 
-  // Written out so that a moved-from vector is empty: defaulted moves would leave its size behind with a null pointer.
+  /**
+   * \brief Takes over the buffer of `other`, which is left empty.
+   *
+   * Written out so that a moved-from vector is empty: defaulted moves would leave its size behind with a null pointer.
+   *
+   * \param other  the vector to move from
+   */
   DeviceVector(DeviceVector &&other) noexcept
       : data_{std::exchange(other.data_, nullptr)}, size_{std::exchange(other.size_, 0)},
         allocation_stream_(std::exchange(other.allocation_stream_, nullptr))
@@ -294,11 +350,17 @@ public:
     return vector;
   }
 
-  /// Grows to at least n elements; the contents are unspecified after growing. With memory pools, the new buffer is
-  /// taken from the pool in the order of the calling thread's stream, and the old one is given back in the order of the
-  /// stream that allocated it, with no device-wide synchronisation. That only holds when that stream is the calling
-  /// thread's: a buffer grown from another thread, or allocated synchronously, is freed with cudaFree, which waits for
-  /// the device. Without pools, everything is synchronous. A buffer from the pool may only be used on its stream.
+  /**
+   * \brief Grows to at least n elements; the contents are unspecified after growing.
+   *
+   * With memory pools, the new buffer is taken from the pool in the order of the calling thread's stream, and the old
+   * one is given back in the order of the stream that allocated it, with no device-wide synchronisation. That only
+   * holds when that stream is the calling thread's: a buffer grown from another thread, or allocated synchronously, is
+   * freed with cudaFree, which waits for the device. Without pools, everything is synchronous. A buffer from the pool
+   * may only be used on its stream.
+   *
+   * \param n  minimum number of elements
+   */
   void ensure(std::size_t n)
   {
     if (n <= size_)
@@ -340,10 +402,16 @@ public:
 #endif
   }
 
-  /// Grows to at least n elements and copies `host[0, n)` into the first n, on the stream that allocated the buffer:
-  /// the work queued on that stream after this call sees the data. `host` may be freed once the call returns if it is
-  /// pageable (the copy is staged by then); a page-locked `host` must outlive the copy, which runs asynchronously on
-  /// the stream.
+  /**
+   * \brief Grows to at least n elements and copies `host[0, n)` into the first n.
+   *
+   * The copy runs on the stream that allocated the buffer: the work queued on that stream after this call sees the
+   * data. `host` may be freed once the call returns if it is pageable (the copy is staged by then); a page-locked
+   * `host` must outlive the copy, which runs asynchronously on the stream.
+   *
+   * \param host  first of the n host elements to copy
+   * \param n     number of elements
+   */
   void assign(const T *host, std::size_t n)
   {
     ensure(n);
@@ -380,7 +448,14 @@ public:
   }
 
 private:
-  /// Copies and waits for the copy: a pageable host-to-device copy can return before its last DMA lands.
+  /**
+   * \brief Copies `host[0, n)` to the device and waits for the copy.
+   *
+   * A pageable host-to-device copy can return before its last DMA lands.
+   *
+   * \param host  first of the n host elements to copy
+   * \param n     number of elements
+   */
   void upload(const T *host, std::size_t n)
   {
     if (n > 0)

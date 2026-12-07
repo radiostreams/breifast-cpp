@@ -2,35 +2,32 @@
 
 #include <algorithm>
 #include <bit>
-#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <xsimd/xsimd.hpp>
 
+#include "common/check.hpp"
+
 namespace breifast::plane_lot::detail
 {
 
 SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const float> noise_map,
-                                 std::span<const float> snr_cutoff, std::span<const float> flux_cutoff,
+                                 std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
                                  const SnrFilterParams &params, std::span<float> out_snr, std::span<bool> image_mask,
-                                 std::array<std::span<long>, 3> histograms)
+                                 std::array<std::span<std::int64_t>, 3> histograms)
 {
   const size_t n_pixels = plane.size();
-  assert(noise_map.size() == n_pixels && out_snr.size() == n_pixels && image_mask.size() == n_pixels);
-  assert(params.max_sigma_bin > 0);
-  assert(std::ranges::all_of(histograms, [&](const auto &histogram)
-                             { return histogram.size() == static_cast<size_t>(2 * params.max_sigma_bin); }));
-  [[maybe_unused]] const auto covers_band = [&](std::span<const float> cutoff)
-  {
-    return cutoff.empty() || (params.band_start >= 0 && params.band_start < params.band_stop &&
-                              cutoff.size() >= static_cast<size_t>(params.band_stop) * n_pixels);
-  };
-  assert(covers_band(snr_cutoff) && covers_band(flux_cutoff));
-  for (const auto &histogram : histograms)
-  {
-    std::fill(histogram.begin(), histogram.end(), 0L);
-  }
+  BREIFAST_CHECK(noise_map.size() == n_pixels && out_snr.size() == n_pixels && image_mask.size() == n_pixels,
+                 "the noise map, the SNR and the mask hold one value per pixel");
+  BREIFAST_CHECK(params.max_sigma_bin > 0, "max_sigma_bin is positive");
+  BREIFAST_CHECK(std::ranges::all_of(histograms, [&](const auto &histogram)
+                                     { return histogram.size() == static_cast<size_t>(2 * params.max_sigma_bin); }),
+                 "each histogram has 2 * max_sigma_bin bins");
+  BREIFAST_CHECK(snr_cutoff_plane.empty() || snr_cutoff_plane.size() == n_pixels,
+                 "the SNR cutoff plane is empty or holds one value per pixel");
+  BREIFAST_CHECK(flux_cutoff_plane.empty() || flux_cutoff_plane.size() == n_pixels,
+                 "the flux cutoff plane is empty or holds one value per pixel");
 
   float local_min_sigma = std::numeric_limits<float>::infinity();
   float local_max_sigma = std::numeric_limits<float>::lowest();
@@ -39,10 +36,10 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
   const float *const noise_map_ptr = noise_map.data();
   float *const snr_ptr = out_snr.data();
   bool *const image_mask_ptr = image_mask.data();
-  const bool snr_cutoff_enabled = !snr_cutoff.empty();
-  const float *const snr_cutoff_ptr = snr_cutoff.data();
-  const bool flux_cutoff_enabled = !flux_cutoff.empty();
-  const float *const flux_cutoff_ptr = flux_cutoff.data();
+  const bool snr_cutoff_enabled = !snr_cutoff_plane.empty();
+  const float *const snr_cutoff_ptr = snr_cutoff_plane.data();
+  const bool flux_cutoff_enabled = !flux_cutoff_plane.empty();
+  const float *const flux_cutoff_ptr = flux_cutoff_plane.data();
 
 #if SCALAR
   const size_t first_scalar_pixel = 0;
@@ -64,33 +61,14 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
     auto snr = xsimd::select(valid, plane_val / noise_vec, xsimd::batch<float>(0.F));
     snr.store_unaligned(snr_ptr + i_pixel);
 
-    auto image_mask_vec = xsimd::batch_bool<float>::load_unaligned(image_mask_ptr + i_pixel);
-    image_mask_vec &= valid;
-    image_mask_vec.store_unaligned(image_mask_ptr + i_pixel);
+    // a NaN plane pixel under a valid noise gives a NaN SNR, which leaves the mask, the histograms and the sigma range
+    const auto mask0 =
+        xsimd::batch_bool<float>::load_unaligned(image_mask_ptr + i_pixel) && valid && xsimd::isfinite(snr);
 
-    const auto mask0 = image_mask_vec;
-
-    xsimd::batch<float, xsimd::default_arch> snr_cutoff_threshold_vec{0.F};
-    if (snr_cutoff_enabled)
-    {
-      for (auto i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
-      {
-        const auto snr_cutoff_vec = xsimd::load_unaligned(snr_cutoff_ptr + i_channel * n_pixels + i_pixel);
-        snr_cutoff_threshold_vec += snr_cutoff_vec;
-      }
-      snr_cutoff_threshold_vec *= params.inv_band_size;
-    }
-
-    xsimd::batch<float, xsimd::default_arch> flux_cutoff_threshold_vec{0.F};
-    if (flux_cutoff_enabled)
-    {
-      for (auto i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
-      {
-        const auto flux_cutoff_vec = xsimd::load_unaligned(flux_cutoff_ptr + i_channel * n_pixels + i_pixel);
-        flux_cutoff_threshold_vec += flux_cutoff_vec;
-      }
-      flux_cutoff_threshold_vec *= params.inv_band_size;
-    }
+    const auto snr_cutoff_threshold_vec =
+        snr_cutoff_enabled ? xsimd::load_unaligned(snr_cutoff_ptr + i_pixel) : xsimd::batch<float>(0.F);
+    const auto flux_cutoff_threshold_vec =
+        flux_cutoff_enabled ? xsimd::load_unaligned(flux_cutoff_ptr + i_pixel) : xsimd::batch<float>(0.F);
 
     const auto mask1 = mask0 && (snr_cutoff_disabled || xsimd::abs(snr) >= snr_cutoff_threshold_vec);
     const auto mask2 = mask1 && (flux_cutoff_disabled || xsimd::abs(plane_val) >= flux_cutoff_threshold_vec);
@@ -98,15 +76,15 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     mask3.store_unaligned(image_mask_ptr + i_pixel);
 
-    auto bin_index = xsimd::floor(snr + xsimd::batch<float>(params.max_sigma_bin));
-    bin_index -= xsimd::select(bin_index == xsimd::batch<float>(2 * params.max_sigma_bin), xsimd::batch<float>(1.F),
-                               xsimd::batch<float>(0.F));
+    auto bin_index = xsimd::floor(snr + xsimd::batch<float>(static_cast<float>(params.max_sigma_bin)));
+    bin_index -= xsimd::select(bin_index == xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin)),
+                               xsimd::batch<float>(1.F), xsimd::batch<float>(0.F));
 
     const auto in_range = bin_index >= xsimd::batch<float>(0.F) &&
                           bin_index < xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin));
     alignas(64) int32_t bins[xsimd::batch<float>::size];
     xsimd::batch_cast<int32_t>(bin_index).store_aligned(bins);
-    const auto add_to_histogram = [&](std::span<long> histogram, const xsimd::batch_bool<float> &mask)
+    const auto add_to_histogram = [&](std::span<std::int64_t> histogram, const xsimd::batch_bool<float> &mask)
     {
       for (auto bits = (mask && in_range).mask(); bits != 0; bits &= bits - 1)
       {
@@ -141,29 +119,11 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
     const auto noise = noise_map_ptr[i_pixel];
     const bool valid = noise != 0 && std::isfinite(noise);
     snr_ptr[i_pixel] = valid ? plane_ptr[i_pixel] / noise : 0;
-    image_mask_ptr[i_pixel] &= valid;
 
-    const auto mask0 = image_mask_ptr[i_pixel];
+    const bool mask0 = image_mask_ptr[i_pixel] && valid && std::isfinite(snr_ptr[i_pixel]);
 
-    float snr_cutoff_threshold = 0.F;
-    if (snr_cutoff_enabled)
-    {
-      for (auto i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
-      {
-        snr_cutoff_threshold += snr_cutoff_ptr[i_channel * n_pixels + i_pixel];
-      }
-      snr_cutoff_threshold *= params.inv_band_size;
-    }
-
-    float flux_cutoff_threshold = 0.F;
-    if (flux_cutoff_enabled)
-    {
-      for (auto i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
-      {
-        flux_cutoff_threshold += flux_cutoff_ptr[i_channel * n_pixels + i_pixel];
-      }
-      flux_cutoff_threshold *= params.inv_band_size;
-    }
+    const float snr_cutoff_threshold = snr_cutoff_enabled ? snr_cutoff_ptr[i_pixel] : 0.F;
+    const float flux_cutoff_threshold = flux_cutoff_enabled ? flux_cutoff_ptr[i_pixel] : 0.F;
 
     const auto mask1 = mask0 && (!snr_cutoff_enabled || std::abs(snr_ptr[i_pixel]) >= snr_cutoff_threshold);
     const auto mask2 = mask1 && (!flux_cutoff_enabled || std::abs(plane_ptr[i_pixel]) >= flux_cutoff_threshold);
@@ -172,13 +132,15 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     image_mask_ptr[i_pixel] = mask3;
 
-    long bin_index = std::floor(snr_ptr[i_pixel] + params.max_sigma_bin);
-    if (bin_index == 2 * params.max_sigma_bin)
+    float bin_value = std::floor(snr_ptr[i_pixel] + static_cast<float>(params.max_sigma_bin));
+    if (bin_value == static_cast<float>(2 * params.max_sigma_bin))
     {
-      bin_index = 2 * params.max_sigma_bin - 1;
+      bin_value -= 1.F;
     }
-    if (0 <= bin_index && bin_index < 2 * params.max_sigma_bin)
+    // the range is checked in float: converting a float outside the integer range is undefined
+    if (0.F <= bin_value && bin_value < static_cast<float>(2 * params.max_sigma_bin))
     {
+      const auto bin_index = static_cast<size_t>(static_cast<std::int32_t>(bin_value));
       if (mask0 && params.histogram_detail > 1)
       {
         histograms[0][bin_index]++;

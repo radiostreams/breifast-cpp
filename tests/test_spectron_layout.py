@@ -51,11 +51,11 @@ def make_inputs(seed=1):
         accept_mask=np.ones((NFREQ, NY, NX), bool),
         mean_image=rng.normal(0, 1e-5, (NFREQ, NY, NX)).astype(np.float32),
         snr_cutoff=np.zeros((NFREQ, NY, NX), np.float32),
-        flux_cutoff=np.full((NFREQ, NY, NX), 1e-6, np.float64),
+        flux_cutoff=np.full((NFREQ, NY, NX), 1e-6, np.float32),
         selfnoise_offset=np.abs(rng.normal(0, 1e-8, (NY, NX))).astype(np.float32),
         dde_noise=np.abs(rng.normal(0, 1e-8, (NY, NX))).astype(np.float32),
         nm_noise=np.zeros((NY, NX), np.float32),
-        noise_scale_sqrt=(1 + 0.05 * rng.random((NY, NX))).astype(np.float64),
+        noise_scale_sqrt=(1 + 0.05 * rng.random((NY, NX))).astype(np.float32),
         selfnoise=np.abs(rng.normal(0, 1e-3, (NY, NX))).astype(np.float32),
         baseline_flux=np.full((NY, NX), 1e-3, np.float32),
     )

@@ -12,9 +12,16 @@ using namespace breifast;
 
 namespace
 {
-// make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+/**
+ * \brief make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+ *
+ * \param scratch  per-thread scratch buffers used by compute_rms_noise_map
+ * \param plane  the image plane to compute the noise map of
+ * \param boxsize  side of the window of the rms
+ * \return the rms noise map, every value raised to at least the map's own median
+ */
 xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                            long boxsize)
+                                            std::int32_t boxsize)
 {
   xt::xtensor<float, 2> noise_map = compute_rms_noise_map(scratch, plane, boxsize);
   const float floor = detail::median::radix_median_of({noise_map.data(), noise_map.size()});
@@ -28,9 +35,18 @@ xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const x
 
 namespace
 {
-// Deterministic SplitMix64 generator, bit-for-bit identical to the Python reference script used to
-// derive the expected values below -- avoids needing a multi-megabyte fixture file to reproduce a
-// 3072x3072 plane.
+/**
+ * \brief Deterministic SplitMix64 generator of a plane.
+ *
+ * It is bit-for-bit identical to the Python reference script used to derive the expected values below, and avoids
+ * needing a multi-megabyte fixture file to reproduce a 3072x3072 plane.
+ *
+ * \param n_y  number of rows of the plane
+ * \param n_x  number of columns of the plane
+ * \param seed  initial state of the generator
+ * \param scale  half-width of the uniform distribution of the values, which lie in [-scale, scale)
+ * \return the generated `n_y` by `n_x` plane
+ */
 xt::xarray<float> splitmix64_plane(size_t n_y, size_t n_x, uint64_t seed, float scale)
 {
   xt::xarray<float> plane;

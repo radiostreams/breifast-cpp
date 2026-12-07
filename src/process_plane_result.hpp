@@ -1,10 +1,11 @@
 /**
- * @file process_plane_result.hpp
- * @brief Per-plane output structs shared by the CPU and GPU plane-processing paths.
+ * \file process_plane_result.hpp
+ * \brief Per-plane output structs shared by the CPU and GPU plane-processing paths.
  */
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -15,7 +16,7 @@
 namespace breifast
 {
 /**
- * @brief Per-pixel spectral-variance QA diagnostics accumulated across a plane's frequency channels (not used for
+ * \brief Per-pixel spectral-variance QA diagnostics accumulated across a plane's frequency channels (not used for
  *        detection, only diagnostic aggregation further downstream in breifast.py).
  */
 struct SpectralVarianceStats
@@ -28,7 +29,7 @@ struct SpectralVarianceStats
 };
 
 /**
- * @brief Everything process_plane() produces for one plane: detections, sigma range, per-band histograms, and (if
+ * \brief Everything process_plane() produces for one plane: detections, sigma range, per-band histograms, and (if
  *        multi-channel) variance QA stats.
  */
 struct ProcessPlaneResult
@@ -37,7 +38,7 @@ struct ProcessPlaneResult
   DetectionArrays detections;
   std::optional<float> min_sigma;
   std::optional<float> max_sigma;
-  std::array<std::vector<long>, 3> histograms;
+  std::array<std::vector<std::int64_t>, 3> histograms;
   std::vector<double> median_noises;
   std::optional<SpectralVarianceStats> variance_stats;
 };

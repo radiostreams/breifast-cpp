@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,15 +14,22 @@
 namespace breifast
 {
 struct PlaneBatchGroup;
+struct PlaneBatchItem;
 struct PlaneConfig;
 struct ProcessPlaneResult; // process_plane_result.hpp includes xtensor, which nvcc cannot compile
 } // namespace breifast
 
-// The band level of the GPU pipeline, for gpu_plane.cpp and the tests.
+/**
+ * \file gpu_band.hpp
+ * \brief The band level of the GPU pipeline, for gpu_plane.cpp and the tests.
+ */
 namespace breifast::gpu
 {
-/// The inputs every band of a plane shares, built once per plane: device pointers (null for an absent optional input)
-/// and the plane-wide settings.
+/**
+ * \brief The inputs every band of a plane shares, built once per plane.
+ *
+ * Device pointers (null for an absent optional input) and the plane-wide settings.
+ */
 struct GpuPlaneInput
 {
   float *cube = nullptr;             ///< [n_channels, n_y, n_x]; a single-channel band writes its SNR into its channel
@@ -34,14 +42,14 @@ struct GpuPlaneInput
   const float *flux_cutoff = nullptr;      ///< [n_channels, n_y, n_x], optional
   const float *baseline_flux = nullptr;    ///< [n_y, n_x], optional
 
-  std::size_t n_y = 0;
-  std::size_t n_x = 0;
-  std::size_t n_channels = 0;
+  std::int32_t n_y = 0;
+  std::int32_t n_x = 0;
+  std::int32_t n_channels = 0;
 
-  long boxsize = 0;
-  long inner_boxsize = 0;
-  long histogram_detail = 0;
-  long max_sigma_bin = 0;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 0;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 0;
 
   float ddenoise_scaling_factor = 1.F;
   float reject_noise_threshold = 0.F;
@@ -52,30 +60,36 @@ struct GpuPlaneInput
 
   std::size_t n_pixels() const
   {
-    return n_y * n_x;
+    return static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
   }
 };
 
-/// What changes from one band of the plane to the next.
+/**
+ * \brief What changes from one band of the plane to the next.
+ */
 struct GpuBand
 {
-  long start = 0;
-  long stop = 0;
+  std::int32_t start = 0;
+  std::int32_t stop = 0;
   float selfnoise_scale_factor = 1.F;
   const float *beam_kernel = nullptr; ///< device, (2 * beam_halfsize + 1)^2; null when the beam is disabled
-  long beam_halfsize = 0;
+  std::int32_t beam_halfsize = 0;
   float beam_kernel_sum = 0.F; ///< summed on the host, as the CPU does
   const bool *accept_mask = nullptr;
 };
 
-/// The per-island outputs of a band, declared once: IslandColumns<DeviceVector> on the device and
-/// IslandColumns<std::vector> on the host. tie() lists every column, for the code that treats them all alike.
+/**
+ * \brief The per-island outputs of a band, declared once.
+ *
+ * IslandColumns<DeviceVector> on the device and IslandColumns<std::vector> on the host. tie() lists every column, for
+ * the code that treats them all alike.
+ */
 template <template <class...> class Vector> struct IslandColumns
 {
   Vector<float> peak_value;
   Vector<float> peak_local_noise;
-  Vector<long> peak_y;
-  Vector<long> peak_x;
+  Vector<std::int64_t> peak_y;
+  Vector<std::int64_t> peak_x;
   Vector<unsigned int> island_size;
   Vector<float> stamp_extreme;
   Vector<float> donut_std;
@@ -99,39 +113,52 @@ template <template <class...> class Vector> struct IslandColumns
   }
 };
 
-/// Device buffers of gpu_process_band, grown to what each band needs and reused from band to band.
+/**
+ * \brief Device buffers of gpu_process_band, grown to what each band needs and reused from band to band.
+ */
 struct GpuBandWorkspace
 {
-  /// Grows the per-pixel buffers for a plane like `input`; the contents are unspecified after growing.
+  /**
+   * \brief Grows the per-pixel buffers for a plane like `input`; the contents are unspecified after growing.
+   *
+   * \param input  the plane whose size the buffers must fit
+   */
   void ensure(const GpuPlaneInput &input);
 
   DeviceVector<float> plane;
   DeviceVector<float> noise_map;
   DeviceVector<float> snr;
   DeviceVector<bool> mask;
-  DeviceVector<float> row_sums;
-  DeviceVector<double> row_prefix;                 // per-row prefix sums of the squares, input of the window sums
-  DeviceVector<std::byte> row_prefix_scan_storage; // temporary storage of that scan (grown by window_kernel)
+  DeviceVector<double> rms_scratch; ///< gpu_rms_noise_map's scratch
   DeviceVector<float> rms_map;
 
-  DeviceVector<unsigned int> labels;
+  DeviceVector<IslandLabel> labels;
   LabelScratch label_scratch;
   IslandScratch island_scratch;
 
-  DeviceVector<unsigned int> label_count{1};
+  DeviceVector<IslandLabel> label_count{1};
 
   MedianScratch median_scratch;
 };
 
-/// Device outputs of gpu_process_band, grown as needed and reused from band to band; the counts say how much of each
-/// buffer is valid.
+/**
+ * \brief Device outputs of gpu_process_band, grown as needed and reused from band to band.
+ *
+ * The counts say how much of each buffer is valid.
+ */
 struct GpuBandResult
 {
-  /// Grows every buffer for `n_islands` islands and `histogram_bins` bins, and sets histogram_bins; the contents are
-  /// unspecified after growing.
+  /**
+   * \brief Grows every buffer for `n_islands` islands and `histogram_bins` bins, and sets histogram_bins.
+   *
+   * The contents are unspecified after growing.
+   *
+   * \param n_islands       number of islands the island columns must hold
+   * \param histogram_bins  number of bins each histogram must hold
+   */
   void ensure(std::size_t n_islands, std::size_t histogram_bins);
 
-  unsigned int label_count = 0;   ///< valid entries of every island column
+  IslandLabel label_count = 0;    ///< valid entries of every island column
   std::size_t histogram_bins = 0; ///< valid entries of every histogram
 
   IslandColumns<DeviceVector> islands;
@@ -147,12 +174,23 @@ struct GpuBandResult
   DeviceVector<float> global_mad{1};
 };
 
-/// Runs one band on `stream` and leaves its outputs in `result`, growing `workspace` and `result` to what the band
-/// needs.
+/**
+ * \brief Runs one band on `stream` and leaves its outputs in `result`.
+ *
+ * Grows `workspace` and `result` to what the band needs.
+ *
+ * \param plane      the inputs shared by the bands of the plane
+ * \param band       what is specific to this band
+ * \param workspace  [in,out] scratch buffers, reused from band to band
+ * \param result     [out] the band's outputs
+ * \param stream     the stream the band runs on
+ */
 void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWorkspace &workspace,
                       GpuBandResult &result, cudaStream_t stream);
 
-/// Host copy of a GpuBandResult: every island column holds label_count entries.
+/**
+ * \brief Host copy of a GpuBandResult: every island column holds label_count entries.
+ */
 struct GpuBandHostResult
 {
   std::size_t label_count = 0;
@@ -170,7 +208,13 @@ struct GpuBandHostResult
   float global_mad = 0.F;
 };
 
-/// Copies the band outputs of `source` into `destination` and waits for `stream`.
+/**
+ * \brief Copies the band outputs of `source` into `destination` and waits for `stream`.
+ *
+ * \param source       the device outputs of the band
+ * \param destination  [out] the host copy
+ * \param stream       the stream the band ran on
+ */
 void copy_band_result(const GpuBandResult &source, GpuBandHostResult &destination, cudaStream_t stream);
 
 struct GpuBandLabels
@@ -179,12 +223,24 @@ struct GpuBandLabels
   std::string band_label;
 };
 
-/// Adds one processed band to `result` as the CPU process_band does: its histograms replace the previous band's, its
-/// median noise is appended, its sigma range merged, and its islands appended as detections. Called in CPU band order.
+/**
+ * \brief Adds one processed band to `result` as the CPU process_band does.
+ *
+ * Its histograms replace the previous band's, its median noise is appended, its sigma range merged, and its islands
+ * appended as detections. Called in CPU band order.
+ *
+ * \param band                    the band's host outputs
+ * \param labels                  the stokes and band labels of the detections
+ * \param max_to_std_ratio        the plane's max_to_std_ratio setting
+ * \param use_rms_noise_estimator whether the plane uses the RMS noise estimator
+ * \param result                  [in,out] the plane's result
+ */
 void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labels, float max_to_std_ratio,
                         bool use_rms_noise_estimator, breifast::ProcessPlaneResult &result);
 
-/// Device copy of one PlaneBatchGroup. An array the group does not have stays empty.
+/**
+ * \brief Device copy of one PlaneBatchGroup. An array the group does not have stays empty.
+ */
 struct GpuGroupInputs
 {
   DeviceVector<bool> accept_mask;
@@ -198,20 +254,32 @@ struct GpuGroupInputs
   std::vector<int> band_accepted;
 };
 
-/// What the planes of one call share on the device: every group's arrays and the baseline flux. Kept from call to call
-/// and grown as needed.
+/**
+ * \brief What the planes of one call share on the device: every group's arrays and the baseline flux.
+ *
+ * Kept from call to call and grown as needed.
+ */
 struct GpuSharedInputs
 {
-  /// Replaces the contents with `batch_groups` (the mean image only when the config subtracts it) and the config's
-  /// baseline flux, and waits for the copies. An input that is absent ends up empty, never left over from before.
+  /**
+   * \brief Replaces the contents with `batch_groups` and the config's baseline flux, and waits for the copies.
+   *
+   * The mean image is copied only when the config subtracts it. An input that is absent ends up empty, never left over
+   * from before.
+   *
+   * \param batch_groups  the groups of the call
+   * \param config        the configuration of the call
+   */
   void assign(std::span<const breifast::PlaneBatchGroup> batch_groups, const breifast::PlaneConfig &config);
 
-  std::vector<GpuGroupInputs> groups; // indexed like batch_groups
+  std::vector<GpuGroupInputs> groups; ///< indexed like batch_groups
   DeviceVector<float> baseline_flux;
   DeviceVector<int> band_any;
 };
 
-/// Device copies of a plane's own inputs, grown to the largest plane and reused.
+/**
+ * \brief Device copies of a plane's own inputs, grown to the largest plane and reused.
+ */
 struct GpuPlaneBuffers
 {
   DeviceVector<float> cube;
@@ -220,16 +288,21 @@ struct GpuPlaneBuffers
   DeviceVector<float> beam_kernel; ///< the current band's
 };
 
-/// Everything one plane in flight needs on the GPU, reused from plane to plane: the input buffers, the band workspace
-/// and outputs, the host staging, and the stream they all run on.
+/**
+ * \brief Everything one plane in flight needs on the GPU, reused from plane to plane.
+ *
+ * The input buffers, the band workspace and outputs, the host staging, and the stream they all run on.
+ */
 struct GpuSlot
 {
-  Stream stream; // first: destroyed after the buffers
+  Stream stream; ///< first: destroyed after the buffers
   GpuPlaneBuffers inputs;
   GpuBandWorkspace workspace;
   GpuBandResult result;
   GpuBandHostResult host;
-  // Spectral variance moments of the plane, per pixel.
+  /**
+   * \brief Spectral variance moments of the plane, per pixel.
+   */
   DeviceVector<float> sum_pow2;
   DeviceVector<float> sum_pow3;
   DeviceVector<float> sum_pow4;
@@ -240,4 +313,15 @@ struct GpuSlot
   GpuSlot &&operator=(const GpuSlot &) = delete;
   GpuSlot &operator=(GpuSlot &&) = default;
 };
+
+/**
+ * \brief Device bytes a GpuSlot holds once it has run `item`: the cube and the other per-plane buffers.
+ *
+ * Leaves out what depends on the island count, the beam kernel and CUB's scratch, small next to the per-pixel buffers.
+ *
+ * \param item    the plane
+ * \param config  the plane's configuration
+ * \return the number of bytes
+ */
+std::size_t gpu_slot_bytes(const breifast::PlaneBatchItem &item, const breifast::PlaneConfig &config);
 } // namespace breifast::gpu

@@ -1,18 +1,20 @@
 project('breifast-helpers-cpp', 'cpp',
-  version : '0.1.0',
+  version : '0.1.1',
   default_options : ['cpp_std=c++23', 'buildtype=release', 'debug=true', 'b_ndebug=true',
                       'cpp_args=-B/usr/bin', 'cpp_link_args=-B/usr/bin',
                       'cuda_std=c++20', 'cuda_ccbindir=/usr/bin'])
 
 # Step 14: -O2 without -march ran scalar SSE2 on an AVX-512 part; -O3 -march is 19% faster on one thread.
 add_project_arguments('-march=' + get_option('march'), '-fno-math-errno', language : 'cpp')
+# implicit narrowing conversions are made explicit where the code means them
+add_project_arguments('-Wconversion', language : 'cpp')
 
 # GPU targets (src/gpu), off by default so CPU-only builds need no nvcc. nvcc 12.4 takes host gcc 13 at most and
 # C++20 at most, so cuda_ccbindir points it at the system gcc. The nix shell exports NVCC_APPEND_FLAGS with
 # -Xcompiler -B/usr/bin (as cpp_args above) so nvcc links with the system ld and glibc.
 have_gpu = add_languages('cuda', required : get_option('gpu'), native : false)
 if have_gpu
-  add_project_arguments('-arch=' + get_option('gpu_arch'), '-lineinfo', language : 'cuda')
+  add_project_arguments('-arch=' + get_option('gpu_arch'), '-lineinfo', '-Xcompiler=-Wconversion', language : 'cuda')
   cudart_dep = dependency('cudart', method : 'pkg-config')
   cudart_libdir = cudart_dep.get_variable(pkgconfig : 'libdir')
 
@@ -115,17 +117,14 @@ catch2_dep = declare_dependency(
 )
 
 # ITT profiling (ittnotify.h / libittnotify.a), found as upstream finds it: ITT_ROOT env var wins, then the newest
-# local oneAPI VTune (/opt/intel/oneapi/vtune/*), then the EPFL cluster's spack path. Optional here: without any of
-# them the build goes on with __itt_pause/__itt_resume as no-ops (src/itt_compat.hpp), so that machines without
-# VTune (the SARAO/Rhodes nodes breifast runs on) can build the module at all.
+# local oneAPI VTune (/opt/intel/oneapi/vtune/*). Optional here: without either of them the build goes on
+# with __itt_pause/__itt_resume as no-ops (src/itt_compat.hpp), so that machines without VTune (the SARAO/Rhodes nodes breifast runs on) can build the module at all.
 fs = import('fs')
 itt_script = [
   'sh', '-c',
   'if [ -n "$ITT_ROOT" ] && [ -f "$ITT_ROOT/include/ittnotify.h" ]; then echo "$ITT_ROOT"; exit 0; fi; ' +
   'best="$(ls -d /opt/intel/oneapi/vtune/*/ 2>/dev/null | sort -V | tail -1)"; ' +
-  'if [ -n "$best" ] && [ -f "${best}include/ittnotify.h" ]; then echo "${best%/}"; exit 0; fi; ' +
-  'fallback="/ssoft/spack/pinot-noir/jed/v2/spack/opt/spack/linux-rhel9-x86_64_v3/gcc-11.4.1/intel-oneapi-vtune-2024.1.0-ggpuzpx5nqydg76zoguizove2pgh4c4i/vtune/2024.1"; ' +
-  'if [ -f "$fallback/include/ittnotify.h" ]; then echo "$fallback"; exit 0; fi; exit 1'
+  'if [ -n "$best" ] && [ -f "${best}include/ittnotify.h" ]; then echo "${best%/}"; exit 0; fi; exit 1'
 ]
 itt_found = run_command(itt_script, check : false)
 if itt_found.returncode() == 0
@@ -143,6 +142,7 @@ endif
 # own compiler arguments apply.
 cpu_sources = [
   'src/plane_lot_dispatch.cpp',
+  'src/numa_parallel.cpp',
   'src/plane_lot_validation.cpp',
   'src/cpu/channel_reductions.cpp',
   'src/cpu/island_stamps.cpp',
@@ -159,10 +159,8 @@ if have_gpu
   subdir('src/gpu')
 endif
 
-ext_sources = ['src/plane_lot_bindings.cpp', 'src/spectron/spectron_bindings.cpp',
-               'src/spectron/spectron_plane.cpp'] + cpu_sources
-# the spectron port reproduces numpy's float32/float64 rounding step by step: no fused multiply-adds
-ext_cpp_args = ['-ffp-contract=off']
+ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
+ext_cpp_args = []
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']
 ext_link_with = []
 ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, xtensor_python_dep, numpy_dep,
@@ -177,6 +175,9 @@ endif
 # static one -static-libstdc++ appends: name the archive here, after every other library that needs it, or the module
 # loads the system libstdc++ and needs its GLIBCXX version on the deployment hosts.
 ext_link_args += ['-l:libstdc++.a']
+# Keeps the static libstdc++ symbols out of the module's dynamic table: exported, its GNU_UNIQUE locale facet ids bind
+# to the libstdc++.so.6 numpy loads, while the rest of the locale stays in the module's copy
+ext_link_args += ['-Wl,--exclude-libs,ALL']
 
 ext_module = py.extension_module(
   'breifast_helpers',
@@ -211,7 +212,12 @@ bench = executable(
 )
 
 test_breifast_core_sources = cpu_sources + [
+  'tests/cpp/group1_pure_functions/test_add_into.cpp',
+  'tests/cpp/group1_pure_functions/test_any_finite.cpp',
+  'tests/cpp/group1_pure_functions/test_band_mean.cpp',
+  'tests/cpp/group1_pure_functions/test_band_model_coefficients.cpp',
   'tests/cpp/group1_pure_functions/test_build_gaussian_beam_kernel.cpp',
+  'tests/cpp/group1_pure_functions/test_check.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_rms_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_compact_mask.cpp',
@@ -224,12 +230,17 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_stamp_adjacent_noise.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_donut_stats.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_beam_chi2.cpp',
+  'tests/cpp/group1_pure_functions/test_stamp_psf_shape.cpp',
   'tests/cpp/group1_pure_functions/test_label_islands.cpp',
+  'tests/cpp/group1_pure_functions/test_linear_polarized_intensity.cpp',
   'tests/cpp/group1_pure_functions/test_island_boost.cpp',
   'tests/cpp/group1_pure_functions/test_median.cpp',
   'tests/cpp/group1_pure_functions/test_host_copies.cpp',
   'tests/cpp/group1_pure_functions/test_host_memory.cpp',
   'tests/cpp/group1_pure_functions/test_or_accept_masks.cpp',
+  'tests/cpp/group1_pure_functions/test_subtract_into.cpp',
+  'tests/cpp/group1_pure_functions/test_threshold_mask.cpp',
+  'tests/cpp/group1_pure_functions/test_usable_band_sum.cpp',
   'tests/cpp/group1_pure_functions/test_weighted_band_image.cpp',
   'tests/cpp/group2_snr_filters/test_compute_snr_and_apply_filters.cpp',
   'tests/cpp/group2_snr_filters/test_snr_and_filters.cpp',

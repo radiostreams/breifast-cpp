@@ -1,25 +1,26 @@
 /**
- * @file plane_lot_dispatch.hpp
- * @brief Manual C++ reimplementation of breifast.py's per-lot plane-processing dispatch (breifast.py:1157-1197).
+ * \file plane_lot_dispatch.hpp
+ * \brief Manual C++ reimplementation of breifast.py's per-lot plane-processing dispatch (breifast.py:1157-1197).
  *
  * Pipeline shape: a `LotBatch` holds one `PlaneBatchItem` per (interval, stokes) pair plus the shared
  * `PlaneBatchGroup` arrays each item's group_index points at. `run_lot_core()`/`run_batch_core()` dispatch
  * `process_plane()` over all items in parallel (via TBB); `process_plane()` loops over `PlaneConfig::band_slices`,
  * calling `process_band()` for each; `process_band()` computes the band's weighted image, noise map, SNR, and
  * (eventually) per-island detections into a shared `ProcessPlaneResult&`.
- *
  */
 #pragma once
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <ranges>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <xtensor/containers/xarray.hpp>
@@ -32,7 +33,9 @@
 #include <xtensor/views/xview.hpp>
 
 #include "cpu/beam_kernel.hpp"
+#include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"
+#include "cpu/scalar_reductions.hpp"
 #include "detection_arrays.hpp"
 #include "host_memory.hpp"
 #include "process_plane_result.hpp"
@@ -40,7 +43,7 @@
 namespace breifast
 {
 /**
- * @brief One contiguous range of channels within a plane, processed as one unit.
+ * \brief One contiguous range of channels within a plane, processed as one unit.
  *
  * Iterable (`begin()`/`end()`) over its channel indices via `std::views::iota`. `xrange()` returns a fresh
  * `xt::range(start, stop)` on every call — xtensor's range adaptor must be constructed at each `xt::view()`
@@ -48,10 +51,13 @@ namespace breifast
  */
 struct BandSlice
 {
-  long start = std::numeric_limits<long>::max();
-  long stop = std::numeric_limits<long>::lowest();
-  /// Precomputed self-noise scaling factor for this band (Python's `snsf` = `full_bandwidth / bandwidth`),
-  /// supplied by the Python side rather than computed here.
+  std::int32_t start = std::numeric_limits<std::int32_t>::max();
+  std::int32_t stop = std::numeric_limits<std::int32_t>::lowest();
+  /**
+   * \brief Precomputed self-noise scaling factor for this band (Python's `snsf` = `full_bandwidth / bandwidth`).
+   *
+   * Supplied by the Python side rather than computed here.
+   */
   float selfnoise_scale_factor = std::numeric_limits<float>::quiet_NaN();
   std::string label;
 
@@ -85,7 +91,7 @@ struct BandSlice
 };
 
 /**
- * @brief Run-level configuration shared by every plane/band processed in a lot.
+ * \brief Run-level configuration shared by every plane/band processed in a lot.
  *
  * Mirrors the keyword arguments of breifast.py's per-plane processing loop (subtract_mean, noise-estimator choice,
  * cutoff/threshold parameters, etc.).
@@ -93,77 +99,31 @@ struct BandSlice
 class PlaneConfig
 {
 private:
-  /**
-   * @brief Median of the max of `n` iid standard-normal samples (breifast.py:67-74's `max_to_std_ratio`).
-   *
-   * Finds where the CDF of "max of n samples" crosses 0.5 via a 1000-point search over `[-10, 10]`, linearly
-   * interpolating between the two straddling samples. Result is cached in a process-wide map (shared by every
-   * `PlaneConfig` instance), keyed by `n`, so it's computed at most once per distinct `n`.
-   * @param n Sample count (typically a postage-stamp box's pixel count).
-   * @return The ratio, always non-negative.
-   */
-  static float max_to_std_ratio(const size_t n)
-  {
-    const auto compute = [](const size_t n)
-    {
-      constexpr size_t n_samples = 1'000;
-      constexpr float x_ampl = 10.F;
-      float x_prev = -10.F;
-      float f_prev = 0.5F * (1.F + std::erf(x_prev / std::sqrt(2.F)));
-      float F_prev = 1.F - std::pow(1.f - f_prev, n);
-      for (size_t i = 1; i < n_samples; ++i)
-      {
-        const auto x_val = -x_ampl + static_cast<float>(i) * 2.F * x_ampl / static_cast<float>(n_samples - 1);
-        const auto f_val = 0.5F * (1.F + std::erf(x_val / std::sqrt(2.F)));
-        const auto F_val = 1.F - std::pow(1.f - f_val, static_cast<float>(n));
-        if (F_val >= 0.5F)
-        {
-          return std::abs(x_prev + (x_val - x_prev) * (0.5f - F_prev) / (F_val - F_prev));
-        }
-        x_prev = x_val;
-        f_prev = f_val;
-        F_prev = F_val;
-      }
-      return std::abs(x_prev);
-    };
-
-    static std::unordered_map<size_t, float> cache;
-    static std::mutex cache_mutex;
-    std::lock_guard<std::mutex> lock{cache_mutex};
-    const auto it = cache.find(n);
-    if (it != cache.cend())
-    {
-      return it->second;
-    }
-    const auto value = compute(n);
-    cache.emplace(n, value);
-    return value;
-  }
-
   mutable std::optional<float> max_to_std_ratio_value_;
 
 public:
   std::vector<BandSlice> band_slices;
   bool subtract_mean = false;
   bool use_rms_noise_estimator = true;
-  long boxsize = 0;
-  long inner_boxsize = 10;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 10;
   float ddenoise_scaling_factor = 1.f;
   float full_bandwidth = 0.f;
   float reject_noise_threshold = 0.f;
-  long histogram_detail = 0;
-  long max_sigma_bin = 200;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 200;
   float threshold = 0.f;
   bool save_stat_cubes = false;
   bool beam_size_enabled = false;
   std::optional<xt::xtensor<double, 2>> fixed_beam_kernel;
-  long fixed_beam_halfsize = 0;
+  std::int32_t fixed_beam_halfsize = 0;
   std::optional<xt::xtensor<float, 2>> baseline_flux;
 
   /**
-   * @brief max_to_std_ratio() for this config's postage-stamp box (`(2*(boxsize/2)+1)^2` pixels), cached per instance
+   * \brief max_to_std_ratio() for this config's postage-stamp box (`(2*(boxsize/2)+1)^2` pixels), cached per instance
    *        after the first call.
-   * @return The cached ratio.
+   *
+   * \return the cached ratio
    */
   float max_to_std_ratio_value() const
   {
@@ -173,13 +133,13 @@ public:
     }
     const auto radius = boxsize / 2;
     const auto n = (2 * radius + 1) * (2 * radius + 1);
-    max_to_std_ratio_value_ = max_to_std_ratio(n);
+    max_to_std_ratio_value_ = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(n));
     return *max_to_std_ratio_value_;
   }
 };
 
 /**
- * @brief One (interval, stokes) unit of work: a plane's worth of channel data.
+ * \brief One (interval, stokes) unit of work: a plane's worth of channel data.
  *
  * `group_index` looks up the shared `PlaneBatchGroup` (accept_mask, mean_image, noise arrays) this item's Stokes
  * label reuses across many planes in the lot.
@@ -187,7 +147,7 @@ public:
 struct PlaneBatchItem
 {
   size_t group_index = 0;
-  HostCube stokes_cube; // pooled, page-locked in GPU builds: the GPU uploads it at full speed
+  HostCube stokes_cube; ///< pooled, page-locked in GPU builds: the GPU uploads it at full speed
   xt::xtensor<float, 1> weights;
   xt::xtensor<bool, 1> nonzero_channels;
   std::string stokes_label;
@@ -195,7 +155,7 @@ struct PlaneBatchItem
 };
 
 /**
- * @brief Per-Stokes-label arrays shared by every `PlaneBatchItem` that references them via `group_index` (accept
+ * \brief Per-Stokes-label arrays shared by every `PlaneBatchItem` that references them via `group_index` (accept
  *        mask, mean image, noise/cutoff maps).
  */
 struct PlaneBatchGroup
@@ -210,24 +170,56 @@ struct PlaneBatchGroup
 };
 
 /**
- * @brief One already-loaded lot: every plane to process, plus the groups they reference — the input to
+ * \brief A group's cutoff maps averaged over each band, indexed like `PlaneConfig::band_slices`; a map the group does
+ *        not have leaves its vector empty.
+ */
+struct BandCutoffPlanes
+{
+  std::vector<std::vector<float>> snr;  ///< `[n_bands][n_pixels]` mean of `snr_cutoff` over each band
+  std::vector<std::vector<float>> flux; ///< `[n_bands][n_pixels]` mean of `flux_cutoff` over each band
+};
+
+/**
+ * \brief Averages the group's cutoff maps over each band of the config, in float (see band_average()).
+ *
+ * The maps are the same for every plane of the group, so run_batch_core() averages them once per run.
+ *
+ * \param group   the group, providing the optional `snr_cutoff` and `flux_cutoff`
+ * \param config  the run-level configuration, providing the band slices
+ * \return the averaged maps
+ */
+BandCutoffPlanes average_cutoffs_over_bands(const PlaneBatchGroup &group, const PlaneConfig &config);
+
+/**
+ * \brief One already-loaded lot: every plane to process, plus the groups they reference — the input to
  *        run_lot_core().
  */
 struct LotBatch
 {
   std::vector<PlaneBatchItem> planes;
-  std::vector<PlaneBatchGroup> groups; // indexed by PlaneBatchItem::group_index
+  std::vector<PlaneBatchGroup> groups; ///< indexed by PlaneBatchItem::group_index
 };
 
-/// The beam of one band: its half size, and its kernel, empty when the beam is disabled.
+/**
+ * \brief The beam of one band: its half size, and its kernel, empty when the beam is disabled.
+ */
 struct BeamKernel
 {
-  size_t halfsize = 0;
+  std::int32_t halfsize = 0;
   std::optional<xt::xtensor<float, 2>> kernel;
 };
 
-/// Half size and kernel of the beam for the band: the fixed kernel of the config, or a Gaussian built from the band's
-/// weighted beam axes. Both backends call it, so they use the same kernel.
+/**
+ * \brief Half size and kernel of the beam for the band: the fixed kernel of the config, or a Gaussian built from the
+ *        band's weighted beam axes.
+ *
+ * Both backends call it, so they use the same kernel.
+ *
+ * \param item    the plane, providing the weights and the beam axes
+ * \param band    the band to build the beam for
+ * \param config  the run-level configuration, providing the fixed kernel when there is one
+ * \return the beam of the band
+ */
 inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSlice &band, const PlaneConfig &config)
 {
   BeamKernel beam;
@@ -246,7 +238,7 @@ inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSli
         beam_kernel_halfsize_flt += (*item.beam_major_axis)(i_channel);
       }
       beam_kernel_halfsize_flt *= 3 / static_cast<float>(band.size());
-      beam.halfsize = static_cast<long>(beam_kernel_halfsize_flt) + 1;
+      beam.halfsize = static_cast<std::int32_t>(beam_kernel_halfsize_flt) + 1;
 
       // The band weights and their sum, computed as process_band computes them.
       const xt::xtensor<float, 1> weights_sliced = xt::view(item.weights, band.xrange());
@@ -264,12 +256,243 @@ inline BeamKernel beam_kernel_for_band(const PlaneBatchItem &item, const BandSli
   return beam;
 }
 
+/**
+ * \brief A (band, y, x) array whose planes are C-contiguous; `band_stride` is in elements, 0 for a broadcast band axis.
+ */
+template <typename T> struct BandArray
+{
+  const T *data = nullptr;
+  std::ptrdiff_t band_stride = 0;
+  const T *plane(std::int32_t band) const
+  {
+    return data + band * band_stride;
+  }
+  explicit operator bool() const
+  {
+    return data != nullptr;
+  }
+};
+
+/**
+ * \brief Opaque per-run store the spectron binding keeps its C-contiguous copies of non-contiguous input images in.
+ */
+struct InputCache;
+
+/**
+ * \brief Per-run settings of the spectron pipeline: the closure variables of procres' process_plane that do not
+ * change from plane to plane.
+ */
+struct SpectronConfig
+{
+  /**
+   * \brief C-contiguous copies of per-run input images that arrived with other memory layouts, made once per run.
+   *
+   * See plane_lot_bindings.cpp. Lives and dies with the run's Config.
+   */
+  mutable std::shared_ptr<InputCache> input_cache;
+
+  std::int32_t ny = 0;
+  std::int32_t nx = 0;
+  std::int32_t nfreq = 0;
+  struct Slice
+  {
+    std::int32_t start;
+    std::int32_t stop;
+    std::string label;
+  };
+  std::vector<Slice> band_slices; ///< forward order, as procres builds them
+
+  bool subtract_mean = false;
+  enum class NoiseEstimator
+  {
+    rms,
+    mad
+  } noise_estimator = NoiseEstimator::rms;
+  std::int32_t boxsize = 0;
+  std::int32_t inner_boxsize = 10;
+  double noise_floor_excess = 0.;
+  bool selfnoise_bandwidth_scaling = true;
+  double ddenoise_scaling_factor = 0.;
+  float full_bandwidth = 0.F;
+  double reject_noise_threshold = 0.;
+  std::int32_t histogram_detail = 0;
+  std::int32_t max_sigma_bin = 200;
+  bool skip_detection = false;
+  bool nominal_peaks = false; ///< flood_rate_early_planes and flood_rate_max
+  double threshold = 6.;       ///< the nominal detection threshold (tail calibration counts islands above it)
+
+  std::int32_t flood_cell_max = 0;
+  std::int32_t flood_cell_size = 0;
+  std::int32_t flood_cell_hard = 0;
+  std::int32_t edge_margin = 0;
+  double min_sigma_rms = 0.;
+
+  bool beam_size = false;
+  bool fixed_beam = false;          ///< beam_kernel is not None
+  std::vector<float> fixed_kernel;  ///< (2*fixed_halfsize+1)^2
+  std::int32_t fixed_halfsize = 0;
+  double fixed_bmaj = 0.; ///< the scalar bmaj of a fixed beam (dipole radius)
+
+  std::vector<double> dip_x;
+  std::vector<double> dip_y;
+  std::vector<double> dip_flux;
+  double dipole_radius = 0.;
+};
+
+/**
+ * \brief Per-plane inputs. Arrays are indexed by the Stokes slot procres uses for this plane (Q's for P).
+ */
+struct SpectronPlaneInputs
+{
+  // (nfreq, ny, nx) float32 views of the plane's cube slots, modified in place as procres does
+  float *cube = nullptr; ///< the slot used for detection (Q's for P)
+  std::ptrdiff_t cube_band_stride = 0;
+  float *cube_u = nullptr; ///< U for P; when set, the slot above is replaced by sqrt(Q^2 + U^2) first
+  std::ptrdiff_t cube_u_band_stride = 0;
+
+  std::vector<uint8_t> nonzero_gate; ///< nfreq
+  std::vector<float> weights;        ///< nfreq, float32 as procres has them
+  std::vector<float> chanwidth;      ///< nfreq
+  BandArray<uint8_t> accept_mask;    ///< (nfreq, ny, nx)
+  BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
+  BandArray<float> snr_cutoff;
+  BandArray<float> flux_cutoff;
+
+  // 2D noise terms, float32
+  const float *selfnoise_offset = nullptr;
+  const float *dde_noise = nullptr;
+  const float *nm_noise = nullptr;
+  BandArray<float> nm_noise_band; ///< per-band noise model
+  const float *noise_scale_sqrt = nullptr;
+  const float *selfnoise = nullptr; ///< raw selfnoise, recorded per detection
+  const float *baseline_flux = nullptr;
+
+  /**
+   * \brief Per-plane beam (float32, one per band), when beam_size and no fixed beam.
+   */
+  std::vector<float> bmaj, bmin, bpa;
+
+  std::vector<double> slice_threshold; ///< detection threshold in force per band slice (forward order)
+
+  // accumulator for the per-band inverse thermal variance (pb_ivar_sum[stokes]), shared between planes
+  double *pb_ivar = nullptr;
+  std::mutex *pb_ivar_lock = nullptr;
+
+  /**
+   * \brief procres' spectral-variance accumulators, folded here so that procres' main thread does not have to.
+   *
+   * This is what process_plane_result does with variance_stats: per-Stokes slices except the maxima, which take every
+   * slot.
+   */
+  struct Accumulators
+  {
+    double *spvar_sum = nullptr, *spskew_sum = nullptr, *spkurt_sum = nullptr; ///< (ny, nx)
+    double *spinvvar_sum = nullptr, *spmodel_sum = nullptr;                    ///< (ny, nx)
+    int64_t *spvar_counts = nullptr;                                           ///< (ny, nx)
+    double *spvar_max = nullptr, *spkurt_max = nullptr;                        ///< (nslots, ny, nx)
+    std::int32_t nslots = 0;
+    double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx)
+    int64_t *pb_var_counts = nullptr; ///< (nfreq)
+    std::mutex *lock = nullptr;
+  };
+  std::optional<Accumulators> accumulate;
+};
+
+/**
+ * \brief What process_plane returns, minus what the caller already has.
+ */
+struct SpectronPlaneResult
+{
+  bool returned_early = false; ///< no usable band: process_plane returned before the band loop
+  std::vector<uint8_t> usable;
+  std::int32_t live_without_finite = 0;
+
+  bool any_minsig = false;
+  double minsig = 0., maxsig = 0.;
+  std::optional<std::vector<std::int64_t>> hist[3];
+  std::vector<double> mednoises;
+  double last_mednoise = 0.; ///< the `mednoise` the detection table divides by (the last band's)
+
+  // detections
+  std::vector<std::int64_t> x;
+  std::vector<std::int64_t> y;
+  std::vector<std::int64_t> size;
+  std::vector<std::int64_t> flooded;
+  std::vector<std::string> band;
+  std::vector<float> flux, sigma_gmad, selfnoise, sigma_rms, sigma_lmad;
+  std::vector<double> sigma, sigma_ext, enf, beamchi2, psf_iso, psf_iso_x, psf_corr, dip_src, dip_mirror, dip_sep,
+      localnoise, boost;
+
+  /**
+   * \brief One detection, as spectron_measure_island() measures it.
+   */
+  struct Detection
+  {
+    std::int64_t y = 0;              ///< row of the peak pixel
+    std::int64_t x = 0;              ///< column of the peak pixel
+    std::int64_t size = 0;           ///< number of pixels of the island
+    bool flooded = false;            ///< kept in a flooded cell under flood_cell_hard
+    std::string band;                ///< label of the band slice
+    float flux = 0.F;                ///< plane value at the peak
+    double abs_snr = 0.;             ///< |snr| at the peak
+    float snr_extended_box = 0.F;    ///< flux / (donut extreme / max_to_std_ratio)
+    float snr_donut_rms = 0.F;       ///< flux / donut stddev
+    float snr_donut_lmad = 0.F;      ///< flux / donut lmad
+    float snr_global_mad = 0.F;      ///< flux / global MAD noise
+    float noise_ratio = 0.F;         ///< noise map / base noise at the peak
+    float local_noise = 0.F;         ///< max noise over the island
+    float selfnoise = 0.F;           ///< raw selfnoise at the peak
+    float boost = 0.F;               ///< flux boost against the baseline image, 0 without one
+    float beam_chi2 = 0.F;           ///< reduced chi2 of the beam fit, 0 without beam_size
+    plane_lot::detail::PsfShape psf; ///< NaNs without beam_size
+    islands::DipoleMeasure dipole;   ///< the defaults without the dipole test
+  };
+
+  /**
+   * \brief Appends `detection` to the detection columns, and counts it in flood_tagged when it is flooded.
+   *
+   * \param detection  the detection to append
+   */
+  void add(const Detection &detection);
+
+  /**
+   * \brief The peak of an island above the nominal threshold.
+   */
+  struct NominalPeak
+  {
+    double abs_snr; ///< |snr| at the peak
+    size_t y;       ///< row of the peak pixel, the first in raster order (the tail calibration counts distinct positions)
+    size_t x;       ///< column of the peak pixel
+  };
+  /**
+   * \brief Nominal-threshold islands, by band label: one peak per island, in label order.
+   */
+  std::vector<std::pair<std::string, std::vector<NominalPeak>>> nominal_peaks;
+
+  // counters the caller adds to its own
+  std::int32_t flood_dropped_islands = 0;
+  std::int32_t flood_dropped_cells = 0;
+  std::int32_t edge_dropped = 0;
+  std::int32_t rms_dropped = 0;
+  std::int32_t flood_tagged = 0;
+
+  // spectral variance (nfreq > 1)
+  bool has_variance = false;
+  std::vector<float> spvar, spskew, spkurt; ///< (ny, nx)
+  std::int32_t counts = 0;
+  std::vector<float> pb_var;       ///< (nfreq, ny, nx)
+  std::vector<double> inv_var;     ///< (ny, nx), empty when no single-band slice contributed
+  std::vector<double> model_excess;
+};
+
 struct ProcessBandScratch
 {
   xt::xtensor<float, 2> row_window_sums;
+  std::vector<std::int32_t> row_window_counts;
   std::vector<double> column_accumulators;
+  std::vector<std::int64_t> column_counts;
   xt::xtensor<float, 2> snr;
-  std::array<std::vector<long>, 3> histograms;
+  std::array<std::vector<std::int64_t>, 3> histograms;
   xt::xtensor<float, 2> windows_sums;
   xt::xtensor<float, 2> plane;
   std::vector<float> median_scratch;
@@ -278,24 +501,34 @@ struct ProcessBandScratch
   xt::xtensor<float, 2> stamp;
   xt::xtensor<float, 2> beam_stamp;
   islands::IslandLabels islands;
+  std::vector<double> band_mean;              ///< band means of the spectron path: mean image, cutoff maps
+  std::vector<float> snr_cutoff;              ///< a spectron slice's SNR cutoff map, averaged over its usable bands
+  std::vector<float> flux_cutoff;             ///< a spectron slice's flux cutoff map, averaged over its usable bands
+  xt::xtensor<bool, 2> nominal_mask;          ///< a spectron slice's pixels above the nominal threshold
+  xt::xtensor<float, 2> beam_kernel;          ///< a spectron slice's beam kernel
+  xt::xtensor<float, 2> psf_stamp;            ///< stamp of a spectron detection's PSF-shape measurement
+  std::vector<std::int32_t> psf_distance;     ///< workspace of stamp_psf_shape()
+  std::vector<double> band_iv;                ///< a spectron single-band slice's inverse variance, for pb_ivar
 };
 
 /**
- * @brief Local RMS noise estimate: a sliding `boxsize x boxsize` box filter over `plane`, edge-corrected so border
+ * \brief Local RMS noise estimate: a sliding `boxsize x boxsize` box filter over `plane`, edge-corrected so border
  *        windows use only their true (in-bounds) pixel count.
  *
  * Two separable passes: running sums of `plane^2` along each row into `scratch.row_window_sums`, then along each
  * column into `scratch.windows_sums`. The caller applies `make_noise_map(method='std')`'s median floor.
- * @param plane 2D image to compute the noise map over.
- * @param boxsize Full window width/height.
- * @return `sqrt(mean of plane^2 within each pixel's window)`, same shape as `plane`. Refers to
- *         `scratch.windows_sums`, so it stays valid only until the next call sharing that scratch.
+ *
+ * \param scratch  [in,out] buffers reused across calls: the running sums and the result live here
+ * \param plane    2D image to compute the noise map over
+ * \param boxsize  full window width/height
+ * \return `sqrt(mean of plane^2 within each pixel's window)`, same shape as `plane`. Refers to `scratch.windows_sums`,
+ *         so it stays valid only until the next call sharing that scratch.
  */
 const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                                   long boxsize);
+                                                   std::int32_t boxsize);
 
 /**
- * @brief Convert `plane` to SNR units and apply the full per-pixel cutoff cascade in one pass
+ * \brief Convert `plane` to SNR units and apply the full per-pixel cutoff cascade in one pass
  *        (breifast.py:741-804): SNR/valid-noisemap masking, optional `snr_cutoff`/`flux_cutoff`/
  *        `reject_noise_threshold` filters, histogram accumulation, plane-level min/max sigma tracking, and finally
  *        the `threshold` mask.
@@ -304,25 +537,27 @@ const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, 
  * `scratch.histograms` are resized-and-reused scratch buffers; `result.histograms` is overwritten from
  * `scratch.histograms` each call.
  * `result.min_sigma`/`max_sigma` persist and combine across every `process_band()` call for the plane.
- * @param scratch Supplies `scratch.snr` (resized to `plane`'s shape) and `scratch.histograms` (resized to
- *        `config.max_sigma_bin * 2`), both reused across calls to avoid a per-call allocation.
- * @param plane Band's weighted (or raw, for single-channel bands) image.
- * @param noise_map Combined noise map for this band (see process_band()).
- * @param median_noise Median of `noise_map`, used by the `reject_noise_threshold` filter.
- * @param inv_band_size `1 / band.size()`, used to average `snr_cutoff`/`flux_cutoff` over the band's channel range.
- * @param image_mask In/out: narrowed in place to the final per-pixel mask.
- * @param group Supplies the optional `snr_cutoff`/`flux_cutoff` arrays.
- * @param band Supplies the channel range to average cutoff arrays over.
- * @param config Supplies `max_sigma_bin`, `histogram_detail`, `threshold`, `reject_noise_threshold`.
- * @param result Histogram and min/max-sigma outputs are written here.
+ *
+ * \param scratch        [in,out] supplies `scratch.snr` (resized to `plane`'s shape) and `scratch.histograms`
+ *                       (resized to `config.max_sigma_bin * 2`), both reused across calls to avoid a per-call
+ *                       allocation
+ * \param plane          band's weighted (or raw, for single-channel bands) image
+ * \param noise_map      combined noise map for this band (see process_band())
+ * \param median_noise       median of `noise_map`, used by the `reject_noise_threshold` filter
+ * \param snr_cutoff_plane   `[n_pixels]` the group's `snr_cutoff` averaged over the band, or empty for no cutoff
+ * \param flux_cutoff_plane  `[n_pixels]` the group's `flux_cutoff` averaged over the band, or empty for no cutoff
+ * \param image_mask         [in,out] narrowed in place to the final per-pixel mask
+ * \param config             supplies `max_sigma_bin`, `histogram_detail`, `threshold`, `reject_noise_threshold`
+ * \param result             [in,out] histogram and min/max-sigma outputs are written here
  */
 void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
-                                   const xt::xtensor<float, 2> &noise_map, float median_noise, float inv_band_size,
-                                   xt::xtensor<bool, 2> &image_mask, const PlaneBatchGroup &group,
-                                   const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result);
+                                   const xt::xtensor<float, 2> &noise_map, float median_noise,
+                                   std::span<const float> snr_cutoff_plane, std::span<const float> flux_cutoff_plane,
+                                   xt::xtensor<bool, 2> &image_mask, const PlaneConfig &config,
+                                   ProcessPlaneResult &result);
 
 /**
- * @brief Process one band slice of one plane: mask, weight, denoise, convert to SNR, label islands, and compute
+ * \brief Process one band slice of one plane: mask, weight, denoise, convert to SNR, label islands, and compute
  *        every per-detection statistic for this band.
  *
  * Mirrors breifast.py's per-band-slice body inside the plane loop. Steps, each with early-exit checks so later,
@@ -334,81 +569,168 @@ void compute_snr_and_apply_filters(ProcessBandScratch &scratch, const xt::xtenso
  * local-MAD SNR variants), optionally fit a beam kernel for `beam_chi2`, and optionally compute flux `boost`
  * against `config.baseline_flux`. Writes histogram/min-max-sigma outputs and detections into `result`, shared
  * across every band of the plane.
- * @param item Plane data (stokes cube, weights, nonzero-channel mask, optional beam axes) to process. Mutated for
- *        single-channel bands, which overwrite their channel's `stokes_cube` slice with SNR values.
- * @param group Shared per-Stokes arrays (accept mask, mean image, noise maps).
- * @param band Channel range this call processes.
- * @param config Run-level configuration.
- * @param result Accumulator shared across all of this plane's process_band() calls.
+ *
+ * \param scratch  [in,out] per-thread buffers reused across calls
+ * \param item     [in,out] plane data (stokes cube, weights, nonzero-channel mask, optional beam axes) to process.
+ *                 Mutated for single-channel bands, which overwrite their channel's `stokes_cube` slice with SNR
+ *                 values.
+ * \param group    shared per-Stokes arrays (accept mask, mean image, noise maps)
+ * \param band     channel range this call processes
+ * \param config   run-level configuration
+ * \param snr_cutoff_plane   the group's `snr_cutoff` averaged over the band, or empty
+ * \param flux_cutoff_plane  the group's `flux_cutoff` averaged over the band, or empty
+ * \param result   [in,out] accumulator shared across all of this plane's process_band() calls
  */
 void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, const PlaneBatchGroup &group,
-                  const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result);
+                  const BandSlice &band, const PlaneConfig &config, std::span<const float> snr_cutoff_plane,
+                  std::span<const float> flux_cutoff_plane, ProcessPlaneResult &result);
 
 /**
- * @brief Compute per-pixel spectral-variance QA stats across all of a plane's frequency channels (raw sums of
+ * \brief Compute per-pixel spectral-variance QA stats across all of a plane's frequency channels (raw sums of
  *        squares/cubes/4th powers per pixel).
  *
  * Diagnostic aggregation only, not part of source detection — see breifast.py:960-1095's
  * `spvar`/`spskew`/`spkurt` computation and its running-sum accumulation in `process_plane_result`
  * (breifast.py:1107-1153).
  *
- * @param item Plane data providing the channel cube to accumulate over.
- * @param group Shared per-Stokes arrays.
- * @param config Run-level configuration.
- * @return Accumulated per-pixel moment sums and channel-validity mask.
+ * \param item    plane data providing the channel cube to accumulate over
+ * \param group   shared per-Stokes arrays
+ * \param config  run-level configuration
+ * \return accumulated per-pixel moment sums and channel-validity mask
  */
 SpectralVarianceStats compute_spectral_variance_stats(const PlaneBatchItem &item, const PlaneBatchGroup &group,
                                                       const PlaneConfig &config);
 
 /**
- * @brief Process every band of one plane, then (for multi-channel planes) compute plane-wide spectral-variance
+ * \brief Process every band of one plane, then (for multi-channel planes) compute plane-wide spectral-variance
  *        QA stats.
- * @param config Run-level configuration, including the band slices to process.
- * @param item Plane data to process.
- * @param group Shared per-Stokes arrays `item` references.
- * @return Combined detections/histograms/sigma-range/variance-stats for the plane.
+ *
+ * \param scratch  [in,out] per-thread buffers reused across calls
+ * \param config   run-level configuration, including the band slices to process
+ * \param item     [in,out] plane data to process
+ * \param group    shared per-Stokes arrays `item` references
+ * \param cutoffs  the group's cutoff maps averaged over each band, from average_cutoffs_over_bands()
+ * \return combined detections/histograms/sigma-range/variance-stats for the plane
+ */
+ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig &config, PlaneBatchItem &item,
+                                 const PlaneBatchGroup &group, const BandCutoffPlanes &cutoffs);
+
+/**
+ * \brief process_plane() for a single plane: averages the group's cutoff maps over the bands first.
+ *
+ * \param scratch  [in,out] per-thread buffers reused across calls
+ * \param config   run-level configuration, including the band slices to process
+ * \param item     [in,out] plane data to process
+ * \param group    shared per-Stokes arrays `item` references
+ * \return combined detections/histograms/sigma-range/variance-stats for the plane
  */
 ProcessPlaneResult process_plane(ProcessBandScratch &scratch, const PlaneConfig &config, PlaneBatchItem &item,
                                  const PlaneBatchGroup &group);
 
 /**
- * @brief Throws std::invalid_argument, naming the plane and the field, when a plane is inconsistent with itself, its
+ * \brief Throws std::invalid_argument, naming the plane and the field, when a plane is inconsistent with itself, its
  *        group or the config: array shapes, band ranges, group index, beam inputs and config values.
  *
  * Both backends run it on every plane before any work, so a bad input fails the whole call up front instead of one
  * plane midway.
+ *
+ * \param items   the planes to check
+ * \param groups  the groups the planes refer to
+ * \param config  the run-level configuration
  */
 void validate_plane_inputs(const std::vector<PlaneBatchItem> &items, const std::vector<PlaneBatchGroup> &groups,
                            const PlaneConfig &config);
 
 /**
- * @brief Run process_plane() over every item in `items`, in parallel via TBB.
+ * \brief Run process_plane() over every item in `items`, in parallel via TBB.
  *
  * Each item's group is looked up by `group_index` into `groups`. Every plane is validated first
  * (validate_plane_inputs()). If a plane throws during the run, the planes not started yet are skipped and its
  * exception is rethrown once the workers have stopped.
- * @param items Planes to process; not modified, but non-const to match TBB's expected iteration interface.
- * @param groups Shared per-Stokes arrays, indexed by `PlaneBatchItem::group_index`.
- * @param config Run-level configuration shared by every item.
- * @param num_threads TBB arena size; `<= 0` means `tbb::task_arena::automatic`.
- * @return One `ProcessPlaneResult` per item, in `items` order.
+ *
+ * \param items        planes to process; not modified, but non-const to match TBB's expected iteration interface
+ * \param groups       shared per-Stokes arrays, indexed by `PlaneBatchItem::group_index`
+ * \param config       run-level configuration shared by every item
+ * \param num_threads  TBB arena size; `<= 0` means `tbb::task_arena::automatic`
+ * \return one `ProcessPlaneResult` per item, in `items` order
  */
 std::vector<ProcessPlaneResult> run_batch_core(std::vector<PlaneBatchItem> &items,
                                                const std::vector<PlaneBatchGroup> &groups, const PlaneConfig &config,
                                                int num_threads);
 
 /**
- * @brief Replaces breifast.py:1173-1192's futures-submit-and-wait loop for one already-loaded lot.
+ * \brief Replaces breifast.py:1173-1192's futures-submit-and-wait loop for one already-loaded lot.
  *
  * Thin wrapper over run_batch_core(). Caller (Python) still does the per-plane breifast.py:1192
  * `process_plane_result(*result)` unpacking, same as today.
- * @param lot Planes and groups to process.
- * @param config Run-level configuration.
- * @param num_threads TBB arena size; `0` (default) means automatic.
- * @return One `ProcessPlaneResult` per plane, in `lot.planes` order.
+ *
+ * \param lot          planes and groups to process
+ * \param config       run-level configuration
+ * \param num_threads  TBB arena size; `0` (default) means automatic
+ * \return one `ProcessPlaneResult` per plane, in `lot.planes` order
  */
 inline std::vector<ProcessPlaneResult> run_lot_core(LotBatch &lot, const PlaneConfig &config, int num_threads = 0)
 {
   return run_batch_core(lot.planes, lot.groups, config, num_threads);
 }
+
+/**
+ * \brief Processes one (interval, Stokes) plane on the spectron path: every band slice, its detections, and the
+ *        plane's spectral-variance moments.
+ *
+ * Starts where the plane's cube slots are loaded and the plane is gated in. Forms Stokes P first when `in.cube_u` is
+ * set. Runs the band slices in reverse, as procres does.
+ *
+ * \param config  the run's settings
+ * \param in      the plane's inputs; [in,out] the cube slots and, when set, the run's accumulators are modified
+ * \param out     [out] the plane's result
+ */
+void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out);
+
+/**
+ * \brief One (interval, Stokes) plane of a spectron lot: what changes from plane to plane.
+ */
+struct SpectronLotPlane
+{
+  float *cube = nullptr; ///< the slot used for detection (Q's for P), C-contiguous (ny, nx) planes
+  std::ptrdiff_t cube_band_stride = 0;
+  float *cube_u = nullptr; ///< U for P
+  std::ptrdiff_t cube_u_band_stride = 0;
+
+  std::vector<uint8_t> nonzero_gate; ///< nfreq
+  std::vector<float> weights;        ///< nfreq
+  std::vector<float> bmaj;           ///< nfreq, when beam_size and no fixed beam
+  std::vector<float> bmin;           ///< nfreq, when beam_size and no fixed beam
+  std::vector<float> bpa;            ///< nfreq, when beam_size and no fixed beam
+  size_t group_index = 0;            ///< the plane's Stokes slot, in SpectronLot::groups
+};
+
+/**
+ * \brief The planes of a spectron lot and what the planes of each Stokes slot share.
+ *
+ * procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; with the windowed tail
+ * calibration on, a lot never straddles a calibration window, so the thresholds stay the same for all its planes. A
+ * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: run_spectron_lot fills
+ * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane, and the two locks itself.
+ */
+struct SpectronLot
+{
+  std::vector<SpectronLotPlane> planes;
+  std::vector<SpectronPlaneInputs> groups;
+};
+
+/**
+ * \brief Runs process_spectron_plane on every plane of the lot, in parallel (numa_parallel_for).
+ *
+ * The planes share the groups' accumulators, folded under one lock. A plane that throws leaves its result empty and its
+ * exception in `errors`; the other planes go on.
+ *
+ * \param config       the run's settings
+ * \param lot          [in,out] the lot; the cube slots and the accumulators are modified in place
+ * \param num_threads  total number of threads; `<= 0` uses every core
+ * \param errors       [out] one entry per plane, null for the planes that finished
+ * \return one result per plane, in `lot.planes` order
+ */
+std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, SpectronLot &lot, int num_threads,
+                                                  std::vector<std::exception_ptr> &errors);
 } // namespace breifast

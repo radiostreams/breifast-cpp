@@ -32,7 +32,7 @@ struct Fixture
   PlaneConfig config;
 };
 
-Fixture make_fixture(const bool use_rms, const long histogram_detail)
+Fixture make_fixture(const bool use_rms, const std::int32_t histogram_detail)
 {
   Fixture fixture;
   fixture.item.stokes_cube.resize({n_channels, n_y, n_x});
@@ -63,15 +63,21 @@ Fixture make_fixture(const bool use_rms, const long histogram_detail)
   return fixture;
 }
 
-// A plane with structure, so that CPU/GPU differences show up. make_fixture() has a cube of ones with unit noise,
-// where the SNR plane equals the input and many divergences are invisible. Here: seeded Gaussian noise in every
-// channel, five Gaussian sources (sigma 1 pixel) with a spectral slope, non-uniform weights, an excluded border strip
-// and noise maps that vary across the plane. Every band has several channels, so the CPU's single-channel SNR
-// write-back does not happen (see the write-back tests below).
 constexpr std::size_t structured_n_y = 64;
 constexpr std::size_t structured_n_x = 80;
 constexpr std::size_t structured_n_channels = 4;
 
+/**
+ * \brief A plane with structure, so that CPU/GPU differences show up.
+ *
+ * make_fixture() has a cube of ones with unit noise, where the SNR plane equals the input and many divergences are
+ * invisible. Here: seeded Gaussian noise in every channel, five Gaussian sources (sigma 1 pixel) with a spectral slope,
+ * non-uniform weights, an excluded border strip and noise maps that vary across the plane. Every band has several
+ * channels, so the CPU's single-channel SNR write-back does not happen (see the write-back tests below).
+ *
+ * \param use_rms  whether the configuration uses the RMS noise estimator (otherwise the global MAD)
+ * \return the fixture
+ */
 Fixture make_structured_fixture(const bool use_rms)
 {
   Fixture fixture;
@@ -154,8 +160,14 @@ Fixture make_structured_fixture(const bool use_rms)
   return fixture;
 }
 
-// Bands are processed in reverse list order, so B1 and B0 run first and write their SNR planes back into channels 1
-// and 0 on the CPU, and the wide band B0~3 then reads those channels.
+/**
+ * \brief Band list for the write-back tests, processed in reverse list order.
+ *
+ * B1 and B0 therefore run first and write their SNR planes back into channels 1 and 0 on the CPU, and the wide band
+ * B0~3 then reads those channels.
+ *
+ * \return the band slices B0~3, B0 and B1
+ */
 std::vector<BandSlice> write_back_bands()
 {
   return {
@@ -165,9 +177,15 @@ std::vector<BandSlice> write_back_bands()
   };
 }
 
-// A 256 x 256 single-channel plane with an isolated 100.0 spike every third pixel in both directions (85 x 85 = 7225
-// single-pixel islands) on a deterministic background within +-0.3. In global-MAD mode the noise is about 0.25, so
-// every spike is far above the threshold and no background pixel reaches it.
+/**
+ * \brief A 256 x 256 single-channel plane with an isolated 100.0 spike every third pixel.
+ *
+ * The spikes are in both directions (85 x 85 = 7225 single-pixel islands), on a deterministic background within +-0.3.
+ * In global-MAD mode the noise is about 0.25, so every spike is far above the threshold and no background pixel
+ * reaches it.
+ *
+ * \return the fixture
+ */
 Fixture make_many_islands_fixture()
 {
   constexpr std::size_t size = 256;
@@ -219,7 +237,13 @@ void check_close(const double actual, const double expected, const char *name)
   CHECK_THAT(actual, WithinAbs(expected, 1e-5) || WithinRel(expected, 1e-5));
 }
 
-/// The tolerance of check_close() as a predicate, for whole arrays.
+/**
+ * \brief The tolerance of check_close() as a predicate, for whole arrays.
+ *
+ * \param actual    the value to check
+ * \param expected  the reference value
+ * \return whether `actual` is close to `expected` (two NaNs count as close)
+ */
 bool values_close(const double actual, const double expected)
 {
   if (std::isnan(actual) && std::isnan(expected))
@@ -230,8 +254,17 @@ bool values_close(const double actual, const double expected)
   return difference <= 1e-5 || difference <= 1e-5 * std::max(std::abs(actual), std::abs(expected));
 }
 
-/// One check for the first `n` elements of an array, reporting how many differ and the first difference, instead of
-/// one check per element: a mismatching variance-stats map would otherwise log every pixel.
+/**
+ * \brief One check for the first `n` elements of an array, reporting how many differ and the first difference.
+ *
+ * This replaces one check per element: a mismatching variance-stats map would otherwise log every pixel.
+ *
+ * \param gpu    the GPU array
+ * \param cpu    the CPU array, the reference
+ * \param n      number of elements to compare
+ * \param name   name reported in the message
+ * \param equal  predicate `equal(gpu[i], cpu[i])` that decides whether two elements match
+ */
 template <typename Values, typename Equal>
 void check_all(const Values &gpu, const Values &cpu, const std::size_t n, const char *name, const Equal &equal)
 {
@@ -323,7 +356,12 @@ void compare_plane_results(const ProcessPlaneResult &cpu, const ProcessPlaneResu
               cpu_variance.nonzero_channels_mask.size(), "nonzero_channels_mask", exact);
   }
 }
-/// Runs the CPU and GPU on copies of the fixture's item, compares the results and returns the CPU one.
+/**
+ * \brief Runs the CPU and GPU on copies of the fixture's item, compares the results and returns the CPU one.
+ *
+ * \param fixture  the item, group and configuration to process
+ * \return the CPU result
+ */
 ProcessPlaneResult run_parity(Fixture fixture)
 {
   auto cpu_item = fixture.item;
@@ -452,8 +490,12 @@ TEST_CASE("GPU batch runner matches CPU batch runner", "[gpu][parity][batch]")
   }
 }
 
-// The GPU slots persist from one call to the next, and the group arrays are uploaded once per group index and call.
-// The second call has other data under the same group index: a slot that kept the first call's arrays would show it.
+/**
+ * \brief The GPU slots persist from one call to the next.
+ *
+ * The group arrays are uploaded once per group index and call. The second call has other data under the same group
+ * index: a slot that kept the first call's arrays would show it.
+ */
 TEST_CASE("GPU batch runner called twice with different data under the same group index", "[gpu][parity][batch]")
 {
   auto first = make_fixture(true, 1);
@@ -494,8 +536,11 @@ TEST_CASE("GPU parity on a structured plane in global-MAD noise mode", "[gpu][pa
   CHECK(cpu_result.detections.size() >= 5);
 }
 
-// Control for the next test: the CPU really does write the SNR of single-channel bands back into the cube with
-// write_back_bands(), so a failure there is the GPU missing it, not a fixture that never triggers it.
+/**
+ * \brief Control for the next test: the CPU really does write the SNR of single-channel bands back into the cube.
+ *
+ * It does so with write_back_bands(), so a failure there is the GPU missing it, not a fixture that never triggers it.
+ */
 TEST_CASE("CPU writes the SNR of single-channel bands back into the cube", "[parity][fixture]")
 {
   auto fixture = make_structured_fixture(true);
@@ -512,8 +557,11 @@ TEST_CASE("CPU writes the SNR of single-channel bands back into the cube", "[par
   CHECK(after(3, 30, 40) == before(3, 30, 40));
 }
 
-// The single-channel bands write their SNR into the cube, which the wide band processed after them and the spectral
-// variance stats then read, on the GPU as on the CPU.
+/**
+ * \brief The single-channel bands write their SNR into the cube.
+ *
+ * The wide band processed after them and the spectral variance stats then read it, on the GPU as on the CPU.
+ */
 TEST_CASE("GPU parity when a wide band follows single-channel bands", "[gpu][parity]")
 {
   auto fixture = make_structured_fixture(true);
@@ -521,7 +569,7 @@ TEST_CASE("GPU parity when a wide band follows single-channel bands", "[gpu][par
   run_parity(fixture);
 }
 
-// Control for the next test: the fixture has more islands than the GPU's former 4096 cap.
+/** \brief Control for the next test: the fixture has more islands than the GPU's former 4096 cap. */
 TEST_CASE("CPU finds more than 4096 islands in the many-islands fixture", "[parity][fixture]")
 {
   auto fixture = make_many_islands_fixture();
@@ -530,7 +578,11 @@ TEST_CASE("CPU finds more than 4096 islands in the many-islands fixture", "[pari
   CHECK(result.detections.size() == 85 * 85);
 }
 
-// The GPU used to cap a band at 4096 islands; it now sizes its island buffers from the count, as the CPU has no limit.
+/**
+ * \brief The GPU used to cap a band at 4096 islands.
+ *
+ * It now sizes its island buffers from the count, as the CPU has no limit.
+ */
 TEST_CASE("GPU parity with more than 4096 islands", "[gpu][parity]")
 {
   run_parity(make_many_islands_fixture());

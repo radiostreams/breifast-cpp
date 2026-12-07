@@ -1,6 +1,7 @@
 #include "scalar_reductions.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace breifast::plane_lot::detail
 {
@@ -22,6 +23,11 @@ bool any_true(const bool *values, size_t n)
     }
   }
   return false;
+}
+
+bool any_finite(std::span<const float> values)
+{
+  return std::ranges::any_of(values, [](const float value) { return std::isfinite(value); });
 }
 
 } // namespace breifast::plane_lot::detail

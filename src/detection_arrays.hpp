@@ -1,25 +1,26 @@
 /**
- * @file detection_arrays.hpp
- * @brief Detection table columns shared by the CPU and GPU plane-processing paths.
+ * \file detection_arrays.hpp
+ * \brief Detection table columns shared by the CPU and GPU plane-processing paths.
  */
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace breifast
 {
 /**
- * @brief Detection table columns, one entry per island found across every band of a plane — the C++ analog of
+ * \brief Detection table columns, one entry per island found across every band of a plane — the C++ analog of
  *        breifast.py's `DetectionTable`.
  */
 struct DetectionArrays
 {
 private:
-  std::vector<long> peak_y_;
-  std::vector<long> peak_x_;
-  std::vector<long> island_size_;
+  std::vector<std::int64_t> peak_y_;
+  std::vector<std::int64_t> peak_x_;
+  std::vector<std::int64_t> island_size_;
 
   std::vector<std::string> stokes_label_;
   std::vector<std::string> band_label_;
@@ -41,15 +42,15 @@ private:
   std::vector<float> boost_;
 
 public:
-  const std::vector<long> &peak_y() const
+  const std::vector<std::int64_t> &peak_y() const
   {
     return peak_y_;
   }
-  const std::vector<long> &peak_x() const
+  const std::vector<std::int64_t> &peak_x() const
   {
     return peak_x_;
   }
-  const std::vector<long> &island_size() const
+  const std::vector<std::int64_t> &island_size() const
   {
     return island_size_;
   }
@@ -136,8 +137,8 @@ public:
     return peak_x_.size();
   }
 
-  void add(const long peak_y, const long peak_x, const long island_size, const std::string &stokes_label,
-           const std::string &band_label, const float flux, const float local_noise,
+  void add(const std::int64_t peak_y, const std::int64_t peak_x, const std::int64_t island_size,
+           const std::string &stokes_label, const std::string &band_label, const float flux, const float local_noise,
            const float local_noise_median_ratio, const float signal_to_noise, const float signal_to_noise_rms,
            const float signal_to_noise_extended_box, const float signal_to_noise_local_mad,
            const float signal_to_noise_global_mad, const float self_noise, const float excess_noise_factor,

@@ -1,3 +1,6 @@
+#include <span>
+#include <vector>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -9,6 +12,23 @@
 
 using namespace breifast;
 using Catch::Matchers::Equals;
+
+namespace
+{
+/**
+ * \brief Runs process_band with the group's cutoff maps averaged over the band, as run_batch_core() passes them.
+ */
+void process_band_with_group_cutoffs(ProcessBandScratch &scratch, PlaneBatchItem &item, const PlaneBatchGroup &group,
+                                     const BandSlice &band, const PlaneConfig &config, ProcessPlaneResult &result)
+{
+  PlaneConfig one_band_config;
+  one_band_config.band_slices = {band};
+  const auto cutoffs = average_cutoffs_over_bands(group, one_band_config);
+  const auto first_or_empty = [](const std::vector<std::vector<float>> &planes)
+  { return planes.empty() ? std::span<const float>() : std::span<const float>(planes.front()); };
+  process_band(scratch, item, group, band, config, first_or_empty(cutoffs.snr), first_or_empty(cutoffs.flux), result);
+}
+} // namespace
 
 TEST_CASE("process_band detects a single clear point-source island with correct identity and basic detection "
          "fields",
@@ -57,7 +77,7 @@ TEST_CASE("process_band detects a single clear point-source island with correct 
   config.beam_size_enabled = false;
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 1);
   CHECK(result.detections.peak_y()[0] == 3);
@@ -139,7 +159,7 @@ TEST_CASE("process_band zero-pads postage stamps correctly for islands touching 
   config.beam_size_enabled = false;
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 2);
   // detection order isn't guaranteed (unordered_map)
@@ -227,7 +247,7 @@ TEST_CASE("process_band computes a weighted, unequally-weighted multi-channel me
   {
     config.subtract_mean = false;
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     REQUIRE(result.detections.peak_y().size() == 1);
     CHECK(result.detections.peak_y()[0] == 2);
@@ -248,7 +268,7 @@ TEST_CASE("process_band computes a weighted, unequally-weighted multi-channel me
     group.mean_image = mean_image;
     config.subtract_mean = true;
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     REQUIRE(result.detections.peak_y().size() == 1);
     CHECK(result.detections.peak_y()[0] == 2);
@@ -430,7 +450,7 @@ TEST_CASE("process_band matches an independent Python reference on a wide-scale 
   config.beam_size_enabled = false;
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 3);
   const auto find_index = [&](long peak_y, long peak_x)
@@ -530,7 +550,7 @@ TEST_CASE("process_band computes beam_chi2 via a fixed beam kernel, with the bea
   config.fixed_beam_kernel = fixed_kernel;
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 1);
   CHECK(result.detections.peak_y()[0] == 4);
@@ -595,7 +615,7 @@ TEST_CASE("process_band computes beam_chi2 via the adaptive weighted-kernel path
   config.beam_size_enabled = true; // fixed_beam_kernel unset -> adaptive weighted-kernel path
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 1);
   CHECK(result.detections.peak_y()[0] == 6);
@@ -673,7 +693,7 @@ TEST_CASE("process_band's beam_chi2, signal_to_noise_extended_box, signal_to_noi
   config.fixed_beam_kernel = fixed_kernel;
 
   ProcessPlaneResult result;
-  process_band(scratch, item, group, band, config, result);
+  process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
   REQUIRE(result.detections.peak_y().size() == 1);
   CHECK(result.detections.peak_y()[0] == 3);
@@ -737,7 +757,7 @@ TEST_CASE("process_band's boost preserves the sign of the island's largest-magni
     config.baseline_flux = baseline_flux;
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     REQUIRE(result.detections.peak_y().size() == 1);
     CHECK(result.detections.peak_y()[0] == 3);
@@ -758,7 +778,7 @@ TEST_CASE("process_band's boost preserves the sign of the island's largest-magni
     config.baseline_flux = baseline_flux;
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     REQUIRE(result.detections.peak_y().size() == 1);
     CHECK(result.detections.island_size()[0] == 2);
@@ -810,7 +830,7 @@ TEST_CASE("process_band returns no detections, without running any analysis, whe
     item.nonzero_channels = xt::xarray<bool>({false});
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     CHECK(result.detections.peak_y().size() == 0);
   }
@@ -822,7 +842,7 @@ TEST_CASE("process_band returns no detections, without running any analysis, whe
     xt::view(item.stokes_cube, 0) = plane_2d;
 
     ProcessPlaneResult result;
-    process_band(scratch, item, group, band, config, result);
+    process_band_with_group_cutoffs(scratch, item, group, band, config, result);
 
     CHECK(result.detections.peak_y().size() == 0);
   }
