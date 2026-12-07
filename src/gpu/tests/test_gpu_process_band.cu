@@ -215,6 +215,7 @@ namespace band_result_tests
 using breifast::gpu::copy_band_result;
 using breifast::gpu::GpuBandHostResult;
 using breifast::gpu::GpuBandResult;
+using breifast::gpu::IslandLabel;
 using breifast::gpu::Stream;
 using breifast::gpu::test::upload;
 using Catch::Matchers::Equals;
@@ -222,7 +223,7 @@ using Catch::Matchers::Equals;
 TEST_CASE("copy_band_result copies per-island arrays, histograms and scalars", "[gpu][band_result]")
 {
   constexpr std::size_t histogram_bins = 3;
-  constexpr unsigned int label_count = 2;
+  constexpr IslandLabel label_count = 2;
 
   GpuBandResult source;
   source.ensure(label_count, histogram_bins);

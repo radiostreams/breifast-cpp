@@ -136,7 +136,7 @@ struct GpuBandWorkspace
   LabelScratch label_scratch;
   IslandScratch island_scratch;
 
-  DeviceVector<unsigned int> label_count{1};
+  DeviceVector<IslandLabel> label_count{1};
 
   MedianScratch median_scratch;
 };
@@ -158,7 +158,7 @@ struct GpuBandResult
    */
   void ensure(std::size_t n_islands, std::size_t histogram_bins);
 
-  unsigned int label_count = 0;   ///< valid entries of every island column
+  IslandLabel label_count = 0;    ///< valid entries of every island column
   std::size_t histogram_bins = 0; ///< valid entries of every histogram
 
   IslandColumns<DeviceVector> islands;

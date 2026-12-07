@@ -11,10 +11,10 @@ namespace breifast::gpu
 {
 namespace
 {
-unsigned int read_count(const unsigned int *count, cudaStream_t stream)
+IslandLabel read_count(const IslandLabel *count, cudaStream_t stream)
 {
-  unsigned int host_count = 0;
-  CHECK_GPU(cudaMemcpyAsync(&host_count, count, sizeof(unsigned int), cudaMemcpyDeviceToHost, stream));
+  IslandLabel host_count = 0;
+  CHECK_GPU(cudaMemcpyAsync(&host_count, count, sizeof(IslandLabel), cudaMemcpyDeviceToHost, stream));
   CHECK_GPU(cudaStreamSynchronize(stream));
   return host_count;
 }
@@ -117,7 +117,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     }
   }
 
-  unsigned int n_islands = 0;
+  IslandLabel n_islands = 0;
   {
     const NvtxRange range{"label"};
     // An empty mask labels no island, so the count also tells whether anything passed the filters.

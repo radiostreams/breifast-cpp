@@ -147,7 +147,7 @@ void launch_per_element(void (*kernel)(Params...), std::size_t n, cudaStream_t s
  * \param args        arguments of the kernel
  */
 template <typename... Params, typename... Args>
-void launch_per_island(void (*kernel)(Params...), unsigned int n_islands, cudaStream_t stream, Args &&...args)
+void launch_per_island(void (*kernel)(Params...), IslandLabel n_islands, cudaStream_t stream, Args &&...args)
 {
   assert(n_islands > 0);
   launch(kernel, n_islands, block_size, stream, std::forward<Args>(args)...);
@@ -162,7 +162,7 @@ void launch_per_island(void (*kernel)(Params...), unsigned int n_islands, cudaSt
 class Stamp
 {
 public:
-  __device__ Stamp(const StampWindows &windows, const unsigned int island)
+  __device__ Stamp(const StampWindows &windows, const IslandLabel island)
       : plane_{windows.plane}, n_y_{windows.n_y}, n_x_{windows.n_x},
         first_y_{static_cast<std::int32_t>(windows.peak_y[island]) - windows.radius},
         first_x_{static_cast<std::int32_t>(windows.peak_x[island]) - windows.radius}, radius_{windows.radius},

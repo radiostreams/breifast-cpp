@@ -34,7 +34,7 @@ namespace
 __global__ void donut_median_abs_kernel(const StampWindows windows, int shift, uint32_t mask, float scale,
                                         DonutMedianState *states, float *out_lmad)
 {
-  const unsigned int i_stamp = blockIdx.x / stamp_blocks;
+  const IslandLabel i_stamp = blockIdx.x / stamp_blocks;
   const unsigned int i_block = blockIdx.x % stamp_blocks;
   DonutMedianState &state = states[i_stamp];
   const bool first_pass = shift == select_shifts[0];
@@ -144,7 +144,7 @@ __global__ void donut_median_abs_kernel(const StampWindows windows, int shift, u
  */
 __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtremeState *states, float *out_extreme)
 {
-  const unsigned int i_stamp = blockIdx.x / stamp_blocks;
+  const IslandLabel i_stamp = blockIdx.x / stamp_blocks;
   const unsigned int i_block = blockIdx.x % stamp_blocks;
   StampExtremeState &state = states[i_stamp];
   const Stamp stamp(windows, i_stamp);
@@ -197,7 +197,7 @@ __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtrem
 
 __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_map, const float *rms_map,
                                        const float *selfnoise_raw, std::int32_t n_x, const std::int64_t *peak_y,
-                                       const std::int64_t *peak_x, unsigned int n_islands, float *flux,
+                                       const std::int64_t *peak_x, IslandLabel n_islands, float *flux,
                                        float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak)
 {
   const auto island = global_index();
@@ -241,7 +241,7 @@ __host__ __device__ Moments operator+(const Moments &a, const Moments &b)
  */
 __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviationState *states, float *out_std)
 {
-  const unsigned int i_stamp = blockIdx.x / stamp_blocks;
+  const IslandLabel i_stamp = blockIdx.x / stamp_blocks;
   const unsigned int i_block = blockIdx.x % stamp_blocks;
   DonutStandardDeviationState &state = states[i_stamp];
   const Stamp stamp(windows, i_stamp);
@@ -345,7 +345,7 @@ __global__ void stamp_beam_chi2_kernel(const StampWindows windows, const float *
 }
 } // namespace
 
-void gpu_donut_median_abs(const StampWindows &stamps, unsigned int n_islands, float scale, float *out_lmad,
+void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, float scale, float *out_lmad,
                           IslandScratch &scratch, cudaStream_t stream)
 {
   assert(n_islands > 0);
@@ -359,7 +359,7 @@ void gpu_donut_median_abs(const StampWindows &stamps, unsigned int n_islands, fl
   }
 }
 
-void gpu_donut_std(const StampWindows &stamps, unsigned int n_islands, float *out_std, IslandScratch &scratch,
+void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out_std, IslandScratch &scratch,
                    cudaStream_t stream)
 {
   assert(n_islands > 0);
@@ -371,7 +371,7 @@ void gpu_donut_std(const StampWindows &stamps, unsigned int n_islands, float *ou
          scratch.donut_standard_deviation.data(), out_std);
 }
 
-void gpu_stamp_abs_extreme(const StampWindows &stamps, unsigned int n_islands, float *out_extreme,
+void gpu_stamp_abs_extreme(const StampWindows &stamps, IslandLabel n_islands, float *out_extreme,
                            IslandScratch &scratch, cudaStream_t stream)
 {
   assert(n_islands > 0);
@@ -382,9 +382,8 @@ void gpu_stamp_abs_extreme(const StampWindows &stamps, unsigned int n_islands, f
          out_extreme);
 }
 
-void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const float kernel_sum,
-                         unsigned int n_islands, const float *stamp_extreme, float inv_max_to_std_ratio,
-                         float *out_chi2, cudaStream_t stream)
+void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const float kernel_sum, IslandLabel n_islands,
+                         const float *stamp_extreme, float inv_max_to_std_ratio, float *out_chi2, cudaStream_t stream)
 {
   launch_per_island(stamp_beam_chi2_kernel, n_islands, stream, stamps, kernel, kernel_sum, stamp_extreme,
                     inv_max_to_std_ratio, out_chi2);
@@ -392,7 +391,7 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const 
 
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,
                          std::int32_t n_x, const std::int64_t *peak_y, const std::int64_t *peak_x,
-                         unsigned int n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
+                         IslandLabel n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
                          float *selfnoise_at_peak, cudaStream_t stream)
 {
   assert(n_islands > 0);

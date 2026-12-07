@@ -197,7 +197,7 @@ __global__ void scatter_labels_kernel(const bool *const mask, const size_t n, Is
 }
 
 __global__ void island_boost_atomic_kernel(const IslandLabel *const labels_per_pixel, const size_t n_pixels,
-                                           const float *const baseline_flux, const unsigned int n_labels,
+                                           const float *const baseline_flux, const IslandLabel n_labels,
                                            const float *const flux_per_label, unsigned long long *const keys)
 {
   const size_t index = global_index();
@@ -224,7 +224,7 @@ __global__ void island_boost_atomic_kernel(const IslandLabel *const labels_per_p
 }
 
 __global__ void island_boost_finalize_kernel(const unsigned long long *const keys, const float *const baseline_flux,
-                                             const unsigned int n_labels, const float *const flux_per_label,
+                                             const IslandLabel n_labels, const float *const flux_per_label,
                                              float *const boost)
 {
   const auto slot = global_index();
@@ -245,7 +245,7 @@ __global__ void island_boost_finalize_kernel(const unsigned long long *const key
   boost[slot] = flux_per_label[slot] / baseline_flux[index];
 }
 
-__global__ void label_stats_init_kernel(const unsigned int n_labels, unsigned long long *const value_keys,
+__global__ void label_stats_init_kernel(const IslandLabel n_labels, unsigned long long *const value_keys,
                                         float *const local_noise_max, unsigned int *const island_size)
 {
   const auto label_id = global_index();
@@ -290,7 +290,7 @@ __global__ void label_stats_scan_kernel(const IslandLabel *const labels, const f
   }
 }
 
-__global__ void label_stats_finalize_kernel(const unsigned int n_labels, const std::int32_t n_x,
+__global__ void label_stats_finalize_kernel(const IslandLabel n_labels, const std::int32_t n_x,
                                             const unsigned long long *const value_keys,
                                             const float *const local_noise_max, const unsigned int *const island_size,
                                             float *const value, float *const out_local_noise,
@@ -344,7 +344,7 @@ struct IsRoot
  */
 struct RootRankOutput
 {
-  using value_type = unsigned int;
+  using value_type = IslandLabel;
   using difference_type = std::ptrdiff_t;
   using pointer = void;
   using reference = RootRankOutput;
@@ -352,7 +352,7 @@ struct RootRankOutput
 
   const IslandLabel *labels;
   IslandLabel *ranks;
-  unsigned int *out_count;
+  IslandLabel *out_count;
   unsigned int last; ///< n - 1
   unsigned int i = 0;
 
@@ -403,7 +403,7 @@ void LabelScratch::ensure(const std::size_t n_pixels)
 }
 
 void gpu_label_islands(const bool *const mask, const std::int32_t n_y, const std::int32_t n_x,
-                       IslandLabel *const labels, unsigned int *const out_count, LabelScratch &scratch,
+                       IslandLabel *const labels, IslandLabel *const out_count, LabelScratch &scratch,
                        cudaStream_t stream)
 {
   assert(n_y > 0 && n_x > 0);
@@ -443,7 +443,7 @@ void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const 
 }
 
 void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *const baseline_flux,
-                      const size_t n_pixels, const unsigned int n_labels, const float *const flux_per_label,
+                      const size_t n_pixels, const IslandLabel n_labels, const float *const flux_per_label,
                       float *const boost, IslandScratch &scratch, cudaStream_t stream)
 {
   assert(n_pixels > 0);
@@ -461,7 +461,7 @@ void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *co
 }
 
 void gpu_label_stats(const IslandLabel *const labels, const float *const image, const float *const local_noise,
-                     const size_t n_pixels, const std::int32_t n_x, const unsigned int n_labels, float *const value,
+                     const size_t n_pixels, const std::int32_t n_x, const IslandLabel n_labels, float *const value,
                      float *const out_local_noise, std::int64_t *const peak_y, std::int64_t *const peak_x,
                      unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)
 {

@@ -21,6 +21,7 @@ using breifast::gpu::gpu_donut_std;
 using breifast::gpu::gpu_gather_at_peaks;
 using breifast::gpu::gpu_stamp_abs_extreme;
 using breifast::gpu::gpu_stamp_beam_chi2;
+using breifast::gpu::IslandLabel;
 using breifast::gpu::IslandScratch;
 using breifast::gpu::Stamp;
 using breifast::gpu::StampWindows;
@@ -96,7 +97,7 @@ std::vector<float> pad_to_3x3(std::vector<float> values)
 
 std::vector<float> run_donut(const std::vector<std::vector<float>> &stamps, float scale)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
@@ -186,7 +187,7 @@ std::vector<float> lcg_stamp(uint32_t seed, long inner_half)
 
 std::vector<float> run_abs_extreme(const std::vector<std::vector<float>> &stamps)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
@@ -223,7 +224,7 @@ std::vector<float> read_stamps(const std::vector<float> &plane, std::int32_t n_y
                                const std::vector<long> &centre_y, const std::vector<long> &centre_x,
                                std::int32_t radius, std::int32_t inner_half)
 {
-  const auto n_stamps = static_cast<unsigned int>(centre_y.size());
+  const auto n_stamps = static_cast<IslandLabel>(centre_y.size());
   const size_t side = static_cast<size_t>(2 * radius + 1);
   const auto device_plane = upload(plane);
   const auto device_cy = upload(centre_y);
@@ -244,7 +245,7 @@ std::vector<float> read_stamps(const std::vector<float> &plane, std::int32_t n_y
 
 std::vector<float> run_donut_std(const std::vector<std::vector<float>> &stamps)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   const StampLayout layout(stamps);
   DeviceVector<float> device_out(n_stamps);
 
@@ -292,7 +293,7 @@ double host_std(const std::vector<float> &stamp)
 std::vector<float> run_beam_chi2(const std::vector<std::vector<float>> &stamps, const std::vector<float> &kernel,
                                  const std::vector<float> &adjacent_noise, float inv_max_to_std_ratio = 1.F)
 {
-  const auto n_stamps = static_cast<unsigned int>(stamps.size());
+  const auto n_stamps = static_cast<IslandLabel>(stamps.size());
   std::vector<float> extreme(adjacent_noise.size());
   for (size_t i = 0; i < extreme.size(); ++i)
   {

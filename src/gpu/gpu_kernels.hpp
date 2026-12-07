@@ -357,7 +357,7 @@ struct StampWindows
  * \param scratch    [in,out] Grown to `n_islands` islands by IslandScratch::ensure.
  * \param stream     Stream the work is enqueued on.
  */
-void gpu_donut_median_abs(const StampWindows &stamps, unsigned int n_islands, float scale, float *out_lmad,
+void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, float scale, float *out_lmad,
                           IslandScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
@@ -374,7 +374,7 @@ void gpu_donut_median_abs(const StampWindows &stamps, unsigned int n_islands, fl
  * \param scratch    [in,out] Per-island partials, grown to at least `n_islands` (IslandScratch::ensure).
  * \param stream     Stream the work is enqueued on.
  */
-void gpu_donut_std(const StampWindows &stamps, unsigned int n_islands, float *out_std, IslandScratch &scratch,
+void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out_std, IslandScratch &scratch,
                    cudaStream_t stream = nullptr);
 
 /**
@@ -390,7 +390,7 @@ void gpu_donut_std(const StampWindows &stamps, unsigned int n_islands, float *ou
  * \param scratch      [in,out] Per-island partials, grown to at least `n_islands` (IslandScratch::ensure).
  * \param stream       Stream the work is enqueued on.
  */
-void gpu_stamp_abs_extreme(const StampWindows &stamps, unsigned int n_islands, float *out_extreme,
+void gpu_stamp_abs_extreme(const StampWindows &stamps, IslandLabel n_islands, float *out_extreme,
                            IslandScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
@@ -410,7 +410,7 @@ void gpu_stamp_abs_extreme(const StampWindows &stamps, unsigned int n_islands, f
  * \param out_chi2             [out] `[n_islands]` floats, written.
  * \param stream               Stream the work is enqueued on.
  */
-void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, float kernel_sum, unsigned int n_islands,
+void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, float kernel_sum, IslandLabel n_islands,
                          const float *stamp_extreme, float inv_max_to_std_ratio, float *out_chi2,
                          cudaStream_t stream = nullptr);
 
@@ -435,7 +435,7 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, float 
  */
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,
                          std::int32_t n_x, const std::int64_t *peak_y, const std::int64_t *peak_x,
-                         unsigned int n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
+                         IslandLabel n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
                          float *selfnoise_at_peak, cudaStream_t stream = nullptr);
 
 /**
@@ -452,12 +452,12 @@ void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float
  * \param n_x        Row width.
  * \param labels     [in,out] `[n_y * n_x]`: on entry the initial labels of `mask` (from gpu_snr_and_filters or
  *                   gpu_init_labels), on exit each true pixel's island root, background_label elsewhere.
- * \param out_count  [out] One `unsigned int`, the number of islands.
+ * \param out_count  [out] One IslandLabel, the number of islands.
  * \param scratch    [in,out] Grown to at least `n_y * n_x` pixels; on exit holds the rank of each root.
  * \param stream     Stream the work is enqueued on.
  */
 void gpu_label_islands(const bool *mask, std::int32_t n_y, std::int32_t n_x, IslandLabel *labels,
-                       unsigned int *out_count, LabelScratch &scratch, cudaStream_t stream = nullptr);
+                       IslandLabel *out_count, LabelScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
  * \brief Island labels from gpu_label_islands' roots.
@@ -514,8 +514,8 @@ void gpu_init_labels(const bool *mask, size_t n, IslandLabel *labels, cudaStream
  * \param stream           Stream the work is enqueued on.
  */
 void gpu_label_stats(const IslandLabel *labels, const float *image, const float *local_noise, size_t n_pixels,
-                     std::int32_t n_x, unsigned int n_labels, float *value, float *out_local_noise,
-                     std::int64_t *peak_y, std::int64_t *peak_x, unsigned int *island_size, IslandScratch &scratch,
+                     std::int32_t n_x, IslandLabel n_labels, float *value, float *out_local_noise, std::int64_t *peak_y,
+                     std::int64_t *peak_x, unsigned int *island_size, IslandScratch &scratch,
                      cudaStream_t stream = nullptr);
 
 /**
@@ -535,6 +535,6 @@ void gpu_label_stats(const IslandLabel *labels, const float *image, const float 
  * \param stream            Stream the work is enqueued on.
  */
 void gpu_island_boost(const IslandLabel *labels_per_pixel, const float *baseline_flux, size_t n_pixels,
-                      unsigned int n_labels, const float *flux_per_label, float *boost, IslandScratch &scratch,
+                      IslandLabel n_labels, const float *flux_per_label, float *boost, IslandScratch &scratch,
                       cudaStream_t stream = nullptr);
 } // namespace breifast::gpu
