@@ -1,8 +1,9 @@
 #include "windows.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
+
+#include "common/check.hpp"
 
 namespace breifast::plane_lot::detail
 {
@@ -12,11 +13,14 @@ void rms_noise_map(std::span<const float> plane, const std::int32_t n_y, const s
                    std::span<std::int32_t> row_window_counts, std::span<double> column_accumulators,
                    std::span<std::int64_t> column_counts, std::span<float> out_rms)
 {
-  [[maybe_unused]] const size_t n_pixels = static_cast<size_t>(n_y) * static_cast<size_t>(n_x);
-  assert(plane.size() == n_pixels);
-  assert(row_window_sums.size() == n_pixels && row_window_counts.size() == n_pixels);
-  assert(column_accumulators.size() == static_cast<size_t>(n_x) && column_counts.size() == static_cast<size_t>(n_x));
-  assert(out_rms.size() == n_pixels);
+  const size_t n_pixels = static_cast<size_t>(n_y) * static_cast<size_t>(n_x);
+  BREIFAST_CHECK(plane.size() == n_pixels, "the plane holds n_y * n_x pixels");
+  BREIFAST_CHECK(row_window_sums.size() == n_pixels && row_window_counts.size() == n_pixels,
+                 "the row window sums and counts hold one value per pixel");
+  BREIFAST_CHECK(column_accumulators.size() == static_cast<size_t>(n_x) &&
+                     column_counts.size() == static_cast<size_t>(n_x),
+                 "the column accumulators and counts hold one value per column");
+  BREIFAST_CHECK(out_rms.size() == n_pixels, "the output holds one value per pixel");
 
   const std::int32_t radius = boxsize / 2;
   const std::int32_t window_size = std::max(boxsize, 1);
