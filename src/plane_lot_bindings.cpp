@@ -420,8 +420,8 @@ void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char
 
 /**
  * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
- *        32-bit signed integers, sizes that are not negative, a positive max_sigma_bin and band slices inside the
- *        channels.
+ *        32-bit signed integers, sizes that are not negative, a positive max_sigma_bin, band slices inside the
+ *        channels and as many dipole y, x and flux values.
  *
  * \param config  the run's settings
  */
@@ -451,6 +451,10 @@ void check_config(const SpectronConfig &config)
                                   std::to_string(slice.start) + ", " + std::to_string(slice.stop) +
                                   "), empty or outside the " + std::to_string(config.nfreq) + " channels");
     }
+  }
+  if (config.dip_y.size() != config.dip_x.size() || config.dip_flux.size() != config.dip_x.size())
+  {
+    throw std::invalid_argument(where("config") + ": dip_x, dip_y and dip_flux must have the same length");
   }
 }
 

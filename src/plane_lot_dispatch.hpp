@@ -333,7 +333,9 @@ struct SpectronConfig
   std::int32_t fixed_halfsize = 0;
   double fixed_bmaj = 0.; ///< the scalar bmaj of a fixed beam (dipole radius)
 
-  std::vector<double> dip_x, dip_y, dip_flux; ///< empty: no dipole test
+  std::vector<double> dip_x;
+  std::vector<double> dip_y;
+  std::vector<double> dip_flux;
   double dipole_radius = 0.;
 };
 

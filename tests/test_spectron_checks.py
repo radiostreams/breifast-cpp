@@ -55,3 +55,11 @@ def test_per_channel_plane_input_is_required_in_a_lot(name):
     planes[3][name] = None
     with pytest.raises(ValueError, match=f"{name}: required, got None"):
         run_lot(make_config("mad"), cube, groups, planes, [None] * len(groups), [None] * len(groups))
+
+
+@pytest.mark.parametrize("field", ["dip_y", "dip_flux"])
+def test_dipole_sources_of_different_lengths(field):
+    cfg = make_config("mad")
+    setattr(cfg, field, [1.0, 2.0])                      # make_config sets one dipole source
+    with pytest.raises(ValueError, match="dip_x, dip_y and dip_flux must have the same length"):
+        run_with(cfg)
