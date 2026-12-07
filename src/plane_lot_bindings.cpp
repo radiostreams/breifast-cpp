@@ -539,6 +539,16 @@ template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, co
 }
 
 /**
+ * \brief vec1() for an argument the kernels read for every channel: None is refused.
+ */
+template <typename T> std::vector<T> required_vec1(const py::object &o, py::ssize_t n, const char *name)
+{
+  if (o.is_none())
+    throw std::invalid_argument(where(name) + ": required, got None");
+  return vec1<T>(o, n, name);
+}
+
+/**
  * \brief Hands a vector over to numpy without a copy.
  *
  * \param v      the vector, moved from; numpy owns it from then on
@@ -661,7 +671,7 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
   if (slice_threshold.size() != config.band_slices.size())
     throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
   SpectronPlaneInputs in;
-  in.chanwidth = vec1<float>(chanwidth, nfreq, "chanwidth");
+  in.chanwidth = required_vec1<float>(chanwidth, nfreq, "chanwidth");
   in.accept_mask = band3<uint8_t>(config, py::array(accept_mask).view("uint8"), nfreq, ny, nx, "accept_mask");
   in.mean_image = band3<float>(config, mean_image, nfreq, ny, nx, "mean_image");
   if (config.subtract_mean && !in.mean_image)
@@ -787,8 +797,8 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
       in.cube_u_band_stride = in.cube_band_stride;
     }
   }
-  in.nonzero_gate = vec1<uint8_t>(nonzero_gate, nfreq, "nonzero_gate");
-  in.weights = vec1<float>(weights, nfreq, "weights");
+  in.nonzero_gate = required_vec1<uint8_t>(nonzero_gate, nfreq, "nonzero_gate");
+  in.weights = required_vec1<float>(weights, nfreq, "weights");
   plane_beam(config, bmaj, bmin, bpa, in.bmaj, in.bmin, in.bpa);
 
   SpectronPlaneResult out;
@@ -911,8 +921,8 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
       plane.cube_u = reinterpret_cast<float *>(slot_u);
       plane.cube_u_band_stride = slot_u ? plane.cube_band_stride : 0;
     }
-    plane.nonzero_gate = vec1<uint8_t>(d["nonzero_gate"], nfreq, "nonzero_gate");
-    plane.weights = vec1<float>(d["weights"], nfreq, "weights");
+    plane.nonzero_gate = required_vec1<uint8_t>(d["nonzero_gate"], nfreq, "nonzero_gate");
+    plane.weights = required_vec1<float>(d["weights"], nfreq, "weights");
     plane_beam(config, get(d, "bmaj"), get(d, "bmin"), get(d, "bpa"), plane.bmaj, plane.bmin, plane.bpa);
     plane.group_index = d["group"].cast<size_t>();
     if (plane.group_index >= lot.groups.size())

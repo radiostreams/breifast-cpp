@@ -3,18 +3,19 @@ import numpy as np
 import pytest
 
 from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs
+from test_spectron_lot import make_lot, run_lot
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
 
-def run_with(cfg=None, stokes_index=0, u_index=None):
+def run_with(cfg=None, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
+             weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32)):
     cube, images = make_inputs()
     cfg = cfg if cfg is not None else make_config("mad")
     return breifast_helpers.process_plane_spectron(
-        cfg, cube, stokes_index, u_index, np.ones(NFREQ, bool), np.ones(NFREQ, np.float32),
-        np.ones(NFREQ, np.float32), images["accept_mask"], images["mean_image"], images["snr_cutoff"],
-        images["flux_cutoff"], images["selfnoise_offset"], images["dde_noise"], images["nm_noise"], None,
-        images["noise_scale_sqrt"], images["selfnoise"], images["baseline_flux"],
+        cfg, cube, stokes_index, u_index, nonzero_gate, weights, chanwidth, images["accept_mask"],
+        images["mean_image"], images["snr_cutoff"], images["flux_cutoff"], images["selfnoise_offset"],
+        images["dde_noise"], images["nm_noise"], None, images["noise_scale_sqrt"], images["selfnoise"], images["baseline_flux"],
         np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32),
         [5.0] * len(SLICES), None, None)
 
@@ -40,3 +41,17 @@ def test_stokes_slot_outside_the_cube(stokes_index, u_index):
     # make_inputs' cube has one Stokes slot
     with pytest.raises(ValueError, match="stokes_index or u_index outside the cube"):
         run_with(stokes_index=stokes_index, u_index=u_index)
+
+
+@pytest.mark.parametrize("name", ["nonzero_gate", "weights", "chanwidth"])
+def test_per_channel_input_is_required(name):
+    with pytest.raises(ValueError, match=f"{name}: required, got None"):
+        run_with(**{name: None})
+
+
+@pytest.mark.parametrize("name", ["nonzero_gate", "weights"])
+def test_per_channel_plane_input_is_required_in_a_lot(name):
+    cube, groups, planes = make_lot()
+    planes[3][name] = None
+    with pytest.raises(ValueError, match=f"{name}: required, got None"):
+        run_lot(make_config("mad"), cube, groups, planes, [None] * len(groups), [None] * len(groups))
