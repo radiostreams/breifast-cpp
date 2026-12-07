@@ -1,10 +1,10 @@
 #include "gpu_band.hpp"
 
-#include <cassert>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "common/check.hpp"
 #include "gpu_runtime.hpp"
 
 namespace breifast::gpu
@@ -30,7 +30,7 @@ IslandLabel read_count(const IslandLabel *count, cudaStream_t stream)
 template <typename T>
 void copy_column(const DeviceVector<T> &device, std::vector<T> &host, std::size_t count, cudaStream_t stream)
 {
-  assert(count <= device.size());
+  BREIFAST_CHECK(count <= device.size(), "the device column holds the entries copied");
   host.resize(count);
   if (count > 0)
   {
@@ -55,13 +55,16 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
                       GpuBandResult &result, cudaStream_t stream)
 {
   const std::size_t n_pixels = plane.n_pixels();
-  assert(n_pixels > 0 && plane.n_channels > 0);
-  assert(band.start >= 0 && band.start < band.stop && band.stop <= plane.n_channels);
-  assert(plane.max_sigma_bin > 0);
-  assert(plane.boxsize >= 0 && plane.inner_boxsize >= 0);
-  assert(plane.cube != nullptr && plane.weights != nullptr && plane.selfnoise_offset != nullptr &&
-         plane.selfnoise_raw != nullptr && plane.dde_noise != nullptr);
-  assert(band.beam_kernel == nullptr || (band.beam_halfsize >= 0 && plane.max_to_std_ratio > 0.F));
+  BREIFAST_CHECK(n_pixels > 0 && plane.n_channels > 0, "the plane is not empty and has channels");
+  BREIFAST_CHECK(band.start >= 0 && band.start < band.stop && band.stop <= plane.n_channels,
+                 "the band is a non-empty range inside the channels");
+  BREIFAST_CHECK(plane.max_sigma_bin > 0, "max_sigma_bin is positive");
+  BREIFAST_CHECK(plane.boxsize >= 0 && plane.inner_boxsize >= 0, "the box sizes are not negative");
+  BREIFAST_CHECK(plane.cube != nullptr && plane.weights != nullptr && plane.selfnoise_offset != nullptr &&
+                     plane.selfnoise_raw != nullptr && plane.dde_noise != nullptr,
+                 "the device inputs of the plane are set");
+  BREIFAST_CHECK(band.beam_kernel == nullptr || (band.beam_halfsize >= 0 && plane.max_to_std_ratio > 0.F),
+                 "a beam test has a non-negative half size and a positive max to std ratio");
 
   const float inv_band_size = 1.F / static_cast<float>(band.stop - band.start);
   const auto histogram_bins = static_cast<std::size_t>(2 * plane.max_sigma_bin);

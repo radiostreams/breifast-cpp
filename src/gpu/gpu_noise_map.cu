@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -7,6 +6,7 @@
 
 #include <cub/warp/warp_scan.cuh>
 
+#include "common/check.hpp"
 #include "gpu_kernels.hpp"
 
 #include "gpu_device_utils.cuh"
@@ -566,7 +566,7 @@ void check_gpu_rms_box(const std::int32_t n_y, const std::int32_t n_x, const std
 void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize, double *scratch,
                        float *out_rms, float *out_median, MedianScratch &median_scratch, cudaStream_t stream)
 {
-  assert(n_y > 0 && n_x > 0);
+  BREIFAST_CHECK(n_y > 0 && n_x > 0, "the plane is not empty");
   check_gpu_rms_box(n_y, n_x, boxsize);
   const RmsScratchLayout layout(n_y, n_x, boxsize);
 
@@ -618,7 +618,7 @@ void gpu_combine_noise_map(const float *rms, const float *base_noise, const floa
                            float *out_noise_map, const size_t n_pixels, float *out_median, MedianScratch &scratch,
                            cudaStream_t stream)
 {
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   radix_median(CombineNoise{rms, base_noise, selfnoise_offset, dde_noise, selfnoise_scale, dde_scale, out_noise_map},
                out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream);
 }

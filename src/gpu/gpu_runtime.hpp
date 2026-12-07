@@ -6,7 +6,6 @@
 #include <driver_types.h>
 #include <nvtx3/nvToolsExt.h>
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -14,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include "common/check.hpp"
 
 namespace breifast::gpu
 {
@@ -198,12 +199,12 @@ public:
     CHECK_GPU(cudaStreamSynchronize(get()));
   }
 
-  [[nodiscard]] cudaStream_t get() const noexcept
+  [[nodiscard]] cudaStream_t get() const
   {
-    assert(stream_ != nullptr && "moved-from Stream");
+    BREIFAST_CHECK(stream_ != nullptr, "the Stream was not moved from");
     return stream_;
   }
-  operator cudaStream_t() const noexcept
+  operator cudaStream_t() const
   {
     return get();
   }

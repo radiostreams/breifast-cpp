@@ -1,10 +1,10 @@
 #pragma once
 #include <algorithm>
-#include <cassert>
 #include <cstdint>
 
 #include <cub/block/block_scan.cuh>
 
+#include "common/check.hpp"
 #include "gpu_device_utils.cuh"
 #include "gpu_kernels.hpp"
 #include "radix_keys.cuh"
@@ -304,9 +304,10 @@ template <typename First>
 void radix_median(const First &first, const float *values, size_t n, bool abs_mode, float scale, float *out_median,
                   MedianScratch &scratch, cudaStream_t stream)
 {
-  assert(n > 0);
-  assert(scratch.words.size() == select_bins + 5);
-  assert(reinterpret_cast<std::uintptr_t>(values) % alignof(float4) == 0); // whole buffers: 256-byte aligned
+  BREIFAST_CHECK(n > 0, "there is a value");
+  BREIFAST_CHECK(scratch.words.size() == select_bins + 5, "the scratch holds the histogram and the pass state");
+  // whole buffers: 256-byte aligned
+  BREIFAST_CHECK(reinterpret_cast<std::uintptr_t>(values) % alignof(float4) == 0, "the values are 16-byte aligned");
 
   uint32_t *histogram = scratch.words.data();
   uint32_t *state = histogram + select_bins; // below, prefix, coverage

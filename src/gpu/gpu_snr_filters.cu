@@ -1,7 +1,7 @@
 #include <algorithm>
-#include <cassert>
 #include <cuda/std/limits>
 
+#include "common/check.hpp"
 #include "gpu_kernels.hpp"
 
 #include "gpu_device_utils.cuh"
@@ -227,13 +227,15 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
                          unsigned long long *histogram0, unsigned long long *histogram1, unsigned long long *histogram2,
                          float *out_min_sigma, float *out_max_sigma, IslandLabel *labels, cudaStream_t stream)
 {
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   // 32-bit pixel indices in the kernel, with room for the grid stride past the end.
-  assert(n_pixels < (std::size_t{1} << 31));
-  assert(params.max_sigma_bin > 0);
-  assert(median_noise != nullptr);
-  assert(params.histogram_detail <= 1 || (histogram0 != nullptr && histogram1 != nullptr));
-  assert(params.histogram_detail <= 0 || histogram2 != nullptr);
+  BREIFAST_CHECK(n_pixels < (std::size_t{1} << 31), "the plane has fewer than 2^31 pixels");
+  BREIFAST_CHECK(params.max_sigma_bin > 0, "max_sigma_bin is positive");
+  BREIFAST_CHECK(median_noise != nullptr, "the median noise is given");
+  BREIFAST_CHECK(params.histogram_detail <= 1 || (histogram0 != nullptr && histogram1 != nullptr),
+                 "histograms 0 and 1 are given when histogram_detail is above 1");
+  BREIFAST_CHECK(params.histogram_detail <= 0 || histogram2 != nullptr,
+                 "histogram 2 is given when histogram_detail is above 0");
 
   if (histogram0 != nullptr)
   {

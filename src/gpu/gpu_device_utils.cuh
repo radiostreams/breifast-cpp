@@ -1,13 +1,13 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <utility>
 
 #include <cub/block/block_reduce.cuh>
 #include <cuda_runtime.h>
 
+#include "common/check.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_runtime.hpp"
 
@@ -133,7 +133,7 @@ void launch(void (*kernel)(Params...), unsigned int grid, unsigned int block, cu
 template <typename... Params, typename... Args>
 void launch_per_element(void (*kernel)(Params...), std::size_t n, cudaStream_t stream, Args &&...args)
 {
-  assert(n > 0);
+  BREIFAST_CHECK(n > 0, "there is an element");
   launch(kernel, static_cast<unsigned int>((n + block_size - 1) / block_size), block_size, stream,
          std::forward<Args>(args)...);
 }
@@ -149,7 +149,7 @@ void launch_per_element(void (*kernel)(Params...), std::size_t n, cudaStream_t s
 template <typename... Params, typename... Args>
 void launch_per_island(void (*kernel)(Params...), IslandLabel n_islands, cudaStream_t stream, Args &&...args)
 {
-  assert(n_islands > 0);
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
   launch(kernel, n_islands, block_size, stream, std::forward<Args>(args)...);
 }
 

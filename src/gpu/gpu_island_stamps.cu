@@ -1,9 +1,9 @@
-#include <cassert>
 #include <cfloat>
 #include <cstdint>
 
 #include <cuda/std/functional>
 
+#include "common/check.hpp"
 #include "gpu_kernels.hpp"
 
 #include "gpu_device_utils.cuh"
@@ -349,8 +349,8 @@ __global__ void stamp_beam_chi2_kernel(const StampWindows windows, const float *
 void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, float scale, float *out_lmad,
                           IslandScratch &scratch, cudaStream_t stream)
 {
-  assert(n_islands > 0);
-  assert(scratch.donut_median.size() >= n_islands);
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
+  BREIFAST_CHECK(scratch.donut_median.size() >= n_islands, "the donut median scratch holds one state per island");
   // One memset per call: the passes clear each stamp's histogram and block counter behind them.
   CHECK_GPU(cudaMemsetAsync(scratch.donut_median.data(), 0, n_islands * sizeof(DonutMedianState), stream));
   for (std::int32_t pass = 0; pass < 3; ++pass)
@@ -363,8 +363,9 @@ void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, flo
 void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out_std, IslandScratch &scratch,
                    cudaStream_t stream)
 {
-  assert(n_islands > 0);
-  assert(scratch.donut_standard_deviation.size() >= n_islands);
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
+  BREIFAST_CHECK(scratch.donut_standard_deviation.size() >= n_islands,
+                 "the donut standard deviation scratch holds one state per island");
   // Clears the block counters; every block overwrites its own partials.
   CHECK_GPU(cudaMemsetAsync(scratch.donut_standard_deviation.data(), 0,
                             n_islands * sizeof(DonutStandardDeviationState), stream));
@@ -375,8 +376,8 @@ void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out
 void gpu_stamp_abs_extreme(const StampWindows &stamps, IslandLabel n_islands, float *out_extreme,
                            IslandScratch &scratch, cudaStream_t stream)
 {
-  assert(n_islands > 0);
-  assert(scratch.stamp_extreme.size() >= n_islands);
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
+  BREIFAST_CHECK(scratch.stamp_extreme.size() >= n_islands, "the stamp extreme scratch holds one state per island");
   // Clears the block counters; every block overwrites its own partials.
   CHECK_GPU(cudaMemsetAsync(scratch.stamp_extreme.data(), 0, n_islands * sizeof(StampExtremeState), stream));
   launch(stamp_abs_extreme_kernel, n_islands * stamp_blocks, block_size, stream, stamps, scratch.stamp_extreme.data(),
@@ -395,7 +396,7 @@ void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float
                          IslandLabel n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
                          float *selfnoise_at_peak, cudaStream_t stream)
 {
-  assert(n_islands > 0);
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
   launch_per_element(gather_at_peaks_kernel, n_islands, stream, plane, noise_map, rms_map, selfnoise_raw, n_x, peak_y,
                      peak_x, n_islands, flux, noise_at_peak, rms_at_peak, selfnoise_at_peak);
 }

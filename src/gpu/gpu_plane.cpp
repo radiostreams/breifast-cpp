@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -15,6 +14,7 @@
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
 
+#include "common/check.hpp"
 #include "gpu_band.hpp"
 #include "gpu_plane.hpp"
 
@@ -24,7 +24,7 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
                         bool use_rms_noise_estimator, breifast::ProcessPlaneResult &result)
 {
   const NvtxRange range{"append detections"};
-  assert(max_to_std_ratio >= 0.F);
+  BREIFAST_CHECK(max_to_std_ratio >= 0.F, "the max to std ratio is not negative");
 
   const std::array<const std::vector<unsigned long long> *, 3> histograms{&band.histogram0, &band.histogram1,
                                                                           &band.histogram2};
@@ -43,7 +43,9 @@ void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labe
 
   const size_t count = band.label_count;
   const auto &islands = band.islands;
-  assert(std::apply([count](const auto &...column) { return ((column.size() >= count) && ...); }, islands.tie()));
+  BREIFAST_CHECK(
+      std::apply([count](const auto &...column) { return ((column.size() >= count) && ...); }, islands.tie()),
+      "every island column holds the island count");
 
   auto &detections = result.detections;
   detections.reserve(detections.size() + count);

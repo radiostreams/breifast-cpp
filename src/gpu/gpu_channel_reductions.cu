@@ -1,6 +1,6 @@
-#include <cassert>
 #include <cstdint>
 
+#include "common/check.hpp"
 #include "gpu_runtime.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_device_utils.cuh"
@@ -146,8 +146,8 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
 void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
                  bool *out_mask, int *out_any, cudaStream_t stream)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
 
   CHECK_GPU(cudaMemsetAsync(out_any, 0, sizeof(int), stream));
   launch_per_element(mask_or_kernel, n_pixels, stream, accept_mask, n_pixels, band_start, band_stop, out_mask,
@@ -158,8 +158,8 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
                              size_t n_pixels, std::int32_t band_start, std::int32_t band_stop, float inv_band_size,
                              float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   radix_median(WeightedBand{cube, weights, mean_image, out_plane, n_pixels, band_start, band_stop, inv_band_size},
                out_plane, n_pixels, true, scale, out_median_abs, scratch, stream);
 }
@@ -167,7 +167,7 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,
                                    float *out_sum4, size_t n_pixels, std::int32_t n_channels, cudaStream_t stream)
 {
-  assert(n_pixels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,
                      out_sum4, n_pixels, n_channels);
 }

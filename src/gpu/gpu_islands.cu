@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <cassert>
 #include <cfloat>
 #include <climits>
 #include <cstddef>
@@ -10,6 +9,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 
+#include "common/check.hpp"
 #include "gpu_band.hpp"
 #include "gpu_kernels.hpp"
 
@@ -392,7 +392,7 @@ struct RootRankOutput
 
 void LabelScratch::ensure(const std::size_t n_pixels)
 {
-  assert(n_pixels <= static_cast<std::size_t>(INT_MAX));
+  BREIFAST_CHECK(n_pixels <= static_cast<std::size_t>(INT_MAX), "a plane has at most INT_MAX pixels");
   root_ranks.ensure(n_pixels);
   std::size_t bytes = 0;
   // Sized with gpu_label_islands' iterator types; nothing is dereferenced.
@@ -406,12 +406,13 @@ void gpu_label_islands(const bool *const mask, const std::int32_t n_y, const std
                        IslandLabel *const labels, IslandLabel *const out_count, LabelScratch &scratch,
                        cudaStream_t stream)
 {
-  assert(n_y > 0 && n_x > 0);
+  BREIFAST_CHECK(n_y > 0 && n_x > 0, "the plane is not empty");
 
   const size_t n = static_cast<size_t>(n_y) * static_cast<size_t>(n_x);
-  assert(scratch.root_ranks.size() >= n);
+  BREIFAST_CHECK(scratch.root_ranks.size() >= n, "the root rank scratch holds one value per pixel");
   // Union-find: join the neighbouring masked pixels' trees, then point every masked pixel at its root.
-  assert(reinterpret_cast<std::uintptr_t>(mask) % alignof(uint4) == 0); // whole buffers: 256-byte aligned
+  // whole buffers: 256-byte aligned
+  BREIFAST_CHECK(reinterpret_cast<std::uintptr_t>(mask) % alignof(uint4) == 0, "the mask is 16-byte aligned");
   const std::size_t groups = (n + mask_group - 1) / mask_group;
   const auto union_find_grid =
       static_cast<unsigned int>(std::min<std::size_t>((groups + block_size - 1) / block_size, union_find_max_blocks));
@@ -432,8 +433,8 @@ void gpu_label_islands(const bool *const mask, const std::int32_t n_y, const std
 void gpu_number_islands(const bool *const mask, const size_t n, IslandLabel *const labels, const LabelScratch &scratch,
                         cudaStream_t stream)
 {
-  assert(n > 0);
-  assert(scratch.root_ranks.size() >= n);
+  BREIFAST_CHECK(n > 0, "the plane is not empty");
+  BREIFAST_CHECK(scratch.root_ranks.size() >= n, "the root rank scratch holds one value per pixel");
   launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, scratch.root_ranks.data());
 }
 
@@ -446,10 +447,11 @@ void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *co
                       const size_t n_pixels, const IslandLabel n_labels, const float *const flux_per_label,
                       float *const boost, IslandScratch &scratch, cudaStream_t stream)
 {
-  assert(n_pixels > 0);
-  assert(n_labels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
+  BREIFAST_CHECK(n_labels > 0, "there is an island");
 
-  assert(scratch.boost_keys.size() >= n_labels + 1U);
+  BREIFAST_CHECK(scratch.boost_keys.size() >= n_labels + 1U,
+                 "the boost key scratch holds one key per island, plus one");
   unsigned long long *const keys_ptr = scratch.boost_keys.data();
   // atomicMax keys: they start at 0, and the scratch still holds the previous call's.
   CHECK_GPU(cudaMemsetAsync(keys_ptr, 0, (n_labels + 1U) * sizeof(unsigned long long), stream));
@@ -465,12 +467,12 @@ void gpu_label_stats(const IslandLabel *const labels, const float *const image, 
                      float *const out_local_noise, std::int64_t *const peak_y, std::int64_t *const peak_x,
                      unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)
 {
-  assert(n_pixels > 0);
-  assert(n_x > 0);
-  assert(n_labels > 0);
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
+  BREIFAST_CHECK(n_x > 0, "n_x is positive");
+  BREIFAST_CHECK(n_labels > 0, "there is an island");
 
   // The init kernel below resets all three for this call.
-  assert(scratch.sizes.size() >= n_labels);
+  BREIFAST_CHECK(scratch.sizes.size() >= n_labels, "the island size scratch holds one value per island");
   unsigned long long *const value_keys_ptr = scratch.value_keys.data();
   float *const local_noise_max_ptr = scratch.local_noise_max.data();
   unsigned int *const sizes_ptr = scratch.sizes.data();
