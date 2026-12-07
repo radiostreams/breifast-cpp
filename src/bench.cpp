@@ -223,7 +223,7 @@ int main(int argc, char **argv)
   const int repeat = argc > 3 ? std::atoi(argv[3]) : 1;
   const int max_items = argc > 4 ? std::atoi(argv[4]) : 0;
   const bool use_gpu = argc > 5 && std::string(argv[5]) == "gpu";
-  const bool pin_cubes = argc > 6 && std::string(argv[6]) == "pinned";
+  [[maybe_unused]] const bool pin_cubes = argc > 6 && std::string(argv[6]) == "pinned";
 #ifndef BREIFAST_BENCH_GPU
   if (use_gpu)
   {
