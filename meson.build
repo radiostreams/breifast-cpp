@@ -58,6 +58,8 @@ tbb_build = custom_target('tbb-build',
     'CC=/usr/bin/gcc CXX=/usr/bin/g++ cmake -S "$src" -B "$build" ' +
     '-DCMAKE_INSTALL_PREFIX=@OUTPUT0@ -DCMAKE_BUILD_TYPE=Release ' +
     '-DTBB_TEST=OFF -DTBB_EXAMPLES=OFF -DBUILD_SHARED_LIBS=ON ' +
+    # libstdc++ static, as in the extension: libtbb.so.12 then doesn't need the build host's GLIBCXX version
+    '-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ ' +
     '-DCMAKE_CXX_COMPILER=/usr/bin/g++ -DCMAKE_C_COMPILER=/usr/bin/gcc ' +
     '${hwloc_inc:+-DCMAKE_CXX_FLAGS=-I$hwloc_inc}; ' +
     'cmake --build "$build" -j$(nproc); ' +
@@ -169,6 +171,10 @@ if have_gpu
   ext_link_with += [gpu_lib, gpu_host_lib]
   ext_link_args += ['-L' + cudart_libdir, '-lcudart_static', '-lrt', '-lpthread', '-ldl']
 endif
+# link_language 'cpp' (which keeps nvcc from linking the GPU build) makes meson add a -lstdc++ of its own, ahead of the
+# static one -static-libstdc++ appends: name the archive here, after every other library that needs it, or the module
+# loads the system libstdc++ and needs its GLIBCXX version on the deployment hosts.
+ext_link_args += ['-l:libstdc++.a']
 
 ext_module = py.extension_module(
   'breifast_helpers',
