@@ -1,9 +1,10 @@
 #include "pointwise.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <optional>
+
+#include "common/check.hpp"
 
 namespace breifast::plane_lot::detail
 {
@@ -23,12 +24,19 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms
 {
   const size_t n_pixels = out_noise_map.size();
   const size_t n_bands = noise_terms.band_coefficients.size();
-  assert(noise_terms.selfnoise_offset.size() == n_pixels && noise_terms.dde_noise.size() == n_pixels);
-  assert(noise_terms.model.empty() || noise_terms.model.size() == n_pixels);
-  assert(n_bands == 0 || noise_terms.band_models.size() >= (n_bands - 1) * noise_terms.band_models_stride + n_pixels);
-  assert(noise_terms.scale.empty() || noise_terms.scale.size() == n_pixels);
-  assert(!sums || (sums->inverse_variance.size() == n_pixels && sums->model_excess.size() == n_pixels));
-  assert(!sums || sums->band_iv.empty() || sums->band_iv.size() == n_pixels);
+  BREIFAST_CHECK(noise_terms.selfnoise_offset.size() == n_pixels && noise_terms.dde_noise.size() == n_pixels,
+                 "the selfnoise offset and DDE noise maps hold one value per pixel");
+  BREIFAST_CHECK(noise_terms.model.empty() || noise_terms.model.size() == n_pixels,
+                 "the model map is empty or holds one value per pixel");
+  BREIFAST_CHECK(n_bands == 0 ||
+                     noise_terms.band_models.size() >= (n_bands - 1) * noise_terms.band_models_stride + n_pixels,
+                 "the band models hold the map of every band");
+  BREIFAST_CHECK(noise_terms.scale.empty() || noise_terms.scale.size() == n_pixels,
+                 "the scale map is empty or holds one value per pixel");
+  BREIFAST_CHECK(!sums || (sums->inverse_variance.size() == n_pixels && sums->model_excess.size() == n_pixels),
+                 "the inverse variance and model excess sums hold one value per pixel");
+  BREIFAST_CHECK(!sums || sums->band_iv.empty() || sums->band_iv.size() == n_pixels,
+                 "the band inverse variance sum is empty or holds one value per pixel");
 
   float *const __restrict out = out_noise_map.data();
   const float *const __restrict selfnoise = noise_terms.selfnoise_offset.data();
@@ -91,7 +99,7 @@ inline void combine_noise_map_loop(BaseAt base_at, const NoiseTerms &noise_terms
 void combine_noise_map_rms(std::span<const float> rms, const float rms_floor, const NoiseTerms &noise_terms,
                            std::span<float> out_noise_map, const std::optional<InverseVarianceSums> &sums)
 {
-  assert(rms.size() == out_noise_map.size());
+  BREIFAST_CHECK(rms.size() == out_noise_map.size(), "the RMS map and the noise map have the same size");
   const float *const __restrict rms_ptr = rms.data();
   combine_noise_map_loop([&](size_t i_pixel) { return std::max(rms_ptr[i_pixel], rms_floor); }, noise_terms,
                          out_noise_map, sums);
@@ -106,8 +114,8 @@ void combine_noise_map_constant(const float base_noise, const NoiseTerms &noise_
 void linear_polarized_intensity(std::span<const float> q, std::span<const float> u, std::span<float> out)
 {
   const size_t size = q.size();
-  assert(size == u.size());
-  assert(size == out.size());
+  BREIFAST_CHECK(size == u.size(), "q and u have the same size");
+  BREIFAST_CHECK(size == out.size(), "the output has the size of q");
   for (size_t i = 0; i < size; ++i)
   {
     out[i] = std::sqrt(q[i] * q[i] + u[i] * u[i]);
@@ -116,7 +124,7 @@ void linear_polarized_intensity(std::span<const float> q, std::span<const float>
 
 void add_into(std::span<const double> values, std::span<double> accumulator)
 {
-  assert(values.size() == accumulator.size());
+  BREIFAST_CHECK(values.size() == accumulator.size(), "the values and the accumulator have the same size");
   for (size_t i = 0; i < values.size(); ++i)
   {
     accumulator[i] += values[i];
@@ -125,7 +133,7 @@ void add_into(std::span<const double> values, std::span<double> accumulator)
 
 void subtract_into(std::span<const double> values, std::span<float> out)
 {
-  assert(values.size() == out.size());
+  BREIFAST_CHECK(values.size() == out.size(), "the values and the output have the same size");
   for (size_t i = 0; i < values.size(); ++i)
   {
     out[i] -= static_cast<float>(values[i]);
@@ -134,7 +142,8 @@ void subtract_into(std::span<const double> values, std::span<float> out)
 
 void threshold_mask(std::span<const float> values, std::span<const bool> mask, float threshold, std::span<bool> out)
 {
-  assert(values.size() == mask.size() && values.size() == out.size());
+  BREIFAST_CHECK(values.size() == mask.size() && values.size() == out.size(),
+                 "the values, the mask and the output have the same size");
   for (size_t i = 0; i < values.size(); ++i)
   {
     out[i] = mask[i] && std::abs(values[i]) >= threshold;

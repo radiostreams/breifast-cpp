@@ -1,11 +1,11 @@
 #include "channel_reductions.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <limits>
 #include <type_traits>
 
+#include "common/check.hpp"
 #include "scalar_reductions.hpp"
 
 namespace breifast::plane_lot::detail
@@ -15,7 +15,7 @@ namespace
 /**
  * \brief Whether `size` elements hold channels `[0, n_channels)` of `n_pixels` values each, `stride` apart.
  */
-[[maybe_unused]] bool holds_channels(size_t size, size_t stride, size_t n_channels, size_t n_pixels)
+bool holds_channels(size_t size, size_t stride, size_t n_channels, size_t n_pixels)
 {
   return n_channels == 0 || size >= (n_channels - 1) * stride + n_pixels;
 }
@@ -25,10 +25,12 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
                      const std::int32_t band_start, const std::int32_t band_stop, std::span<bool> out_mask,
                      std::span<const bool> usable)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  assert(holds_channels(accept_mask.size(), accept_mask_stride, static_cast<size_t>(band_stop), n_pixels));
-  assert(out_mask.size() == n_pixels);
-  assert(usable.empty() || usable.size() >= static_cast<size_t>(band_stop));
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  BREIFAST_CHECK(holds_channels(accept_mask.size(), accept_mask_stride, static_cast<size_t>(band_stop), n_pixels),
+                 "the accept mask holds every channel of the band");
+  BREIFAST_CHECK(out_mask.size() == n_pixels, "the output mask holds one value per pixel");
+  BREIFAST_CHECK(usable.empty() || usable.size() >= static_cast<size_t>(band_stop),
+                 "the usable flags are empty or cover every channel of the band");
 
   const auto is_used = [&](std::int32_t i_channel) { return usable.empty() || usable[static_cast<size_t>(i_channel)]; };
   std::int32_t first_channel = band_start;
@@ -64,14 +66,17 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
                          const std::int32_t band_start, const std::int32_t band_stop, const float inv_weights_sum,
                          const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  [[maybe_unused]] const size_t n_channels_needed = static_cast<size_t>(band_stop);
-  assert(holds_channels(cube.size(), cube_stride, n_channels_needed, n_pixels));
-  assert(weights.size() >= n_channels_needed);
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  const size_t n_channels_needed = static_cast<size_t>(band_stop);
+  BREIFAST_CHECK(holds_channels(cube.size(), cube_stride, n_channels_needed, n_pixels),
+                 "the cube holds every channel of the band");
+  BREIFAST_CHECK(weights.size() >= n_channels_needed, "the weights cover every channel of the band");
   const bool subtract_mean = !mean_image.empty();
-  assert(!subtract_mean || holds_channels(mean_image.size(), mean_image_stride, n_channels_needed, n_pixels));
-  assert(out_plane.size() == n_pixels);
-  assert(usable.empty() || usable.size() >= n_channels_needed);
+  BREIFAST_CHECK(!subtract_mean || holds_channels(mean_image.size(), mean_image_stride, n_channels_needed, n_pixels),
+                 "the mean image is empty or holds every channel of the band");
+  BREIFAST_CHECK(out_plane.size() == n_pixels, "the output plane holds one value per pixel");
+  BREIFAST_CHECK(usable.empty() || usable.size() >= n_channels_needed,
+                 "the usable flags are empty or cover every channel of the band");
 
   float *const __restrict out = out_plane.data();
   const auto accumulate = [&](size_t i_channel, auto first, auto subtract)
@@ -115,7 +120,7 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
   {
     ++first_channel;
   }
-  assert(first_channel < band_stop);
+  BREIFAST_CHECK(first_channel < band_stop, "the band has a usable channel");
 
   accumulate_channel(static_cast<size_t>(first_channel), std::true_type{});
   for (std::int32_t i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
@@ -132,10 +137,11 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
                const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
                std::span<double> out)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  assert(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels));
-  assert(usable.size() >= static_cast<size_t>(band_stop));
-  assert(out.size() == n_pixels);
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  BREIFAST_CHECK(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels),
+                 "the band array holds every channel of the band");
+  BREIFAST_CHECK(usable.size() >= static_cast<size_t>(band_stop), "the usable flags cover every channel of the band");
+  BREIFAST_CHECK(out.size() == n_pixels, "the output holds one value per pixel");
 
   double *const __restrict out_ptr = out.data();
   std::fill_n(out_ptr, n_pixels, 0.);
@@ -153,7 +159,7 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
     }
     ++n_used;
   }
-  assert(n_used > 0);
+  BREIFAST_CHECK(n_used > 0, "the band has a usable channel");
 
   const double inv_n_used = 1. / static_cast<double>(n_used);
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
@@ -170,9 +176,10 @@ template void band_mean<double>(std::span<const double>, size_t, std::span<const
 void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
                   const std::int32_t band_stop, const float inv_band_size, std::span<float> out)
 {
-  assert(band_start >= 0 && band_start < band_stop);
-  assert(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels);
-  assert(out.size() == n_pixels);
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  BREIFAST_CHECK(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels,
+                 "the band array holds every channel of the band");
+  BREIFAST_CHECK(out.size() == n_pixels, "the output holds one value per pixel");
 
   float *const __restrict out_ptr = out.data();
   std::fill_n(out_ptr, n_pixels, 0.F);
@@ -193,8 +200,9 @@ void band_average(std::span<const float> band_array, const size_t n_pixels, cons
 float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
                       std::int32_t band_stop)
 {
-  assert(band_stop <= static_cast<std::int32_t>(values.size()) &&
-         band_stop <= static_cast<std::int32_t>(usable.size()));
+  BREIFAST_CHECK(band_stop <= static_cast<std::int32_t>(values.size()) &&
+                     band_stop <= static_cast<std::int32_t>(usable.size()),
+                 "the values and the usable flags cover every channel of the band");
   float sum = 0.F;
   for (std::int32_t b = band_start; b < band_stop; ++b)
   {
@@ -206,9 +214,10 @@ float usable_band_sum(std::span<const float> values, std::span<const bool> usabl
 float usable_band_weighted_sum(std::span<const float> values, std::span<const float> weights,
                                std::span<const bool> usable, std::int32_t band_start, std::int32_t band_stop)
 {
-  assert(band_stop <= static_cast<std::int32_t>(values.size()) &&
-         band_stop <= static_cast<std::int32_t>(weights.size()) &&
-         band_stop <= static_cast<std::int32_t>(usable.size()));
+  BREIFAST_CHECK(band_stop <= static_cast<std::int32_t>(values.size()) &&
+                     band_stop <= static_cast<std::int32_t>(weights.size()) &&
+                     band_stop <= static_cast<std::int32_t>(usable.size()),
+                 "the values, the weights and the usable flags cover every channel of the band");
   float sum = 0.F;
   for (std::int32_t b = band_start; b < band_stop; ++b)
   {
@@ -221,7 +230,8 @@ float usable_band_weighted_sum(std::span<const float> values, std::span<const fl
 void band_model_coefficients(std::span<const float> weights, std::span<const bool> usable, std::int32_t band_start,
                              std::int32_t band_stop, std::span<double> out)
 {
-  assert(out.size() == static_cast<size_t>(band_stop - band_start));
+  BREIFAST_CHECK(out.size() == static_cast<size_t>(band_stop - band_start),
+                 "the output holds one coefficient per channel of the band");
   double weights_sum = 0.;
   for (std::int32_t b = band_start; b < band_stop; ++b)
   {
@@ -242,9 +252,11 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
                                std::span<float> out_band_squares)
 {
   const size_t n_channels = nonzero_channels.size();
-  assert(holds_channels(cube.size(), cube_stride, n_channels, n_pixels));
-  assert(out_sum2.size() == n_pixels && out_sum3.size() == n_pixels && out_sum4.size() == n_pixels);
-  assert(out_band_squares.empty() || out_band_squares.size() == n_channels * n_pixels);
+  BREIFAST_CHECK(holds_channels(cube.size(), cube_stride, n_channels, n_pixels), "the cube holds every channel");
+  BREIFAST_CHECK(out_sum2.size() == n_pixels && out_sum3.size() == n_pixels && out_sum4.size() == n_pixels,
+                 "the moment sums hold one value per pixel");
+  BREIFAST_CHECK(out_band_squares.empty() || out_band_squares.size() == n_channels * n_pixels,
+                 "the band squares are empty or hold the map of every channel");
   const bool write_band_squares = !out_band_squares.empty();
 
   std::fill(out_sum2.begin(), out_sum2.end(), 0.F);
@@ -264,11 +276,15 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
   }
   if (accumulators.has_value())
   {
-    assert(accumulators->sum2.size() == n_pixels && accumulators->sum3.size() == n_pixels &&
-           accumulators->sum4.size() == n_pixels && accumulators->counts.size() == n_pixels);
-    assert(accumulators->max2.size() == accumulators->n_slots * n_pixels &&
-           accumulators->max4.size() == accumulators->n_slots * n_pixels);
-    assert(accumulators->band_sum2.size() == n_channels * n_pixels && accumulators->band_counts.size() == n_channels);
+    BREIFAST_CHECK(accumulators->sum2.size() == n_pixels && accumulators->sum3.size() == n_pixels &&
+                       accumulators->sum4.size() == n_pixels && accumulators->counts.size() == n_pixels,
+                   "the accumulated sums and counts hold one value per pixel");
+    BREIFAST_CHECK(accumulators->max2.size() == accumulators->n_slots * n_pixels &&
+                       accumulators->max4.size() == accumulators->n_slots * n_pixels,
+                   "the maxima hold one map per slot");
+    BREIFAST_CHECK(accumulators->band_sum2.size() == n_channels * n_pixels &&
+                       accumulators->band_counts.size() == n_channels,
+                   "the band sums hold the map of every channel and the band counts one value per channel");
   }
   // numpy's maximum: NaN if either is NaN
   const auto nan_max = [](const double a, const double b)
