@@ -78,8 +78,9 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     const float *base_noise = result.global_mad;
     if (plane.use_rms_noise_estimator)
     {
-      gpu_rms_noise_map(workspace.plane, plane.n_y, plane.n_x, plane.boxsize, workspace.rms_scratch, workspace.rms_map,
-                        result.rms_floor, workspace.median_scratch, stream);
+      gpu_rms_noise_map(workspace.plane, static_cast<std::int32_t>(plane.n_y), static_cast<std::int32_t>(plane.n_x),
+                        plane.boxsize, workspace.rms_scratch, workspace.rms_map, result.rms_floor,
+                        workspace.median_scratch, stream);
       rms = workspace.rms_map;
       base_noise = result.rms_floor;
     }
@@ -191,7 +192,8 @@ void GpuBandWorkspace::ensure(const GpuPlaneInput &input)
   noise_map.ensure(n_pixels);
   snr.ensure(n_pixels);
   mask.ensure(n_pixels);
-  rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
+  rms_scratch.ensure(gpu_rms_noise_map_scratch_size(static_cast<std::int32_t>(input.n_y),
+                                                    static_cast<std::int32_t>(input.n_x), input.boxsize));
   rms_map.ensure(n_pixels);
 
   labels.ensure(n_pixels);

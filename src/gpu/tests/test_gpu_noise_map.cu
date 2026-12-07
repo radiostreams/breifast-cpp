@@ -80,15 +80,17 @@ std::vector<float> run_gpu_rms_noise_map(const std::vector<float> &plane_values,
                                          std::int32_t box, float prefill = 0.F)
 {
   const size_t n_plane_pixels = n_rows * n_cols;
+  const auto rows = static_cast<std::int32_t>(n_rows);
+  const auto cols = static_cast<std::int32_t>(n_cols);
 
   const auto device_plane = upload(plane_values);
-  auto device_scratch = upload(std::vector<double>(gpu_rms_noise_map_scratch_size(n_rows, n_cols, box), prefill));
+  auto device_scratch = upload(std::vector<double>(gpu_rms_noise_map_scratch_size(rows, cols, box), prefill));
   auto device_out = upload(std::vector<float>(n_plane_pixels, prefill));
 
   const Stream stream;
   MedianScratch scratch;
   DeviceVector<float> median(1);
-  gpu_rms_noise_map(device_plane, n_rows, n_cols, box, device_scratch, device_out, median, scratch, stream);
+  gpu_rms_noise_map(device_plane, rows, cols, box, device_scratch, device_out, median, scratch, stream);
   const float folded_median = download_scalar(median.data(), stream);
   gpu_median(device_out, n_plane_pixels, median, scratch, stream);
   CHECK(folded_median == download_scalar(median.data(), stream));
