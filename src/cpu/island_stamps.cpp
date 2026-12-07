@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <limits>
 
@@ -11,16 +10,19 @@
 #include <xtensor/misc/xsort.hpp>
 #include <xtensor/views/xview.hpp>
 
+#include "common/check.hpp"
+
 namespace breifast::plane_lot::detail
 {
 
 void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y, std::int32_t centre_x,
                    std::int32_t radius, std::span<float> out_stamp)
 {
-  assert(plane.size() == n_y * n_x);
-  assert(radius >= 0);
+  BREIFAST_CHECK(plane.size() == n_y * n_x, "the plane holds n_y * n_x pixels");
+  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
   const std::int32_t size = 2 * radius + 1;
-  assert(out_stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size));
+  BREIFAST_CHECK(out_stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size),
+                 "the stamp holds (2 radius + 1)^2 values");
 
   std::fill(out_stamp.begin(), out_stamp.end(), 0.F);
 
@@ -45,10 +47,11 @@ void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::in
 
 void stamp_zero_inner_box(std::span<float> stamp, std::int32_t radius, std::int32_t inner_boxsize)
 {
-  assert(radius >= 0);
-  assert(inner_boxsize >= 0);
+  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
+  BREIFAST_CHECK(inner_boxsize >= 0, "the inner box size is not negative");
   const std::int32_t size = 2 * radius + 1;
-  assert(stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size));
+  BREIFAST_CHECK(stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size),
+                 "the stamp holds (2 radius + 1)^2 values");
 
   const std::int32_t half = std::min(inner_boxsize, radius);
   for (std::int32_t row = radius - half; row <= radius + half; ++row)
@@ -72,9 +75,9 @@ float stamp_abs_extreme(std::span<const float> stamp)
 
 DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius)
 {
-  assert(radius >= 0);
+  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
   const size_t size = static_cast<size_t>(2 * radius + 1);
-  assert(stamp.size() == size * size);
+  BREIFAST_CHECK(stamp.size() == size * size, "the stamp holds (2 radius + 1)^2 values");
 
   const auto sub_image = xt::adapt(stamp.data(), stamp.size(), xt::no_ownership(), std::array<size_t, 2>{size, size});
   const auto donut = xt::filter(sub_image, xt::not_equal(sub_image, 0.F));
@@ -86,10 +89,10 @@ DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius)
 float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, std::int32_t halfsize,
                       float adjacent_noise)
 {
-  assert(halfsize >= 0);
+  BREIFAST_CHECK(halfsize >= 0, "the half size is not negative");
   const size_t size = static_cast<size_t>(2 * halfsize + 1);
-  assert(beam_stamp.size() == size * size);
-  assert(beam_kernel.size() == size * size);
+  BREIFAST_CHECK(beam_stamp.size() == size * size, "the beam stamp holds (2 halfsize + 1)^2 values");
+  BREIFAST_CHECK(beam_kernel.size() == size * size, "the beam kernel holds (2 halfsize + 1)^2 values");
 
   const auto beam_sub_image =
       xt::adapt(beam_stamp.data(), beam_stamp.size(), xt::no_ownership(), std::array<size_t, 2>{size, size});
@@ -170,10 +173,12 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
 {
   const std::int32_t radius = geometry.radius;
   const std::int32_t width = 2 * radius + 1;
-  [[maybe_unused]] const size_t n_stamp = static_cast<size_t>(width * width);
-  assert(stamp.size() == n_stamp && distance.size() == n_stamp);
-  assert(geometry.region.size() == n_stamp && geometry.core_template.size() == n_stamp);
-  assert(labels.size() == n_y * n_x);
+  const size_t n_stamp = static_cast<size_t>(width * width);
+  BREIFAST_CHECK(stamp.size() == n_stamp && distance.size() == n_stamp,
+                 "the stamp and the distances hold (2 radius + 1)^2 values");
+  BREIFAST_CHECK(geometry.region.size() == n_stamp && geometry.core_template.size() == n_stamp,
+                 "the region and the core template hold (2 radius + 1)^2 values");
+  BREIFAST_CHECK(labels.size() == n_y * n_x, "the labels hold n_y * n_x pixels");
 
   // 1. pixels of the other islands in the stamp, then the L1 distance to them (two raster passes)
   const std::int32_t rows = static_cast<std::int32_t>(n_y);

@@ -10,7 +10,6 @@
  */
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <numeric>
 #include <xtensor/containers/xadapt.hpp>
@@ -18,6 +17,7 @@
 #include <xtensor/misc/xsort.hpp>
 #include <xtensor/views/xindex_view.hpp>
 
+#include "common/check.hpp"
 #include "islands.hpp"
 
 namespace breifast::islands
@@ -36,7 +36,7 @@ void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const x
 
   const auto find_root = [&](const IslandLabel index)
   {
-    assert(index < parents.size());
+    BREIFAST_CHECK(index < parents.size(), "the label is in the union-find table");
     auto current_index = index;
     auto current_parent = parents[index];
     while (current_index != current_parent)
@@ -159,11 +159,11 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
 float island_boost(std::span<const IslandLabel> labels, std::span<const float> baseline_flux, size_t n_x,
                    const IslandLabels::PeakInfo &peak, IslandLabel label, float flux)
 {
-  assert(baseline_flux.size() == labels.size());
-  assert(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x);
+  BREIFAST_CHECK(baseline_flux.size() == labels.size(), "the baseline flux holds one value per pixel");
+  BREIFAST_CHECK(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x, "the island's box is inside the plane");
 
   float boost = 0.F;
-  [[maybe_unused]] bool found = false;
+  bool found = false;
   for (size_t y = peak.y_begin; y < peak.y_end; ++y)
   {
     for (size_t x = peak.x_begin; x < peak.x_end; ++x)
@@ -181,15 +181,15 @@ float island_boost(std::span<const IslandLabel> labels, std::span<const float> b
       }
     }
   }
-  assert(found);
+  BREIFAST_CHECK(found, "the island's box holds a pixel of the island");
   return boost;
 }
 
 void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLabels::PeakInfo &peak, IslandLabel label,
                  float value, std::span<float> out)
 {
-  assert(out.size() == labels.size());
-  assert(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x);
+  BREIFAST_CHECK(out.size() == labels.size(), "the output holds one value per pixel");
+  BREIFAST_CHECK(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x, "the island's box is inside the plane");
 
   for (size_t y = peak.y_begin; y < peak.y_end; ++y)
   {
@@ -207,7 +207,7 @@ void fill_island(std::span<const IslandLabel> labels, size_t n_x, const IslandLa
 size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, size_t n_x, size_t cell_size,
                               std::int32_t cell_max, std::span<std::int32_t> out_cell_counts)
 {
-  assert(cell_size > 0);
+  BREIFAST_CHECK(cell_size > 0, "the cell size is positive");
   const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
 
   std::fill(out_cell_counts.begin(), out_cell_counts.end(), 0);
@@ -215,7 +215,8 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
   {
     const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
     const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
-    assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < out_cell_counts.size());
+    BREIFAST_CHECK(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < out_cell_counts.size(),
+                   "the island's cell is inside the cell grid");
     ++out_cell_counts[cell_y * n_cells_x + cell_x];
   }
   return static_cast<size_t>(
@@ -225,11 +226,12 @@ size_t count_islands_per_cell(std::span<const IslandLabels::PeakInfo> peaks, siz
 FloodStatus island_flood_status(const IslandLabels::PeakInfo &peak, std::span<const std::int32_t> cell_counts,
                                 size_t n_x, size_t cell_size, std::int32_t cell_max, std::int32_t cell_hard)
 {
-  assert(cell_size > 0);
+  BREIFAST_CHECK(cell_size > 0, "the cell size is positive");
   const size_t n_cells_x = (n_x + cell_size - 1) / cell_size;
   const size_t cell_y = (peak.y_begin + peak.y_end) / 2 / cell_size;
   const size_t cell_x = (peak.x_begin + peak.x_end) / 2 / cell_size;
-  assert(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < cell_counts.size());
+  BREIFAST_CHECK(cell_x < n_cells_x && cell_y * n_cells_x + cell_x < cell_counts.size(),
+                 "the island's cell is inside the cell grid");
   const std::int32_t count = cell_counts[cell_y * n_cells_x + cell_x];
   if (count <= cell_max)
   {
@@ -253,8 +255,9 @@ bool peak_near_edge(const IslandLabels::PeakInfo &peak, size_t n_y, size_t n_x, 
 DipoleMeasure island_dipole(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t peak_y,
                             std::int32_t peak_x, float peak_flux, const DipoleSources &sources, double radius)
 {
-  assert(plane.size() == n_y * n_x);
-  assert(sources.y.size() == sources.x.size() && sources.flux.size() == sources.x.size());
+  BREIFAST_CHECK(plane.size() == n_y * n_x, "the plane holds n_y * n_x pixels");
+  BREIFAST_CHECK(sources.y.size() == sources.x.size() && sources.flux.size() == sources.x.size(),
+                 "the dipole sources have as many y, x and flux values");
 
   DipoleMeasure measure;
   double distance_min = std::numeric_limits<double>::infinity();
