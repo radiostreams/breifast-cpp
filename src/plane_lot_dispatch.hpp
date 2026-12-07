@@ -287,7 +287,7 @@ struct SpectronConfig
   /**
    * \brief C-contiguous copies of per-run input images that arrived with other memory layouts, made once per run.
    *
-   * See spectron_bindings.cpp. Lives and dies with the run's Config.
+   * See plane_lot_bindings.cpp. Lives and dies with the run's Config.
    */
   mutable std::shared_ptr<InputCache> input_cache;
 
