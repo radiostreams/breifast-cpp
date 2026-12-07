@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <cassert>
 #include <span>
 #include <type_traits>
 
@@ -13,6 +12,7 @@
 #include <xtensor/misc/xsort.hpp>
 #include <xtensor/reducers/xreducer.hpp>
 
+#include "common/check.hpp"
 #include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"
 #include "cpu/order_statistics.hpp"
@@ -148,7 +148,8 @@ void band_plane(ProcessBandScratch &scratch, const PlaneBatchItem &item, const P
   if (do_subtract_mean)
   {
     const auto &mean_image = *group.mean_image;
-    assert(mean_image.shape(1) == n_y && mean_image.shape(2) == n_x);
+    BREIFAST_CHECK(mean_image.shape(1) == n_y && mean_image.shape(2) == n_x,
+                   "the mean image has the plane shape (validate_plane_inputs)");
     mean_image_span = std::span<const float>(mean_image.data(), mean_image.size());
   }
   plane_lot::detail::weighted_band_image({cube.data(), cube.size()}, n_pixels, {weights.data(), weights.size()},
@@ -184,8 +185,9 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   const size_t n_x = plane.shape(1);
 
   // validate_plane_inputs() checked these shapes.
-  [[maybe_unused]] const std::array<size_t, 2> plane_shape{n_y, n_x};
-  assert(group.selfnoise_offset.shape() == plane_shape && group.dde_noise.shape() == plane_shape);
+  const std::array<size_t, 2> plane_shape{n_y, n_x};
+  BREIFAST_CHECK(group.selfnoise_offset.shape() == plane_shape && group.dde_noise.shape() == plane_shape,
+                 "the selfnoise offset and DDE noise maps have the plane shape (validate_plane_inputs)");
   const std::span<const float> selfnoise_span(group.selfnoise_offset.data(), group.selfnoise_offset.size());
   const std::span<const float> dde_span(group.dde_noise.data(), group.dde_noise.size());
 
@@ -303,11 +305,13 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
   const size_t n_y = item.stokes_cube.shape(1);
   const size_t n_x = item.stokes_cube.shape(2);
   const auto n_pixels = n_y * n_x;
-  assert(band.start >= 0 && static_cast<size_t>(band.stop) <= item.stokes_cube.shape(0));
+  BREIFAST_CHECK(band.start >= 0 && static_cast<size_t>(band.stop) <= item.stokes_cube.shape(0),
+                 "the band is inside the channels of the cube (validate_plane_inputs)");
 
   // Masking
   auto &image_mask = scratch.image_mask;
-  assert(group.accept_mask.shape(1) == n_y && group.accept_mask.shape(2) == n_x);
+  BREIFAST_CHECK(group.accept_mask.shape(1) == n_y && group.accept_mask.shape(2) == n_x,
+                 "the accept mask has the plane shape (validate_plane_inputs)");
   image_mask.resize({n_y, n_x});
   if (!plane_lot::detail::or_accept_masks(std::span<const bool>(group.accept_mask.data(), group.accept_mask.size()),
                                           n_pixels, n_pixels, band.start, band.stop,
