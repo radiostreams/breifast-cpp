@@ -79,7 +79,7 @@ inline constexpr uint32_t radix_bins = 256;
  * \param prefix     [in,out] digits of the selected key found so far; extended with the found bin
  * \param coverage   [in,out] bits of `prefix` that are known; extended with the current digit
  */
-__device__ inline void select_radix_digit(const uint32_t *histogram, const size_t rank, const int shift,
+__device__ inline void select_radix_digit(const uint32_t *histogram, const size_t rank, const std::int32_t shift,
                                           uint32_t &below, uint32_t &prefix, uint32_t &coverage)
 {
   size_t cumulative = below;

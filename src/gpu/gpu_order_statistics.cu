@@ -1,3 +1,5 @@
+#include <cstdint>
+
 #include "gpu_band.hpp"
 #include "gpu_kernels.hpp"
 #include "radix_select.cuh"
@@ -20,7 +22,7 @@ namespace
  * \param abs_mode  whether the keys are abs_key()s (else signed_key()s)
  * \param state     the radix select state: `state[1]` is the prefix and `state[2]` its coverage
  */
-__global__ void radix_histogram_private_kernel(const float *values, size_t n, uint32_t *histogram, int shift,
+__global__ void radix_histogram_private_kernel(const float *values, size_t n, uint32_t *histogram, std::int32_t shift,
                                                bool abs_mode, const uint32_t *state)
 {
   __shared__ uint32_t local[radix_bins * block_size];

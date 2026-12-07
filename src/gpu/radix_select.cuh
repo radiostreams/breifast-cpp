@@ -20,7 +20,7 @@ inline constexpr unsigned int select_max_blocks = 1024;
  * \brief The median's radix select: three digits of 11, 11 and 10 bits, most significant first.
  */
 inline constexpr uint32_t select_bins = 2048;
-inline constexpr int select_shifts[] = {21, 10, 0};
+inline constexpr std::int32_t select_shifts[] = {21, 10, 0};
 inline constexpr uint32_t select_masks[] = {0x7FFU, 0x7FFU, 0x3FFU};
 inline constexpr uint32_t bins_per_thread = select_bins / block_size; ///< the last block scans 8 bins per thread
 static_assert(MedianScratch::histogram_bins == select_bins);
@@ -66,10 +66,11 @@ struct RadixValues
  * \param scale       factor applied to the median
  * \param out_median  [out] the median times `scale`, written after the last pass
  */
-__device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, const int shift, const uint32_t mask,
-                                         const bool abs_mode, const uint32_t below, const uint32_t prefix,
-                                         const uint32_t coverage, uint32_t *state, const uint32_t *lower_max,
-                                         uint32_t *done, const float scale, float *out_median)
+__device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, const std::int32_t shift,
+                                         const uint32_t mask, const bool abs_mode, const uint32_t below,
+                                         const uint32_t prefix, const uint32_t coverage, uint32_t *state,
+                                         const uint32_t *lower_max, uint32_t *done, const float scale,
+                                         float *out_median)
 {
   // Thread t owns bins [8t, 8t + 8).
   uint32_t counts[bins_per_thread];
@@ -193,7 +194,7 @@ template <typename Source> constexpr unsigned int radix_min_blocks()
  */
 template <typename Source>
 __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
-    radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, int shift, uint32_t mask,
+    radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, std::int32_t shift, uint32_t mask,
                              bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done, float scale,
                              float *out_median)
 {
@@ -317,7 +318,7 @@ void radix_median(const First &first, const float *values, size_t n, bool abs_mo
   const auto grid = static_cast<unsigned int>(std::min<size_t>((n + block_size - 1) / block_size, select_max_blocks));
   launch(radix_select_pass_kernel<First>, grid, block_size, stream, first, n, histogram, select_shifts[0],
          select_masks[0], abs_mode, state, lower_max, done, scale, out_median);
-  for (int pass = 1; pass < 3; ++pass)
+  for (std::int32_t pass = 1; pass < 3; ++pass)
   {
     launch(radix_select_pass_kernel<RadixValues>, grid, block_size, stream, RadixValues{values}, n, histogram,
            select_shifts[pass], select_masks[pass], abs_mode, state, lower_max, done, scale, out_median);

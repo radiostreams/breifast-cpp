@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cfloat>
+#include <cstdint>
 
 #include <cuda/std/functional>
 
@@ -31,7 +32,7 @@ namespace
  * \param out_lmad  [out] `scale * median` of the absolute values of the nonzero pixels of every stamp, written by the
  *                  last pass
  */
-__global__ void donut_median_abs_kernel(const StampWindows windows, int shift, uint32_t mask, float scale,
+__global__ void donut_median_abs_kernel(const StampWindows windows, std::int32_t shift, uint32_t mask, float scale,
                                         DonutMedianState *states, float *out_lmad)
 {
   const IslandLabel i_stamp = blockIdx.x / stamp_blocks;
@@ -352,7 +353,7 @@ void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, flo
   assert(scratch.donut_median.size() >= n_islands);
   // One memset per call: the passes clear each stamp's histogram and block counter behind them.
   CHECK_GPU(cudaMemsetAsync(scratch.donut_median.data(), 0, n_islands * sizeof(DonutMedianState), stream));
-  for (int pass = 0; pass < 3; ++pass)
+  for (std::int32_t pass = 0; pass < 3; ++pass)
   {
     launch(donut_median_abs_kernel, n_islands * stamp_blocks, block_size, stream, stamps, select_shifts[pass],
            select_masks[pass], scale, scratch.donut_median.data(), out_lmad);
