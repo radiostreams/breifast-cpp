@@ -182,7 +182,8 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
  * \param stream            Stream the work is enqueued on.
  */
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,
-                                   float *out_sum4, size_t n_pixels, int n_channels, cudaStream_t stream = nullptr);
+                                   float *out_sum4, size_t n_pixels, std::int32_t n_channels,
+                                   cudaStream_t stream = nullptr);
 
 /**
  * \brief Noise map: `out[p] = sqrt(base[p]^2 + selfnoise_scale * selfnoise_offset[p] + dde_scale * dde_noise[p])`.

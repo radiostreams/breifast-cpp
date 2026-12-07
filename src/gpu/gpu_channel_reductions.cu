@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdint>
 
 #include "gpu_runtime.hpp"
 #include "gpu_kernels.hpp"
@@ -113,7 +114,8 @@ struct WeightedBand
 };
 
 __global__ void spectral_variance_moments_kernel(const float *cube, const bool *nonzero_channels, float *out_sum2,
-                                                 float *out_sum3, float *out_sum4, size_t n_pixels, size_t n_channels)
+                                                 float *out_sum3, float *out_sum4, size_t n_pixels,
+                                                 std::int32_t n_channels)
 {
   const auto i_pixel = global_index();
   if (i_pixel < n_pixels)
@@ -121,7 +123,7 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
     float sum2 = 0.0f;
     float sum3 = 0.0f;
     float sum4 = 0.0f;
-    for (size_t i_channel = 0; i_channel < n_channels; ++i_channel)
+    for (std::int32_t i_channel = 0; i_channel < n_channels; ++i_channel)
     {
       if (nonzero_channels[i_channel])
       {
@@ -163,7 +165,7 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
 }
 
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,
-                                   float *out_sum4, size_t n_pixels, int n_channels, cudaStream_t stream)
+                                   float *out_sum4, size_t n_pixels, std::int32_t n_channels, cudaStream_t stream)
 {
   assert(n_pixels > 0);
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,

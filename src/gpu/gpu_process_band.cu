@@ -56,7 +56,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
 {
   const std::size_t n_pixels = plane.n_pixels();
   assert(n_pixels > 0 && plane.n_channels > 0);
-  assert(band.start >= 0 && band.start < band.stop && static_cast<std::size_t>(band.stop) <= plane.n_channels);
+  assert(band.start >= 0 && band.start < band.stop && band.stop <= plane.n_channels);
   assert(plane.max_sigma_bin > 0);
   assert(plane.boxsize >= 0 && plane.inner_boxsize >= 0);
   assert(plane.cube != nullptr && plane.weights != nullptr && plane.selfnoise_offset != nullptr &&

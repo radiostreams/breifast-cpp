@@ -44,7 +44,7 @@ struct GpuPlaneInput
 
   std::int32_t n_y = 0;
   std::int32_t n_x = 0;
-  std::size_t n_channels = 0;
+  std::int32_t n_channels = 0;
 
   std::int32_t boxsize = 0;
   std::int32_t inner_boxsize = 0;

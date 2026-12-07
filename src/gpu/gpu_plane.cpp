@@ -144,14 +144,13 @@ template <typename T, typename Array> void set_input(DeviceVector<T> &buffer, co
  */
 SpectralVarianceStats spectral_variance_stats(GpuSlot &slot, const GpuPlaneInput &plane, const PlaneBatchItem &item)
 {
-  assert(plane.n_channels <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
   const std::size_t n_pixels = plane.n_pixels();
   const bool *const nonzero_channels = upload(slot.inputs.nonzero_channels, item.nonzero_channels);
   slot.sum_pow2.ensure(n_pixels);
   slot.sum_pow3.ensure(n_pixels);
   slot.sum_pow4.ensure(n_pixels);
   gpu_spectral_variance_moments(plane.cube, nonzero_channels, slot.sum_pow2, slot.sum_pow3, slot.sum_pow4, n_pixels,
-                                static_cast<int>(plane.n_channels), Stream::local_stream());
+                                plane.n_channels, Stream::local_stream());
 
   SpectralVarianceStats stats;
   for (auto [host, device] : {std::pair{&stats.sum_pow2, &slot.sum_pow2}, std::pair{&stats.sum_pow3, &slot.sum_pow3},
@@ -237,7 +236,7 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
                                      const PlaneConfig &config)
 {
   const NvtxRange range{"plane"};
-  const std::size_t n_channels = item.stokes_cube.shape(0);
+  const auto n_channels = static_cast<std::int32_t>(item.stokes_cube.shape(0));
   const auto n_y = static_cast<std::int32_t>(item.stokes_cube.shape(1));
   const auto n_x = static_cast<std::int32_t>(item.stokes_cube.shape(2));
 

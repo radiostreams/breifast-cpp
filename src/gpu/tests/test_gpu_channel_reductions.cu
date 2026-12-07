@@ -358,11 +358,11 @@ const std::vector<float> pattern_weights = {0.5F, 1.F, 2.F};
  * \return the weighted band image
  */
 std::vector<float> host_weighted_band_image(const std::vector<float> &c, const std::vector<float> &w,
-                                            const std::vector<float> &m, size_t n_plane_pixels, int band_start,
-                                            int band_stop)
+                                            const std::vector<float> &m, size_t n_plane_pixels, std::int32_t band_start,
+                                            std::int32_t band_stop)
 {
   float weights_sum = 0.F;
-  for (int i_channel = band_start; i_channel < band_stop; ++i_channel)
+  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
   {
     weights_sum += w[i_channel];
   }
@@ -373,7 +373,7 @@ std::vector<float> host_weighted_band_image(const std::vector<float> &c, const s
   for (size_t i_pixel = 0; i_pixel < n_plane_pixels; ++i_pixel)
   {
     float result = 0.F;
-    for (int i_channel = band_start; i_channel < band_stop; ++i_channel)
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
       result += c[i_channel * n_plane_pixels + i_pixel] * w[i_channel] * inv_weights_sum;
       if (!m.empty())
@@ -547,7 +547,7 @@ struct Sums
  * \return the sums of the second, third and fourth powers over the flagged channels
  */
 Sums run_gpu_spectral_variance_moments(const std::vector<float> &cube_values, const std::vector<uint8_t> &flags,
-                                       size_t n_plane_pixels, size_t n_plane_channels, float prefill = 0.F)
+                                       size_t n_plane_pixels, std::int32_t n_plane_channels, float prefill = 0.F)
 {
   const auto device_cube = upload(cube_values);
   const auto device_flags = upload(std::vector<bool>(flags.begin(), flags.end()));
@@ -557,7 +557,7 @@ Sums run_gpu_spectral_variance_moments(const std::vector<float> &cube_values, co
 
   const Stream stream;
   gpu_spectral_variance_moments(device_cube, device_flags, device_sum2, device_sum3, device_sum4, n_plane_pixels,
-                                static_cast<int>(n_plane_channels), stream);
+                                n_plane_channels, stream);
   return {download(device_sum2, stream), download(device_sum3, stream), download(device_sum4, stream)};
 }
 

@@ -265,7 +265,7 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
     float snr_cutoff_threshold = 0.F;
     if (snr_cutoff_enabled)
     {
-      for (long i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
+      for (std::int32_t i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
       {
         snr_cutoff_threshold += snr_cutoff_values[i_channel * n + i_pixel];
       }
@@ -274,7 +274,7 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
     float flux_cutoff_threshold = 0.F;
     if (flux_cutoff_enabled)
     {
-      for (long i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
+      for (std::int32_t i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
       {
         flux_cutoff_threshold += flux_cutoff_values[i_channel * n + i_pixel];
       }
