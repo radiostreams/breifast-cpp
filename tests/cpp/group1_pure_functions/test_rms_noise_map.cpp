@@ -32,9 +32,10 @@ const std::vector<float> plane = {
 };
 
 /**
- * \brief Runs rms_noise_map with its three buffers filled with `prefill`.
+ * \brief Runs rms_noise_map with its row sums, column accumulators and output filled with `prefill`.
  *
- * The prefill acts like per-thread scratch holding an earlier band.
+ * The prefill acts like per-thread scratch holding an earlier band. The counts start at 12345 whatever the prefill:
+ * converting a NaN or 1e30 prefill to an integer would be undefined.
  *
  * \param prefill  value every element of the row window sums, column accumulators and output starts with
  * \return the rms map of `plane` for `boxsize`
@@ -42,9 +43,9 @@ const std::vector<float> plane = {
 std::vector<float> run_rms_noise_map(float prefill)
 {
   std::vector<float> row_window_sums(n_pixels, prefill);
-  std::vector<std::int32_t> row_window_counts(n_pixels, static_cast<std::int32_t>(prefill));
+  std::vector<std::int32_t> row_window_counts(n_pixels, 12345);
   std::vector<double> column_accumulators(n_x, static_cast<double>(prefill));
-  std::vector<std::int64_t> column_counts(n_x, static_cast<std::int64_t>(prefill));
+  std::vector<std::int64_t> column_counts(n_x, 12345);
   std::vector<float> out_rms(n_pixels, prefill);
   rms_noise_map(plane, n_y, n_x, boxsize, row_window_sums, row_window_counts, column_accumulators, column_counts,
                 out_rms);
