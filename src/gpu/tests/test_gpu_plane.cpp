@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_vector.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
@@ -181,6 +182,38 @@ TEST_CASE("gpu_process_plane gives the same result on a reused slot", "[gpu][int
   check_same(run(small), fresh_small);
   check_same(run(large), fresh_large);
 }
+
+TEST_CASE("gpu_slot_bytes counts what a slot holds after a plane", "[gpu][integration]")
+{
+  if (!gpu::memory_pool_ready())
+  {
+    SKIP("the slot's buffers are measured in the memory pool");
+  }
+  const auto pool_used = []
+  {
+    int device = 0;
+    CHECK_GPU(cudaGetDevice(&device));
+    cudaMemPool_t pool = nullptr;
+    CHECK_GPU(cudaDeviceGetDefaultMemPool(&pool, device));
+    std::uint64_t used = 0;
+    CHECK_GPU(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used));
+    return used;
+  };
+  // Large enough for the per-pixel buffers to outweigh what the estimate leaves out.
+  const Plane plane(512, 1024);
+  gpu::GpuSharedInputs shared;
+  shared.assign(std::span{&plane.group, 1}, plane.config);
+  const std::uint64_t before = pool_used();
+  gpu::GpuSlot slot;
+  const gpu::StreamScope scope{slot.stream}; // as run_batch_core_gpu: the slot's buffers come from the pool
+  (void)gpu::gpu_process_plane(slot, shared, plane.item, plane.config);
+  const auto held = static_cast<double>(pool_used() - before);
+  const auto estimate = static_cast<double>(gpu::gpu_slot_bytes(plane.item, plane.config));
+  UNSCOPED_INFO("held " << held << " bytes, estimated " << estimate);
+  CHECK(held >= 0.9 * estimate);
+  CHECK(held <= estimate / 0.9);
+}
+
 TEST_CASE("GpuSharedInputs empties an input that the next assign does not have", "[gpu]")
 {
   Plane with_cutoff;

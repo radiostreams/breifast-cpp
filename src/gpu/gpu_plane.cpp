@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -209,6 +211,26 @@ void GpuSharedInputs::assign(std::span<const PlaneBatchGroup> batch_groups, cons
   {
     groups[i].band_accepted.assign(any.begin() + i * n_bands, any.begin() + (i + 1) * n_bands);
   }
+}
+
+std::size_t gpu_slot_bytes(const PlaneBatchItem &item, const PlaneConfig &config)
+{
+  const std::size_t n_channels = item.stokes_cube.shape(0);
+  const std::size_t n_pixels = item.stokes_cube.shape(1) * item.stokes_cube.shape(2);
+  // GpuPlaneBuffers: the cube, the weights and the nonzero channels
+  const std::size_t inputs = n_channels * (n_pixels * sizeof(float) + sizeof(float) + sizeof(bool));
+  // GpuBandWorkspace's plane, noise_map, snr and rms_map, and the slot's three moments
+  const std::size_t float_maps = 7 * n_pixels * sizeof(float);
+  // the labels and LabelScratch's root ranks
+  const std::size_t label_maps = 2 * n_pixels * sizeof(IslandLabel);
+  const std::size_t mask = n_pixels * sizeof(bool);
+  const std::size_t rms_scratch =
+      gpu_rms_noise_map_scratch_size(static_cast<std::int32_t>(item.stokes_cube.shape(1)),
+                                     static_cast<std::int32_t>(item.stokes_cube.shape(2)), config.boxsize) *
+      sizeof(double);
+  // GpuBandResult's three histograms
+  const std::size_t histograms = 3 * 2 * static_cast<std::size_t>(config.max_sigma_bin) * sizeof(unsigned long long);
+  return inputs + float_maps + label_maps + mask + rms_scratch + histograms;
 }
 
 ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &shared, const PlaneBatchItem &item,

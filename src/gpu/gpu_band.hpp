@@ -14,6 +14,7 @@
 namespace breifast
 {
 struct PlaneBatchGroup;
+struct PlaneBatchItem;
 struct PlaneConfig;
 struct ProcessPlaneResult; // process_plane_result.hpp includes xtensor, which nvcc cannot compile
 } // namespace breifast
@@ -312,4 +313,15 @@ struct GpuSlot
   GpuSlot &&operator=(const GpuSlot &) = delete;
   GpuSlot &operator=(GpuSlot &&) = default;
 };
+
+/**
+ * \brief Device bytes a GpuSlot holds once it has run `item`: the cube and the other per-plane buffers.
+ *
+ * Leaves out what depends on the island count, the beam kernel and CUB's scratch, small next to the per-pixel buffers.
+ *
+ * \param item    the plane
+ * \param config  the plane's configuration
+ * \return the number of bytes
+ */
+std::size_t gpu_slot_bytes(const breifast::PlaneBatchItem &item, const breifast::PlaneConfig &config);
 } // namespace breifast::gpu
