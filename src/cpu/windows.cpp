@@ -27,13 +27,6 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
   const auto max_x_of = [&](std::int32_t i_x) { return std::min(i_x + window_size - radius, n_x); };
   const auto max_y_of = [&](std::int32_t i_y) { return std::min(i_y + window_size - radius, n_y); };
 
-  const float *const plane_ptr = plane.data();
-  float *const row_sums = row_window_sums.data();
-  std::int32_t *const row_counts = row_window_counts.data();
-  double *const column_sums = column_accumulators.data();
-  std::int64_t *const column_count = column_counts.data();
-  float *const out = out_rms.data();
-
   for (std::int32_t i_y = 0; i_y < n_y; ++i_y)
   {
     double accumulator = 0.;
@@ -41,7 +34,7 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
     // non-finite pixels are left out of the sums and of the counts
     for (std::int32_t i_x = 0; i_x < max_x_of(0); ++i_x)
     {
-      const double value = plane_ptr[i_y * n_x + i_x];
+      const double value = plane[i_y * n_x + i_x];
       if (std::isfinite(value))
       {
         accumulator += value * value;
@@ -51,14 +44,14 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
 
     for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
-      row_sums[i_y * n_x + i_x] = static_cast<float>(accumulator);
-      row_counts[i_y * n_x + i_x] = count;
+      row_window_sums[i_y * n_x + i_x] = static_cast<float>(accumulator);
+      row_window_counts[i_y * n_x + i_x] = count;
 
       const auto entering_column = i_x + window_size - radius;
       const auto leaving_column = i_x - radius;
       if (entering_column < n_x)
       {
-        const double value = plane_ptr[i_y * n_x + entering_column];
+        const double value = plane[i_y * n_x + entering_column];
         if (std::isfinite(value))
         {
           accumulator += value * value;
@@ -67,7 +60,7 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
       }
       if (leaving_column >= 0)
       {
-        const double value = plane_ptr[i_y * n_x + leaving_column];
+        const double value = plane[i_y * n_x + leaving_column];
         if (std::isfinite(value))
         {
           accumulator -= value * value;
@@ -84,8 +77,8 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
   {
     for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
-      column_sums[i_x] += row_sums[i_y * n_x + i_x];
-      column_count[i_x] += row_counts[i_y * n_x + i_x];
+      column_accumulators[i_x] += row_window_sums[i_y * n_x + i_x];
+      column_counts[i_x] += row_window_counts[i_y * n_x + i_x];
     }
   }
 
@@ -94,9 +87,9 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
     for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
     {
       // a window without a finite pixel gives 0, as spectron's make_noise_map does
-      const std::int64_t count = column_count[i_x];
-      out[i_y * n_x + i_x] =
-          count == 0 ? 0.F : static_cast<float>(std::sqrt(column_sums[i_x] / static_cast<double>(count)));
+      const std::int64_t count = column_counts[i_x];
+      out_rms[i_y * n_x + i_x] =
+          count == 0 ? 0.F : static_cast<float>(std::sqrt(column_accumulators[i_x] / static_cast<double>(count)));
     }
 
     const std::int32_t entering_row = i_y + window_size - radius;
@@ -105,16 +98,16 @@ void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const si
     {
       for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
       {
-        column_sums[i_x] += row_sums[entering_row * n_x + i_x];
-        column_count[i_x] += row_counts[entering_row * n_x + i_x];
+        column_accumulators[i_x] += row_window_sums[entering_row * n_x + i_x];
+        column_counts[i_x] += row_window_counts[entering_row * n_x + i_x];
       }
     }
     if (leaving_row >= 0)
     {
       for (std::int32_t i_x = 0; i_x < n_x; ++i_x)
       {
-        column_sums[i_x] -= row_sums[leaving_row * n_x + i_x];
-        column_count[i_x] -= row_counts[leaving_row * n_x + i_x];
+        column_accumulators[i_x] -= row_window_sums[leaving_row * n_x + i_x];
+        column_counts[i_x] -= row_window_counts[leaving_row * n_x + i_x];
       }
     }
   }
