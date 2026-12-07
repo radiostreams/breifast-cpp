@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers_vector.hpp>
 
 #include <cuda_runtime.h>
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "gpu_kernels.hpp"
@@ -16,6 +18,7 @@
 
 namespace rms_noise_map_tests
 {
+using breifast::gpu::check_gpu_rms_box;
 using breifast::gpu::DeviceVector;
 using breifast::gpu::gpu_median;
 using breifast::gpu::gpu_rms_noise_map;
@@ -266,6 +269,28 @@ TEST_CASE("gpu_rms_noise_map handles partial parts and an odd box", "[gpu][rms_n
 
   REQUIRE(out_rms.size() == rows * cols);
   CHECK_THAT(out_rms, Catch::Matchers::Approx(expected).epsilon(1e-5));
+}
+
+TEST_CASE("gpu_rms_noise_map takes the largest box a side over 2048 allows", "[gpu][rms_noise_map]")
+{
+  constexpr size_t rows = 2049; // one row over 2048: the parts' regions reach the 64 tiles of the carries
+  constexpr size_t cols = 32;
+  constexpr std::int32_t box = 513;
+
+  const std::vector<float> big_plane = make_plane(rows * cols, 2049ULL);
+  const std::vector<float> expected = host_rms_integral_image(big_plane, rows, cols, box);
+  const auto out_rms = run_gpu_rms_noise_map(big_plane, rows, cols, box);
+
+  REQUIRE(out_rms.size() == rows * cols);
+  CHECK_THAT(out_rms, Catch::Matchers::Approx(expected).epsilon(1e-5));
+}
+
+TEST_CASE("check_gpu_rms_box rejects a larger box on a side over 2048 only", "[gpu][rms_noise_map]")
+{
+  CHECK_NOTHROW(check_gpu_rms_box(2049, 32, 513));
+  CHECK_NOTHROW(check_gpu_rms_box(2048, 2048, 2048)); // no side over 2048: any box
+  CHECK_THROWS_WITH(check_gpu_rms_box(2049, 32, 515), Catch::Matchers::ContainsSubstring("at most 513"));
+  CHECK_THROWS_AS(check_gpu_rms_box(32, 4096, 1025), std::invalid_argument);
 }
 } // namespace rms_noise_map_tests
 

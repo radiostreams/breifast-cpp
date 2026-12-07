@@ -2,6 +2,8 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 
 #include <cub/warp/warp_scan.cuh>
 
@@ -381,7 +383,7 @@ dim3 box_rms_grid(const std::int32_t part_rows, const std::int32_t part_cols)
  *
  * One thread per output: block row blockIdx.y takes output row blockIdx.y of the part, its threads the columns. Launch
  * with box_rms_grid(part_rows, part_cols) blocks of block_size. Indices are 32-bit: a region is at most
- * (rms_part_size + 1024)^2 values; only the output offset is 64-bit.
+ * 2048^2 values (check_gpu_rms_box()); only the output offset is 64-bit.
  *
  * \param part_prefix  the prefix inside each tile of the part's region, from tile_prefix
  * \param above        the carries from the tiles above, from part_carries
@@ -548,12 +550,25 @@ std::size_t gpu_rms_noise_map_scratch_size(const std::int32_t n_y, const std::in
   return RmsScratchLayout(n_y, n_x, boxsize).total();
 }
 
+void check_gpu_rms_box(const std::int32_t n_y, const std::int32_t n_x, const std::int32_t boxsize)
+{
+  const RmsScratchLayout layout(n_y, n_x, boxsize);
+  if (layout.max_tiles_y > max_carry_tiles || layout.max_tiles_x > max_carry_tiles)
+  {
+    constexpr std::int32_t max_region = max_carry_tiles * 32;
+    throw std::invalid_argument("the GPU RMS noise map takes boxes of at most " +
+                                std::to_string(max_region - rms_part_size + 1) + " on planes with a side over " +
+                                std::to_string(max_region) + ": got " + std::to_string(boxsize) + " on a " +
+                                std::to_string(n_y) + " x " + std::to_string(n_x) + " plane");
+  }
+}
+
 void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize, double *scratch,
                        float *out_rms, float *out_median, MedianScratch &median_scratch, cudaStream_t stream)
 {
   assert(n_y > 0 && n_x > 0);
+  check_gpu_rms_box(n_y, n_x, boxsize);
   const RmsScratchLayout layout(n_y, n_x, boxsize);
-  assert(layout.max_tiles_y <= max_carry_tiles && layout.max_tiles_x <= max_carry_tiles); // boxes up to 1025
 
   double *part_prefix = scratch;
   double *above = part_prefix + layout.prefix_size();

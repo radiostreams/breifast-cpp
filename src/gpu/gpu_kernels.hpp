@@ -256,7 +256,7 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
  *
  * Box sums from the 2D prefix of `plane^2`, computed by parts of the image (each part's outputs plus the box's reach)
  * so that a part's prefix stays in L2. Also gpu_median() of the RMS map. Device pointers; the work is enqueued on
- * `stream`. `boxsize <= 0` is treated as 1.
+ * `stream`. `boxsize <= 0` is treated as 1. Throws std::invalid_argument for a box check_gpu_rms_box() rejects.
  *
  * \param plane          `[n_y, n_x]` floats, row major.
  * \param n_y            Number of rows.
@@ -280,6 +280,18 @@ void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, s
  * \return the number of doubles
  */
 std::size_t gpu_rms_noise_map_scratch_size(std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize);
+
+/**
+ * \brief Throws std::invalid_argument unless gpu_rms_noise_map() takes a box of `boxsize` on a `[n_y, n_x]` plane.
+ *
+ * On a plane with a side over 2048, boxes of at most 513: a part of the map spans its 1536 outputs plus the reach of
+ * their boxes, and at most 64 tiles of 32 per side.
+ *
+ * \param n_y      Number of rows.
+ * \param n_x      Row width.
+ * \param boxsize  Side of the window.
+ */
+void check_gpu_rms_box(std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize);
 
 /**
  * \brief Exact median of `values`, numpy semantics: odd `n` picks rank `n/2`, even `n` averages ranks `n/2 - 1` and

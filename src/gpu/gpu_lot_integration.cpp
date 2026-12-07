@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
@@ -22,6 +23,15 @@ std::vector<ProcessPlaneResult> run_batch_core_gpu(std::vector<PlaneBatchItem> &
 {
   const NvtxRange range{"batch"};
   validate_plane_inputs(items, groups, config);
+  // The GPU RMS map takes smaller boxes than the CPU one on large planes: checked before any plane starts.
+  if (config.use_rms_noise_estimator)
+  {
+    for (const auto &item : items)
+    {
+      check_gpu_rms_box(static_cast<std::int32_t>(item.stokes_cube.shape(1)),
+                        static_cast<std::int32_t>(item.stokes_cube.shape(2)), config.boxsize);
+    }
+  }
   std::vector<ProcessPlaneResult> results(items.size());
   if (items.empty())
   {
