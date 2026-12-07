@@ -73,11 +73,11 @@ struct StampLayout
     peak_y = upload(centre_y);
     peak_x = upload(centre_x);
     windows = StampWindows{.plane = plane,
-                           .n_y = side,
-                           .n_x = n_x,
+                           .n_y = static_cast<std::int32_t>(side),
+                           .n_x = static_cast<std::int32_t>(n_x),
                            .peak_y = peak_y,
                            .peak_x = peak_x,
-                           .radius = static_cast<long>(side / 2),
+                           .radius = static_cast<std::int32_t>(side / 2),
                            .inner_half = -1};
   }
 };
@@ -219,9 +219,9 @@ __global__ void read_stamps_kernel(const StampWindows windows, float *stamps)
   }
 }
 
-std::vector<float> read_stamps(const std::vector<float> &plane, size_t n_y, size_t n_x,
-                               const std::vector<long> &centre_y, const std::vector<long> &centre_x, long radius,
-                               long inner_half)
+std::vector<float> read_stamps(const std::vector<float> &plane, std::int32_t n_y, std::int32_t n_x,
+                               const std::vector<long> &centre_y, const std::vector<long> &centre_x,
+                               std::int32_t radius, std::int32_t inner_half)
 {
   const auto n_stamps = static_cast<unsigned int>(centre_y.size());
   const size_t side = static_cast<size_t>(2 * radius + 1);

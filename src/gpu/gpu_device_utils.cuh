@@ -163,10 +163,10 @@ class Stamp
 {
 public:
   __device__ Stamp(const StampWindows &windows, const unsigned int island)
-      : plane_{windows.plane}, n_y_{static_cast<long>(windows.n_y)}, n_x_{static_cast<long>(windows.n_x)},
-        first_y_{windows.peak_y[island] - windows.radius}, first_x_{windows.peak_x[island] - windows.radius},
-        radius_{windows.radius}, side_{2 * windows.radius + 1},
-        half_{windows.inner_half < windows.radius ? windows.inner_half : windows.radius}
+      : plane_{windows.plane}, n_y_{windows.n_y}, n_x_{windows.n_x},
+        first_y_{static_cast<std::int32_t>(windows.peak_y[island]) - windows.radius},
+        first_x_{static_cast<std::int32_t>(windows.peak_x[island]) - windows.radius}, radius_{windows.radius},
+        side_{2 * windows.radius + 1}, half_{windows.inner_half < windows.radius ? windows.inner_half : windows.radius}
   {
   }
 
@@ -177,26 +177,28 @@ public:
 
   __device__ float operator[](const std::size_t i) const
   {
-    const long row = static_cast<long>(i / static_cast<std::size_t>(side_));
-    const long column = static_cast<long>(i % static_cast<std::size_t>(side_));
-    const long y = first_y_ + row;
-    const long x = first_x_ + column;
+    const auto row = static_cast<std::int32_t>(i / static_cast<std::size_t>(side_));
+    const auto column = static_cast<std::int32_t>(i % static_cast<std::size_t>(side_));
+    const std::int32_t y = first_y_ + row;
+    const std::int32_t x = first_x_ + column;
     const bool inside = y >= 0 && y < n_y_ && x >= 0 && x < n_x_;
-    const long dr = row - radius_;
-    const long dc = column - radius_;
+    const std::int32_t dr = row - radius_;
+    const std::int32_t dc = column - radius_;
     // half_ < 0 (no inner box) makes this false for every cell.
     const bool inner = dr >= -half_ && dr <= half_ && dc >= -half_ && dc <= half_;
-    return inside && !inner ? plane_[y * n_x_ + x] : 0.F;
+    return inside && !inner
+               ? plane_[static_cast<std::size_t>(y) * static_cast<std::size_t>(n_x_) + static_cast<std::size_t>(x)]
+               : 0.F;
   }
 
 private:
   const float *plane_;
-  long n_y_;
-  long n_x_;
-  long first_y_;
-  long first_x_;
-  long radius_;
-  long side_;
-  long half_;
+  std::int32_t n_y_;
+  std::int32_t n_x_;
+  std::int32_t first_y_;
+  std::int32_t first_x_;
+  std::int32_t radius_;
+  std::int32_t side_;
+  std::int32_t half_;
 };
 } // namespace breifast::gpu

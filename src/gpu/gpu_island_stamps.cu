@@ -196,7 +196,7 @@ __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtrem
 }
 
 __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_map, const float *rms_map,
-                                       const float *selfnoise_raw, size_t n_x, const std::int64_t *peak_y,
+                                       const float *selfnoise_raw, std::int32_t n_x, const std::int64_t *peak_y,
                                        const std::int64_t *peak_x, unsigned int n_islands, float *flux,
                                        float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak)
 {
@@ -205,7 +205,8 @@ __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_ma
   {
     return;
   }
-  const auto pixel = static_cast<size_t>(peak_y[island]) * n_x + static_cast<size_t>(peak_x[island]);
+  const auto pixel =
+      static_cast<size_t>(peak_y[island]) * static_cast<size_t>(n_x) + static_cast<size_t>(peak_x[island]);
   flux[island] = plane[pixel];
   noise_at_peak[island] = noise_map[pixel];
   rms_at_peak[island] = rms_map != nullptr ? rms_map[pixel] : 0.F;
@@ -390,9 +391,9 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const 
 }
 
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,
-                         size_t n_x, const std::int64_t *peak_y, const std::int64_t *peak_x, unsigned int n_islands,
-                         float *flux, float *noise_at_peak, float *rms_at_peak, float *selfnoise_at_peak,
-                         cudaStream_t stream)
+                         std::int32_t n_x, const std::int64_t *peak_y, const std::int64_t *peak_x,
+                         unsigned int n_islands, float *flux, float *noise_at_peak, float *rms_at_peak,
+                         float *selfnoise_at_peak, cudaStream_t stream)
 {
   assert(n_islands > 0);
   launch_per_element(gather_at_peaks_kernel, n_islands, stream, plane, noise_map, rms_map, selfnoise_raw, n_x, peak_y,

@@ -42,8 +42,8 @@ struct GpuPlaneInput
   const float *flux_cutoff = nullptr;      ///< [n_channels, n_y, n_x], optional
   const float *baseline_flux = nullptr;    ///< [n_y, n_x], optional
 
-  std::size_t n_y = 0;
-  std::size_t n_x = 0;
+  std::int32_t n_y = 0;
+  std::int32_t n_x = 0;
   std::size_t n_channels = 0;
 
   std::int32_t boxsize = 0;
@@ -60,7 +60,7 @@ struct GpuPlaneInput
 
   std::size_t n_pixels() const
   {
-    return n_y * n_x;
+    return static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
   }
 };
 

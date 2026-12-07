@@ -290,7 +290,7 @@ __global__ void label_stats_scan_kernel(const IslandLabel *const labels, const f
   }
 }
 
-__global__ void label_stats_finalize_kernel(const unsigned int n_labels, const size_t n_x,
+__global__ void label_stats_finalize_kernel(const unsigned int n_labels, const std::int32_t n_x,
                                             const unsigned long long *const value_keys,
                                             const float *const local_noise_max, const unsigned int *const island_size,
                                             float *const value, float *const out_local_noise,
@@ -319,8 +319,9 @@ __global__ void label_stats_finalize_kernel(const unsigned int n_labels, const s
   const unsigned int index = 0xFFFFFFFFU - static_cast<unsigned int>(key & 0xFFFFFFFFULL);
   value[label] = __uint_as_float(abs_bits);
   out_local_noise[label] = local_noise_max[label];
-  peak_y[label] = static_cast<std::int64_t>(index / n_x);
-  peak_x[label] = static_cast<std::int64_t>(index % n_x);
+  const auto width = static_cast<unsigned int>(n_x);
+  peak_y[label] = static_cast<std::int64_t>(index / width);
+  peak_x[label] = static_cast<std::int64_t>(index % width);
 }
 
 /**
@@ -401,12 +402,13 @@ void LabelScratch::ensure(const std::size_t n_pixels)
   scan_storage.ensure(bytes);
 }
 
-void gpu_label_islands(const bool *const mask, const size_t n_y, const size_t n_x, IslandLabel *const labels,
-                       unsigned int *const out_count, LabelScratch &scratch, cudaStream_t stream)
+void gpu_label_islands(const bool *const mask, const std::int32_t n_y, const std::int32_t n_x,
+                       IslandLabel *const labels, unsigned int *const out_count, LabelScratch &scratch,
+                       cudaStream_t stream)
 {
   assert(n_y > 0 && n_x > 0);
 
-  const size_t n = n_y * n_x;
+  const size_t n = static_cast<size_t>(n_y) * static_cast<size_t>(n_x);
   assert(scratch.root_ranks.size() >= n);
   // Union-find: join the neighbouring masked pixels' trees, then point every masked pixel at its root.
   assert(reinterpret_cast<std::uintptr_t>(mask) % alignof(uint4) == 0); // whole buffers: 256-byte aligned
@@ -459,7 +461,7 @@ void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *co
 }
 
 void gpu_label_stats(const IslandLabel *const labels, const float *const image, const float *const local_noise,
-                     const size_t n_pixels, const size_t n_x, const unsigned int n_labels, float *const value,
+                     const size_t n_pixels, const std::int32_t n_x, const unsigned int n_labels, float *const value,
                      float *const out_local_noise, std::int64_t *const peak_y, std::int64_t *const peak_x,
                      unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)
 {

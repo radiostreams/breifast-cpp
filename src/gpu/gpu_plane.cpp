@@ -157,7 +157,7 @@ SpectralVarianceStats spectral_variance_stats(GpuSlot &slot, const GpuPlaneInput
   for (auto [host, device] : {std::pair{&stats.sum_pow2, &slot.sum_pow2}, std::pair{&stats.sum_pow3, &slot.sum_pow3},
                               std::pair{&stats.sum_pow4, &slot.sum_pow4}})
   {
-    host->resize({plane.n_y, plane.n_x});
+    host->resize({static_cast<std::size_t>(plane.n_y), static_cast<std::size_t>(plane.n_x)});
     CHECK_GPU(cudaMemcpyAsync(host->data(), device->data(), n_pixels * sizeof(float), cudaMemcpyDeviceToHost,
                               Stream::local_stream()));
   }
@@ -238,8 +238,8 @@ ProcessPlaneResult gpu_process_plane(GpuSlot &slot, const GpuSharedInputs &share
 {
   const NvtxRange range{"plane"};
   const std::size_t n_channels = item.stokes_cube.shape(0);
-  const std::size_t n_y = item.stokes_cube.shape(1);
-  const std::size_t n_x = item.stokes_cube.shape(2);
+  const auto n_y = static_cast<std::int32_t>(item.stokes_cube.shape(1));
+  const auto n_x = static_cast<std::int32_t>(item.stokes_cube.shape(2));
 
   auto &inputs = slot.inputs;
   const auto &group_inputs = shared.groups[item.group_index];

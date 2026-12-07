@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -45,7 +46,8 @@ std::vector<IslandLabel> run_label(const std::vector<unsigned char> &mask, size_
 
   const Stream stream;
   gpu_init_labels(device_mask, n, device_labels, stream);
-  gpu_label_islands(device_mask, n_y, n_x, device_labels, device_count, scratch, stream);
+  gpu_label_islands(device_mask, static_cast<std::int32_t>(n_y), static_cast<std::int32_t>(n_x), device_labels,
+                    device_count, scratch, stream);
   gpu_number_islands(device_mask, n, device_labels, scratch, stream);
   const auto host_labels = download(device_labels, stream);
   const unsigned int count = download_scalar(device_count.data(), stream);
@@ -224,8 +226,9 @@ LabelStats run_stats(const std::vector<IslandLabel> &labels, const std::vector<f
   scratch.ensure(n_labels);
 
   const Stream stream;
-  gpu_label_stats(device_labels, device_image, device_local_noise, labels.size(), n_x, n_labels, device_value,
-                  device_local_noise_max, device_peak_y, device_peak_x, device_island_size, scratch, stream);
+  gpu_label_stats(device_labels, device_image, device_local_noise, labels.size(), static_cast<std::int32_t>(n_x),
+                  n_labels, device_value, device_local_noise_max, device_peak_y, device_peak_x, device_island_size,
+                  scratch, stream);
   return {download(device_value, stream), download(device_local_noise_max, stream), download(device_peak_y, stream),
           download(device_peak_x, stream), download(device_island_size, stream)};
 }
