@@ -7,19 +7,16 @@
 namespace breifast::plane_lot::detail
 {
 
-void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size,
+void rms_noise_map(std::span<const float> plane, const std::int32_t n_y, const std::int32_t n_x,
                    const std::int32_t boxsize, std::span<float> row_window_sums,
                    std::span<std::int32_t> row_window_counts, std::span<double> column_accumulators,
                    std::span<std::int64_t> column_counts, std::span<float> out_rms)
 {
-  [[maybe_unused]] const size_t n_pixels = n_y_size * n_x_size;
+  [[maybe_unused]] const size_t n_pixels = static_cast<size_t>(n_y) * static_cast<size_t>(n_x);
   assert(plane.size() == n_pixels);
   assert(row_window_sums.size() == n_pixels && row_window_counts.size() == n_pixels);
-  assert(column_accumulators.size() == n_x_size && column_counts.size() == n_x_size);
+  assert(column_accumulators.size() == static_cast<size_t>(n_x) && column_counts.size() == static_cast<size_t>(n_x));
   assert(out_rms.size() == n_pixels);
-
-  const std::int32_t n_y = static_cast<std::int32_t>(n_y_size);
-  const std::int32_t n_x = static_cast<std::int32_t>(n_x_size);
 
   const std::int32_t radius = boxsize / 2;
   const std::int32_t window_size = std::max(boxsize, 1);

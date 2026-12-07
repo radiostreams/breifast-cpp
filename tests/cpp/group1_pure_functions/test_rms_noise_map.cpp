@@ -99,8 +99,8 @@ std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t 
   std::vector<double> column_accumulators(cols);
   std::vector<std::int64_t> column_counts(cols);
   std::vector<float> out_rms(rows * cols, -1.F);
-  rms_noise_map(values, rows, cols, box, row_window_sums, row_window_counts, column_accumulators, column_counts,
-                out_rms);
+  rms_noise_map(values, static_cast<std::int32_t>(rows), static_cast<std::int32_t>(cols), box, row_window_sums,
+                row_window_counts, column_accumulators, column_counts, out_rms);
   return out_rms;
 }
 } // namespace

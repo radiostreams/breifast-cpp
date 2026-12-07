@@ -16,8 +16,8 @@ namespace breifast::plane_lot::detail
  * anything on entry. The caller applies `make_noise_map(method='std')`'s median floor.
  *
  * \param plane                `[n_y, n_x]` values, row major
- * \param n_y_size             number of rows
- * \param n_x_size             number of columns
+ * \param n_y                  number of rows
+ * \param n_x                  number of columns
  * \param boxsize              window side, in pixels
  * \param row_window_sums      [out] workspace of `n_y * n_x` floats
  * \param row_window_counts    [out] workspace of `n_y * n_x` counts
@@ -25,7 +25,7 @@ namespace breifast::plane_lot::detail
  * \param column_counts        [out] workspace of `n_x` counts
  * \param out_rms              [out] `[n_y, n_x]` `sqrt(mean of plane^2 over the finite pixels of each pixel's window)`
  */
-void rms_noise_map(std::span<const float> plane, const size_t n_y_size, const size_t n_x_size,
+void rms_noise_map(std::span<const float> plane, const std::int32_t n_y, const std::int32_t n_x,
                    const std::int32_t boxsize, std::span<float> row_window_sums,
                    std::span<std::int32_t> row_window_counts, std::span<double> column_accumulators,
                    std::span<std::int64_t> column_counts, std::span<float> out_rms);
