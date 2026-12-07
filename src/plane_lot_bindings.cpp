@@ -420,7 +420,8 @@ void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char
 
 /**
  * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
- *        32-bit signed integers, and sizes that are not negative.
+ *        32-bit signed integers, sizes that are not negative, a positive max_sigma_bin and band slices inside the
+ *        channels.
  *
  * \param config  the run's settings
  */
@@ -437,6 +438,19 @@ void check_config(const SpectronConfig &config)
     throw std::invalid_argument(where("config") +
                                 ": boxsize, inner_boxsize, edge_margin, fixed_halfsize, flood_cell_size, "
                                 "flood_cell_max and flood_cell_hard must be non-negative");
+  }
+  if (config.max_sigma_bin <= 0)
+  {
+    throw std::invalid_argument(where("config") + ": max_sigma_bin must be positive");
+  }
+  for (const auto &slice : config.band_slices)
+  {
+    if (slice.start < 0 || slice.stop <= slice.start || slice.stop > config.nfreq)
+    {
+      throw std::invalid_argument(where("config") + ": band slice " + slice.label + " has the channel range [" +
+                                  std::to_string(slice.start) + ", " + std::to_string(slice.stop) +
+                                  "), empty or outside the " + std::to_string(config.nfreq) + " channels");
+    }
   }
 }
 
@@ -743,6 +757,9 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   if (!is_dtype<float>(cube) || cube.ndim() != 4 || cube.shape(1) != nfreq || !cube.writeable())
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
   check_shape(cube, ny, nx, "cube");
+  const auto in_cube = [&](const std::int32_t index) { return index >= 0 && index < cube.shape(0); };
+  if (!in_cube(stokes_index) || (!u_index.is_none() && !in_cube(u_index.cast<std::int32_t>())))
+    throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
   // buffers for the plane, and the slot the kernel changes is written back after it
   const bool cube_strided = !contiguous_planes(cube);
