@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include <cub/block/block_scan.cuh>
+#include <cuda/std/functional>
 
 #include "common/check.hpp"
 #include "gpu_device_utils.cuh"
@@ -49,11 +50,11 @@ struct RadixValues
  * `histogram`.
  *
  * Finds the bin that holds rank n/2 of the `n` keys and records it in `state` (below, prefix, coverage) for the next
- * pass; after the last pass (shift 0), writes the median times `scale` to `out_median`. `below`, `prefix` and
- * `coverage` are the state the pass started from. Clears the histogram and `done` for the next pass.
+ * pass; after the last pass (shift 0), writes the median times `scale` to `out_median`, NaN when `n` is 0. `below`,
+ * `prefix` and `coverage` are the state the pass started from. Clears the histogram and `done` for the next pass.
  *
  * \param histogram   [in,out] counts of the current digit of the keys that match the prefix; cleared
- * \param n           number of keys
+ * \param n           number of keys that are not NaN (all of them when NaNs are not skipped)
  * \param shift       bit position of the current digit
  * \param mask        mask of the current digit, applied after the shift
  * \param abs_mode    whether the keys are abs_key()s (else signed_key()s)
@@ -119,7 +120,8 @@ __device__ inline void finish_radix_pass(uint32_t *histogram, const size_t n, co
     {
       const uint32_t key = prefix | selected_bin;
       const uint32_t lower = lower_bin != 0 ? (prefix | (lower_bin - 1)) : __ldcg(lower_max);
-      *out_median = median_of_keys(n, __ldcg(&state[0]), key, lower, abs_mode) * scale;
+      *out_median =
+          n == 0 ? __int_as_float(0x7FC00000) : median_of_keys(n, __ldcg(&state[0]), key, lower, abs_mode) * scale;
     }
   }
 
@@ -176,9 +178,11 @@ template <typename Source> constexpr unsigned int radix_min_blocks()
  *
  * A block counts into a histogram of its own in shared memory, then adds it to the device-wide one once; the grid is
  * capped and strides over the values, so that the merge costs one atomic per bin per block. Scratch:
- * histogram[select_bins], then state = below, prefix, coverage, then lower_max and done (blocks finished with this
- * pass). The last block to finish picks the digit for the next pass and, after the last pass, writes the median; it
- * clears the histogram and the counter behind it.
+ * histogram[select_bins], then state = below, prefix, coverage, then lower_max, done (blocks finished with this
+ * pass) and the count of NaNs. With `skip_nan`, NaNs are keyed as positive NaNs, so that they sort after every other
+ * value, the first pass counts them, and every pass selects rank n_valid / 2 of the n_valid = n - NaNs other keys,
+ * as the CPU's nanmedian. The last block to finish picks the digit for the next pass and, after the last pass, writes
+ * the median; it clears the histogram and the counter behind it.
  *
  * \param source      the values to count, see RadixValues
  * \param n           number of values
@@ -189,14 +193,16 @@ template <typename Source> constexpr unsigned int radix_min_blocks()
  * \param state       [in,out] below, prefix, coverage: the radix select state
  * \param lower_max   [in,out] largest key below the 22-bit prefix, tracked on the last pass for even `n`
  * \param done        [in,out] blocks finished with this pass
+ * \param n_nan       [in,out] count of the NaNs, added to by the first pass when `skip_nan`
+ * \param skip_nan    whether to leave the NaNs out, as np.nanmedian
  * \param scale       factor applied to the median
  * \param out_median  [out] the median times `scale`, written after the last pass
  */
 template <typename Source>
 __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
     radix_select_pass_kernel(const Source source, size_t n, uint32_t *histogram, std::int32_t shift, uint32_t mask,
-                             bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done, float scale,
-                             float *out_median)
+                             bool abs_mode, uint32_t *state, uint32_t *lower_max, uint32_t *done, uint32_t *n_nan,
+                             bool skip_nan, float scale, float *out_median)
 {
   static_assert(select_bins % block_size == 0);
   __shared__ uint32_t local[select_bins];
@@ -209,14 +215,21 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
   const uint32_t below = state[0];
   const uint32_t prefix = state[1];
   const uint32_t coverage = state[2];
-  // Last pass, even n: also the largest key below the 22-bit prefix, for rank n/2 - 1.
-  const bool track_lower = shift == 0 && n % 2 == 0;
+  // The first pass counts the NaNs; the later ones know their count.
+  const bool count_nans = skip_nan && shift == select_shifts[0];
+  const size_t n_valid = skip_nan && !count_nans ? n - __ldcg(n_nan) : n;
+  // Last pass, even count: also the largest key below the 22-bit prefix, for rank n/2 - 1.
+  const bool track_lower = shift == 0 && n_valid % 2 == 0;
   uint32_t local_lower = 0;
+  uint32_t thread_nans = 0;
   // Four values per load and two loads in flight per iteration: one 4-byte load per thread does not cover the memory
   // latency (the pass stalled on its loads, not on the shared atomics).
   const auto count_value = [&](const float value)
   {
-    const uint32_t key = abs_mode ? abs_key(value) : signed_key(value);
+    const bool nan = skip_nan && isnan(value);
+    thread_nans += nan ? 1U : 0U;
+    const float keyed = nan ? fabsf(value) : value;
+    const uint32_t key = abs_mode ? abs_key(keyed) : signed_key(keyed);
     if ((key & coverage) == prefix)
     {
       atomicAdd(&local[(key >> shift) & mask], 1U);
@@ -268,6 +281,14 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
       atomicMax(lower_max, block_lower);
     }
   }
+  if (count_nans)
+  {
+    const uint32_t block_nans = block_reduce(thread_nans, cuda::std::plus<>{});
+    if (threadIdx.x == 0 && block_nans != 0)
+    {
+      atomicAdd(n_nan, block_nans);
+    }
+  }
 
   __threadfence();
   __shared__ bool last_block;
@@ -280,8 +301,9 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
   {
     return;
   }
-  finish_radix_pass(histogram, n, shift, mask, abs_mode, below, prefix, coverage, state, lower_max, done, scale,
-                    out_median);
+  // every block's NaNs are counted by now (each block added them before its fence)
+  finish_radix_pass(histogram, skip_nan ? n - __ldcg(n_nan) : n, shift, mask, abs_mode, below, prefix, coverage, state,
+                    lower_max, done, scale, out_median);
 }
 
 /**
@@ -299,13 +321,14 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
  * \param out_median  [out] one device float
  * \param scratch     [in,out] device scratch of the radix select
  * \param stream      stream the passes are enqueued on
+ * \param skip_nan    whether to leave the NaNs out, as np.nanmedian: NaN when every value is NaN
  */
 template <typename First>
 void radix_median(const First &first, const float *values, size_t n, bool abs_mode, float scale, float *out_median,
-                  MedianScratch &scratch, cudaStream_t stream)
+                  MedianScratch &scratch, cudaStream_t stream, bool skip_nan = false)
 {
   BREIFAST_CHECK(n > 0, "there is a value");
-  BREIFAST_CHECK(scratch.words.size() == select_bins + 5, "the scratch holds the histogram and the pass state");
+  BREIFAST_CHECK(scratch.words.size() == select_bins + 6, "the scratch holds the histogram and the pass state");
   // whole buffers: 256-byte aligned
   BREIFAST_CHECK(reinterpret_cast<std::uintptr_t>(values) % alignof(float4) == 0, "the values are 16-byte aligned");
 
@@ -313,16 +336,18 @@ void radix_median(const First &first, const float *values, size_t n, bool abs_mo
   uint32_t *state = histogram + select_bins; // below, prefix, coverage
   uint32_t *lower_max = state + 3;
   uint32_t *done = state + 4;
+  uint32_t *n_nan = state + 5;
   // One memset per median: the passes clear the histogram and the block counter behind them.
   CHECK_GPU(cudaMemsetAsync(scratch.words.data(), 0, scratch.words.size() * sizeof(uint32_t), stream));
 
   const auto grid = static_cast<unsigned int>(std::min<size_t>((n + block_size - 1) / block_size, select_max_blocks));
   launch(radix_select_pass_kernel<First>, grid, block_size, stream, first, n, histogram, select_shifts[0],
-         select_masks[0], abs_mode, state, lower_max, done, scale, out_median);
+         select_masks[0], abs_mode, state, lower_max, done, n_nan, skip_nan, scale, out_median);
   for (std::int32_t pass = 1; pass < 3; ++pass)
   {
     launch(radix_select_pass_kernel<RadixValues>, grid, block_size, stream, RadixValues{values}, n, histogram,
-           select_shifts[pass], select_masks[pass], abs_mode, state, lower_max, done, scale, out_median);
+           select_shifts[pass], select_masks[pass], abs_mode, state, lower_max, done, n_nan, skip_nan, scale,
+           out_median);
   }
 }
 } // namespace breifast::gpu

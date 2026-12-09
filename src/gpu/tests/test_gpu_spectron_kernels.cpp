@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "cpu/channel_reductions.hpp"
+#include "cpu/order_statistics.hpp"
 #include "cpu/pointwise.hpp"
 #include "cpu/scalar_reductions.hpp"
 #include "gpu_kernels.hpp"
@@ -344,5 +345,67 @@ TEST_CASE("gpu_subtract_band_mean gives the CPU's mean subtraction", "[gpu][spec
       }
       CHECK(mismatches == 0);
     }
+  }
+}
+
+TEST_CASE("gpu_nanmedian and gpu_nanmedian_abs give the CPU's NaN-skipping medians", "[gpu][spectron][nanmedian]")
+{
+  const Stream stream;
+  breifast::gpu::MedianScratch scratch;
+  std::vector<std::uint32_t> histogram;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const float scale = 1.4826F;
+
+  std::vector<std::vector<float>> cases{
+      {1.F},
+      {nan},
+      {-nan, nan, nan},
+      {2.F, nan},
+      {nan, -1.F, 3.F},
+      {0.F, -0.F, nan, -0.F},
+      {inf, -inf, nan, 1.F},
+      {inf, inf, -nan, 5.F},
+      {7.F, 7.F, 7.F, nan, 7.F, 1.F},
+  };
+  std::mt19937 generator(11);
+  std::bernoulli_distribution is_nan(0.3);
+  for (const std::size_t n_values : {std::size_t{1000}, std::size_t{1001}, std::size_t{262144}, std::size_t{262147}})
+  {
+    // ~30% NaNs of both signs, among normal values and the specials
+    auto values = test_values(n_values, 3.F, static_cast<unsigned int>(n_values));
+    for (auto &value : values)
+    {
+      if (is_nan(generator))
+      {
+        value = is_nan(generator) ? -nan : nan;
+      }
+    }
+    cases.push_back(values);
+    cases.push_back(test_values(n_values, 3.F, static_cast<unsigned int>(n_values) + 1)); // a single NaN
+    std::vector<float> ties(n_values);
+    for (std::size_t i = 0; i < n_values; ++i)
+    {
+      ties[i] = i % 3 == 0 ? nan : static_cast<float>(i % 5) - 2.F;
+    }
+    cases.push_back(ties);
+    cases.push_back(std::vector<float>(n_values, nan));
+  }
+
+  for (std::size_t i_case = 0; i_case < cases.size(); ++i_case)
+  {
+    const auto &values = cases[i_case];
+    INFO("case " << i_case << ", " << values.size() << " values");
+    const float expected = breifast::detail::median::radix_nanmedian_of(values, histogram);
+    const float expected_abs = breifast::detail::median::radix_nanmedian_of_abs(values, histogram) * scale;
+
+    const auto device_values = upload(values);
+    DeviceVector<float> device_out(2);
+    breifast::gpu::gpu_nanmedian(device_values, values.size(), device_out.data(), scratch, stream);
+    breifast::gpu::gpu_nanmedian_abs(device_values, values.size(), device_out.data() + 1, scale, scratch, stream);
+    const auto out = download(device_out, stream);
+    INFO("gpu " << out[0] << " " << out[1] << ", cpu " << expected << " " << expected_abs);
+    CHECK(same_float(out[0], expected));
+    CHECK(same_float(out[1], expected_abs));
   }
 }

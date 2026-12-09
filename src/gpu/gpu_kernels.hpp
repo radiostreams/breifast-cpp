@@ -26,12 +26,12 @@ constexpr IslandLabel background_label = ~0U;
  * \brief Device scratch of gpu_median and gpu_median_abs.
  *
  * The digit histogram, then the radix-select state (count below the prefix, prefix, coverage), the largest key below
- * the prefix and the count of blocks done with the current pass.
+ * the prefix, the count of blocks done with the current pass and the count of NaNs (gpu_nanmedian).
  */
 struct MedianScratch
 {
   static constexpr std::size_t histogram_bins = 2048;
-  DeviceVector<std::uint32_t> words{histogram_bins + 5};
+  DeviceVector<std::uint32_t> words{histogram_bins + 6};
 };
 
 /**
@@ -403,6 +403,34 @@ void gpu_median(const float *values, size_t n, float *out_median, MedianScratch 
  */
 void gpu_median_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
                     cudaStream_t stream = nullptr);
+
+/**
+ * \brief Exact median of the values that are not NaN, as np.nanmedian: the GPU radix_nanmedian_of.
+ *
+ * Same as gpu_median() on the values left after the NaNs; NaN when every value is NaN.
+ *
+ * \param values      `[n]` floats, read only.
+ * \param n           Number of values.
+ * \param out_median  [out] One float, written by this call.
+ * \param scratch     [in,out] Scratch of the median, as for gpu_median().
+ * \param stream      Stream the work is enqueued on.
+ */
+void gpu_nanmedian(const float *values, size_t n, float *out_median, MedianScratch &scratch,
+                   cudaStream_t stream = nullptr);
+
+/**
+ * \brief Exact median of `|values|` over the values that are not NaN, as np.nanmedian(np.abs(values)): the GPU
+ *        radix_nanmedian_of_abs.
+ *
+ * \param values      `[n]` floats, read only.
+ * \param n           Number of values.
+ * \param out_median  [out] One float, written by this call: NaN when every value is NaN.
+ * \param scale       Multiplier applied to the median before writing it.
+ * \param scratch     [in,out] Scratch of the median, as for gpu_median().
+ * \param stream      Stream the work is enqueued on.
+ */
+void gpu_nanmedian_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
+                       cudaStream_t stream = nullptr);
 
 /**
  * \brief Where each island's stamp is read from.
