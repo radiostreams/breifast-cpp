@@ -120,6 +120,11 @@ struct AbsKey
  * Both passes compute keys on xsimd batches; histogram increments stay scalar, and a scalar loop covers the values past
  * the last whole batch.
  *
+ * Possible improvement for large inputs (the plane medians): a strided sample of 65536 keys brackets rank k, one pass
+ * counts the keys below the bracket and gathers the ~1.6% inside it, and std::nth_element on those gives rank k, with
+ * select() as the fallback when the bracket misses. Measured exact and about 1.06x faster on the spectron run at 72
+ * threads, for about 140 more lines; slower than select() on donut-sized inputs (160K values).
+ *
  * \tparam Key       SignedKey for the median of `values`, AbsKey for the median of `|values|`,
  *                   NanLastKey with skip_nan
  * \tparam skip_nan  leave NaNs out, as np.nanmedian does; Key must sort them above every other value
