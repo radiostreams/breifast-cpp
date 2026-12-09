@@ -1269,9 +1269,6 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
                                                  out.pb_var);
     return;
   }
-  // the plane's own moments, before taking any lock
-  plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt);
-
   const auto &run = *in.accumulate;
   const auto n_slots = static_cast<size_t>(run.nslots);
   const plane_lot::detail::VarianceAccumulators accumulators{
@@ -1287,6 +1284,10 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
                 [&](size_t begin, size_t end)
                 {
                   const size_t n = end - begin;
+                  // the plane's moments of the chunk, added while they are in cache
+                  plane_lot::detail::spectral_variance_moments(
+                      cube.subspan(begin), stride, usable, n, std::span<float>(out.spvar).subspan(begin, n),
+                      std::span<float>(out.spskew).subspan(begin, n), std::span<float>(out.spkurt).subspan(begin, n));
                   for (std::int32_t b = 0; b < config.nfreq; ++b)
                   {
                     const auto channel = static_cast<size_t>(b);
