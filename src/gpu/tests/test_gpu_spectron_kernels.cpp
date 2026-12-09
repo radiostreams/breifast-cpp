@@ -6,9 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
+#include "cpu/channel_reductions.hpp"
 #include "cpu/pointwise.hpp"
 #include "cpu/scalar_reductions.hpp"
 #include "gpu_kernels.hpp"
@@ -138,4 +141,70 @@ TEST_CASE("gpu_any_finite_per_channel gives the CPU's any_finite of each channel
     CHECK((flags[static_cast<std::size_t>(c)] != 0) == expected);
   }
   CHECK(flags == std::vector<int>{1, 0, 0, 1, 1, 1, 1});
+}
+
+TEST_CASE("gpu_mask_or with usable flags gives the CPU's or_accept_masks", "[gpu][spectron][accept_mask]")
+{
+  // 6 channels of 37 x 29 pixels, each pixel true with probability 1/8, in three layouts: channels back to back,
+  // channels 41 elements apart, and one mask shared by every channel (stride 0)
+  const std::size_t n_pixels = 37 * 29;
+  const std::int32_t n_channels = 6;
+  std::mt19937 generator(3);
+  const auto random_masks = [&](std::size_t n)
+  {
+    std::vector<std::uint8_t> masks(n);
+    for (auto &value : masks)
+    {
+      value = generator() % 8 == 0 ? 1 : 0;
+    }
+    return masks;
+  };
+  struct Layout
+  {
+    const char *name;
+    std::size_t stride;
+    std::size_t size;
+  };
+  const std::vector<Layout> layouts = {{"back to back", n_pixels, n_channels * n_pixels},
+                                       {"padded", n_pixels + 41, n_channels * (n_pixels + 41)},
+                                       {"shared", 0, n_pixels}};
+  // channel 0 unusable, then a band with an unusable channel inside, a single-channel band, a band with no usable
+  // channel
+  const std::vector<std::uint8_t> usable = {0, 1, 0, 1, 1, 0};
+  const std::vector<std::pair<std::int32_t, std::int32_t>> bands = {{0, 4}, {1, 4}, {4, 5}, {5, 6}, {0, 6}};
+
+  const Stream stream;
+  for (const auto &layout : layouts)
+  {
+    const auto masks = random_masks(layout.size);
+    const auto device_masks = upload(masks);
+    const auto device_usable = upload(usable);
+    DeviceVector<std::uint8_t> device_out(n_pixels);
+    for (const auto &[band_start, band_stop] : bands)
+    {
+      INFO(layout.name << ", band [" << band_start << ", " << band_stop << ")");
+      std::unique_ptr<bool[]> usable_flags(new bool[n_channels]);
+      std::unique_ptr<bool[]> mask_values(new bool[layout.size]);
+      std::unique_ptr<bool[]> expected(new bool[n_pixels]);
+      std::copy(usable.begin(), usable.end(), usable_flags.get());
+      std::copy(masks.begin(), masks.end(), mask_values.get());
+      const bool expected_any = breifast::plane_lot::detail::or_accept_masks(
+          {mask_values.get(), layout.size}, layout.stride, n_pixels, band_start, band_stop, {expected.get(), n_pixels},
+          {usable_flags.get(), static_cast<std::size_t>(n_channels)});
+
+      auto device_any = upload(std::vector<int>{-1});
+      breifast::gpu::gpu_mask_or(reinterpret_cast<const bool *>(device_masks.data()), layout.stride, n_pixels,
+                                 band_start, band_stop, reinterpret_cast<bool *>(device_out.data()), device_any,
+                                 reinterpret_cast<const bool *>(device_usable.data()), stream);
+      const auto out = download(device_out, stream);
+      const auto any = download(device_any, stream);
+      CHECK((any[0] != 0) == expected_any);
+      std::size_t mismatches = 0;
+      for (std::size_t i = 0; i < n_pixels; ++i)
+      {
+        mismatches += (out[i] != 0) != expected[i] ? 1 : 0;
+      }
+      CHECK(mismatches == 0);
+    }
+  }
 }

@@ -199,8 +199,9 @@ void GpuSharedInputs::assign(std::span<const PlaneBatchGroup> batch_groups, cons
     for (std::size_t b = 0; b < n_bands; ++b)
     {
       const auto &slice = config.band_slices[b];
-      gpu_mask_or(device.accept_mask.data(), n_pixels, slice.start, slice.stop, device.band_masks.data() + b * n_pixels,
-                  band_any.data() + i * n_bands + b, Stream::local_stream());
+      gpu_mask_or(device.accept_mask.data(), n_pixels, n_pixels, slice.start, slice.stop,
+                  device.band_masks.data() + b * n_pixels, band_any.data() + i * n_bands + b, nullptr,
+                  Stream::local_stream());
     }
   }
   set_input(baseline_flux, config.baseline_flux);

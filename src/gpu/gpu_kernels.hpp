@@ -126,21 +126,26 @@ struct IslandScratch
 };
 
 /**
- * \brief OR of the accept masks of the channels `[band_start, band_stop)`, and whether any pixel ends up true.
+ * \brief OR of the accept masks of the usable channels of `[band_start, band_stop)`, and whether any pixel ends up
+ *        true: the GPU or_accept_masks.
  *
  * All pointers are device pointers. The work is enqueued on `stream` and the call returns before it finishes.
  *
- * \param accept_mask  `[n_channels, n_pixels]` bools, channel major.
- * \param n_pixels     `Y * X` of one channel.
- * \param band_start   First channel of the band.
- * \param band_stop    One past the last channel of the band, `band_start < band_stop`.
- * \param out_mask     [out] `[n_pixels]` bools, true where any channel of the band is true.
- * \param out_any      [out] One int, nonzero when any pixel of `out_mask` is true. Written by this call, no host
- *                     read-back.
- * \param stream       Stream the work is enqueued on.
+ * \param accept_mask         `[n_channels, n_pixels]` bools, channel major.
+ * \param accept_mask_stride  Elements between two channels of `accept_mask` (0 for one mask shared by all channels).
+ * \param n_pixels            `Y * X` of one channel.
+ * \param band_start          First channel of the band.
+ * \param band_stop           One past the last channel of the band, `band_start < band_stop`.
+ * \param out_mask            [out] `[n_pixels]` bools, true where any usable channel of the band is true (all false
+ *                            when the band has no usable channel).
+ * \param out_any             [out] One int, nonzero when any pixel of `out_mask` is true. Written by this call, no
+ *                            host read-back.
+ * \param usable              One flag per channel, indexed by the absolute channel, or `nullptr` to use every channel.
+ * \param stream              Stream the work is enqueued on.
  */
-void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
-                 bool *out_mask, int *out_any, cudaStream_t stream = nullptr);
+void gpu_mask_or(const bool *accept_mask, size_t accept_mask_stride, size_t n_pixels, std::int32_t band_start,
+                 std::int32_t band_stop, bool *out_mask, int *out_any, const bool *usable = nullptr,
+                 cudaStream_t stream = nullptr);
 
 /**
  * \brief Weighted band image: `out[p] = Σ_c cube[c,p]*weights[c]*inv_weights_sum - Σ_c mean[c,p]*inv_band_size`.

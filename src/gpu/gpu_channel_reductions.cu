@@ -10,8 +10,9 @@ namespace breifast::gpu
 {
 namespace
 {
-__global__ void mask_or_kernel(const bool *accept_mask, size_t n_pixels, std::int32_t band_start,
-                               std::int32_t band_stop, bool *out_mask, int *out_any)
+__global__ void mask_or_kernel(const bool *accept_mask, size_t accept_mask_stride, size_t n_pixels,
+                               std::int32_t band_start, std::int32_t band_stop, const bool *usable, bool *out_mask,
+                               int *out_any)
 {
   const auto i_pixel = global_index();
   bool accept = false;
@@ -19,7 +20,10 @@ __global__ void mask_or_kernel(const bool *accept_mask, size_t n_pixels, std::in
   {
     for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
     {
-      accept |= accept_mask[i_channel * n_pixels + i_pixel];
+      if (usable == nullptr || usable[i_channel])
+      {
+        accept |= accept_mask[i_channel * accept_mask_stride + i_pixel];
+      }
     }
     out_mask[i_pixel] = accept;
   }
@@ -166,15 +170,15 @@ __global__ void linear_polarized_intensity_kernel(const float *q, const float *u
 }
 } // namespace
 
-void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
-                 bool *out_mask, int *out_any, cudaStream_t stream)
+void gpu_mask_or(const bool *accept_mask, size_t accept_mask_stride, size_t n_pixels, std::int32_t band_start,
+                 std::int32_t band_stop, bool *out_mask, int *out_any, const bool *usable, cudaStream_t stream)
 {
   BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
 
   CHECK_GPU(cudaMemsetAsync(out_any, 0, sizeof(int), stream));
-  launch_per_element(mask_or_kernel, n_pixels, stream, accept_mask, n_pixels, band_start, band_stop, out_mask,
-                     out_any);
+  launch_per_element(mask_or_kernel, n_pixels, stream, accept_mask, accept_mask_stride, n_pixels, band_start, band_stop,
+                     usable, out_mask, out_any);
 }
 
 void gpu_weighted_band_image(const float *cube, const float *weights, const float *mean_image, float *out_plane,
