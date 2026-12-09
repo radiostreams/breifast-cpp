@@ -42,7 +42,7 @@ test_gpu = executable('test_gpu',
 test('gpu', test_gpu)
 
 test_gpu_parity = executable('test_gpu_parity',
-  ['tests/test_gpu_parity.cpp', cpu_source_files, tbb_build, catch2_build],
+  ['tests/test_gpu_parity.cpp', 'tests/test_gpu_spectron_kernels.cpp', cpu_source_files, tbb_build, catch2_build],
   include_directories : gpu_include,
   dependencies : [catch2_dep, xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, cuda_headers_dep],
   link_with : [gpu_lib, gpu_host_lib],

@@ -186,6 +186,21 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
                                    cudaStream_t stream = nullptr);
 
 /**
+ * \brief Linearly polarized intensity (Stokes P): `out[i] = sqrt(q[i]^2 + u[i]^2)`, the GPU linear_polarized_intensity.
+ *
+ * Computed as `sqrt(fma(q, q, u * u))`, the FMA g++ makes of the CPU expression, so that both give the same float.
+ * Device pointers. `out` may be `q`, to form P in place of Q. The work is enqueued on `stream`.
+ *
+ * \param q         `[n_values]` Stokes Q values.
+ * \param u         `[n_values]` Stokes U values.
+ * \param out       [out] `[n_values]` floats, written completely.
+ * \param n_values  Number of values, positive: a whole channel cube or one plane.
+ * \param stream    Stream the work is enqueued on.
+ */
+void gpu_linear_polarized_intensity(const float *q, const float *u, float *out, size_t n_values,
+                                    cudaStream_t stream = nullptr);
+
+/**
  * \brief Noise map: `out[p] = sqrt(base[p]^2 + selfnoise_scale * selfnoise_offset[p] + dde_scale * dde_noise[p])`.
  *
  * `base[p] = max(rms[p], *base_noise)` with an RMS map, where `base_noise` is the RMS floor; `rms == nullptr` gives

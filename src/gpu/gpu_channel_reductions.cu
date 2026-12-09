@@ -141,6 +141,15 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
     out_sum4[i_pixel] = sum4;
   }
 }
+
+__global__ void linear_polarized_intensity_kernel(const float *q, const float *u, float *out, size_t n_values)
+{
+  const auto i = global_index();
+  if (i < n_values)
+  {
+    out[i] = sqrtf(__fmaf_rn(q[i], q[i], __fmul_rn(u[i], u[i])));
+  }
+}
 } // namespace
 
 void gpu_mask_or(const bool *accept_mask, size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
@@ -170,5 +179,10 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,
                      out_sum4, n_pixels, n_channels);
+}
+
+void gpu_linear_polarized_intensity(const float *q, const float *u, float *out, size_t n_values, cudaStream_t stream)
+{
+  launch_per_element(linear_polarized_intensity_kernel, n_values, stream, q, u, out, n_values);
 }
 } // namespace breifast::gpu
