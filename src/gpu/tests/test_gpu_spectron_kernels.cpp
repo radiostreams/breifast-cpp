@@ -208,3 +208,76 @@ TEST_CASE("gpu_mask_or with usable flags gives the CPU's or_accept_masks", "[gpu
     }
   }
 }
+
+TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu][spectron][slice_image]")
+{
+  // 6 channels of 37 x 29 pixels, 41 floats of padding apart, normal values with the special ones at the start
+  const std::size_t n_pixels = 37 * 29;
+  const std::size_t stride = n_pixels + 41;
+  const std::int32_t n_channels = 6;
+  std::vector<float> cube(n_channels * stride);
+  for (std::int32_t c = 0; c < n_channels; ++c)
+  {
+    const auto values = test_values(n_pixels, 3.F, 10 + static_cast<unsigned int>(c));
+    std::copy(values.begin(), values.end(), cube.begin() + static_cast<std::ptrdiff_t>(c * stride));
+  }
+  // channel 5 is all zeros
+  std::fill_n(cube.begin() + static_cast<std::ptrdiff_t>(5 * stride), n_pixels, 0.F);
+  const std::vector<float> weights = {0.7F, 1.3F, 0.11F, 2.9F, 0.5F, 1.F};
+  const std::vector<std::uint8_t> usable = {1, 0, 1, 1, 1, 1};
+  std::unique_ptr<bool[]> usable_flags(new bool[n_channels]);
+  std::copy(usable.begin(), usable.end(), usable_flags.get());
+  // a wide band with an unusable channel, a band of one usable channel among two, single channels, the zero channel
+  const std::vector<std::pair<std::int32_t, std::int32_t>> bands = {{0, 5}, {1, 3}, {2, 3}, {3, 4}, {5, 6}, {4, 6}};
+
+  const Stream stream;
+  const auto device_cube = upload(cube);
+  const auto device_weights = upload(weights);
+  const auto device_usable = upload(usable);
+  DeviceVector<float> device_out(n_pixels);
+  for (const auto &[band_start, band_stop] : bands)
+  {
+    INFO("band [" << band_start << ", " << band_stop << ")");
+    float weights_sum = 0.F;
+    std::int32_t n_used = 0;
+    for (std::int32_t c = band_start; c < band_stop; ++c)
+    {
+      weights_sum += usable[static_cast<std::size_t>(c)] ? weights[static_cast<std::size_t>(c)] : 0.F;
+      n_used += usable[static_cast<std::size_t>(c)];
+    }
+    const float inv_weights_sum = 1.F / weights_sum;
+    std::vector<float> expected(n_pixels);
+    if (band_stop - band_start == 1)
+    {
+      std::copy_n(cube.begin() + static_cast<std::ptrdiff_t>(band_start * stride), n_pixels, expected.begin());
+    }
+    else
+    {
+      breifast::plane_lot::detail::weighted_band_image(cube, stride, weights, {}, 0, n_pixels, band_start, band_stop,
+                                                       inv_weights_sum, 1.F / static_cast<float>(n_used), expected,
+                                                       {usable_flags.get(), static_cast<std::size_t>(n_channels)});
+    }
+    const bool expected_any = !std::ranges::all_of(expected, [](float v) { return v == 0.F; });
+
+    auto device_any = upload(std::vector<int>{-1});
+    breifast::gpu::gpu_slice_image(device_cube, stride, device_weights,
+                                   reinterpret_cast<const bool *>(device_usable.data()), n_pixels, band_start,
+                                   band_stop, inv_weights_sum, device_out, device_any, stream);
+    const auto out = download(device_out, stream);
+    const auto any = download(device_any, stream);
+    CHECK((any[0] != 0) == expected_any);
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      if (!same_float(out[i], expected[i]))
+      {
+        if (mismatches < 5)
+        {
+          UNSCOPED_INFO("pixel " << i << ": gpu " << out[i] << ", cpu " << expected[i]);
+        }
+        ++mismatches;
+      }
+    }
+    CHECK(mismatches == 0);
+  }
+}

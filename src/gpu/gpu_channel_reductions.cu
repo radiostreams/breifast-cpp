@@ -146,6 +146,44 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
   }
 }
 
+__global__ void slice_image_kernel(const float *cube, size_t cube_stride, const float *weights, const bool *usable,
+                                   size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
+                                   float inv_weights_sum, float *out_plane, int *out_any_nonzero)
+{
+  const auto i_pixel = global_index();
+  bool nonzero = false;
+  if (i_pixel < n_pixels)
+  {
+    float value = 0.F;
+    if (band_stop - band_start == 1)
+    {
+      value = cube[band_start * cube_stride + i_pixel];
+    }
+    else
+    {
+      // the CPU's rounding: the first usable channel assigns (cube * weight) * inv_weights_sum, and g++ contracts the
+      // others' out += (cube * weight) * inv_weights_sum into fma(cube * weight, inv_weights_sum, out)
+      bool first = true;
+      for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
+      {
+        if (!usable[i_channel])
+        {
+          continue;
+        }
+        const float weighted = __fmul_rn(cube[i_channel * cube_stride + i_pixel], weights[i_channel]);
+        value = first ? __fmul_rn(weighted, inv_weights_sum) : __fmaf_rn(weighted, inv_weights_sum, value);
+        first = false;
+      }
+    }
+    out_plane[i_pixel] = value;
+    nonzero = value != 0.F;
+  }
+  if (__syncthreads_or(nonzero) && threadIdx.x == 0)
+  {
+    atomicOr(out_any_nonzero, 1);
+  }
+}
+
 __global__ void any_finite_per_channel_kernel(const float *cube, size_t channel_stride, size_t n_pixels,
                                               std::int32_t n_channels, int *out_flags)
 {
@@ -197,6 +235,16 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,
                      out_sum4, n_pixels, n_channels);
+}
+
+void gpu_slice_image(const float *cube, size_t cube_stride, const float *weights, const bool *usable, size_t n_pixels,
+                     std::int32_t band_start, std::int32_t band_stop, float inv_weights_sum, float *out_plane,
+                     int *out_any_nonzero, cudaStream_t stream)
+{
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  CHECK_GPU(cudaMemsetAsync(out_any_nonzero, 0, sizeof(int), stream));
+  launch_per_element(slice_image_kernel, n_pixels, stream, cube, cube_stride, weights, usable, n_pixels, band_start,
+                     band_stop, inv_weights_sum, out_plane, out_any_nonzero);
 }
 
 void gpu_any_finite_per_channel(const float *cube, size_t channel_stride, size_t n_pixels, std::int32_t n_channels,

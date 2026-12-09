@@ -191,6 +191,30 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
                                    cudaStream_t stream = nullptr);
 
 /**
+ * \brief The image of a spectron band slice, and whether any of its pixels is nonzero.
+ *
+ * A single-channel band is its channel. A wider band is the weighted mean of its usable channels:
+ * `out[p] = sum_c cube[c, p] * weights[c] * inv_weights_sum`, c over the usable channels in order, with the rounding of
+ * the CPU's weighted_band_image without a mean image. Device pointers. The work is enqueued on `stream`.
+ *
+ * \param cube             `[n_channels]` channels of `n_pixels` floats, `cube_stride` floats apart.
+ * \param cube_stride      Floats between the starts of two channels.
+ * \param weights          One weight per channel, indexed by the absolute channel (unused for a single channel).
+ * \param usable           One flag per channel, indexed by the absolute channel (unused for a single channel); a wider
+ *                         band needs at least one usable channel.
+ * \param n_pixels         Pixels of one channel, positive.
+ * \param band_start       First channel of the band.
+ * \param band_stop        One past the last channel of the band, `band_start < band_stop`.
+ * \param inv_weights_sum  1 / the sum of the weights of the band's usable channels.
+ * \param out_plane        [out] `[n_pixels]` floats, written completely.
+ * \param out_any_nonzero  [out] One int, nonzero when a pixel of `out_plane` is not 0 (NaN counts as nonzero).
+ * \param stream           Stream the work is enqueued on.
+ */
+void gpu_slice_image(const float *cube, size_t cube_stride, const float *weights, const bool *usable, size_t n_pixels,
+                     std::int32_t band_start, std::int32_t band_stop, float inv_weights_sum, float *out_plane,
+                     int *out_any_nonzero, cudaStream_t stream = nullptr);
+
+/**
  * \brief Whether each channel holds a finite value: the GPU any_finite, once per channel.
  *
  * Device pointers. The flags are zeroed, then set on the stream; the call returns before the work finishes.
