@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
@@ -11,6 +12,7 @@
 #include <xtensor/views/xview.hpp>
 
 #include "common/check.hpp"
+#include "order_statistics.hpp"
 
 namespace breifast::plane_lot::detail
 {
@@ -73,17 +75,116 @@ float stamp_abs_extreme(std::span<const float> stamp)
   return std::max(std::abs(lowest), std::abs(highest));
 }
 
-DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius)
+namespace
+{
+/**
+ * \brief The donut's pixels gathered so far: the nonzero ones, their float sum in raster order (as xt::sum adds them:
+ *        adding a zero leaves a float sum unchanged), the largest absolute value and whether one is NaN.
+ */
+struct DonutGather
+{
+  float *data;
+  size_t n = 0;
+  float sum = 0.F;
+  float extreme = 0.F;
+  bool has_nan = false;
+
+  /**
+   * \brief Adds pixels, in order.
+   *
+   * \param pixels  the next pixels of the donut in raster order
+   */
+  void add(std::span<const float> pixels)
+  {
+    for (const float value : pixels)
+    {
+      data[n] = value;
+      n += value != 0.F ? 1 : 0;
+      sum += value;
+      extreme = std::max(extreme, std::abs(value)); // a NaN leaves the maximum as it is
+      has_nan = has_nan || std::isnan(value);
+    }
+  }
+};
+
+/**
+ * \brief The stats of a gathered donut.
+ *
+ * \param gather     the donut's pixels
+ * \param histogram  [out] workspace of the radix median
+ * \return the stats
+ */
+DonutStats donut_stats(const DonutGather &gather, std::vector<std::uint32_t> &histogram)
+{
+  if (gather.n == 0)
+  {
+    return {.stddev = 0., .lmad = 0.F, .extreme = gather.extreme, .has_nan = gather.has_nan};
+  }
+  const std::span<const float> nonzero(gather.data, gather.n);
+
+  // xt::stddev: the float sum divided by the count in double, then the double mean of the squared deviations
+  const auto count = static_cast<double>(gather.n);
+  const double mean = static_cast<double>(gather.sum) / count;
+  double sum_squares = 0.;
+  for (const float value : nonzero)
+  {
+    const double deviation = static_cast<double>(value) - mean;
+    sum_squares += deviation * deviation;
+  }
+  return {.stddev = std::sqrt(sum_squares / count),
+          .lmad = breifast::detail::median::radix_median_of_abs(nonzero, histogram) * 1.4826F,
+          .extreme = gather.extreme,
+          .has_nan = gather.has_nan};
+}
+} // namespace
+
+DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
+                             std::vector<std::uint32_t> &histogram)
 {
   BREIFAST_CHECK(radius >= 0, "the radius is not negative");
   const size_t size = static_cast<size_t>(2 * radius + 1);
   BREIFAST_CHECK(stamp.size() == size * size, "the stamp holds (2 radius + 1)^2 values");
 
-  const auto sub_image = xt::adapt(stamp.data(), stamp.size(), xt::no_ownership(), std::array<size_t, 2>{size, size});
-  const auto donut = xt::filter(sub_image, xt::not_equal(sub_image, 0.F));
-  const auto rms = donut.size() == 0 ? 0.F : xt::stddev(donut)();
-  const auto lmad = donut.size() == 0 ? 0.F : xt::median(xt::abs(donut)) * 1.4826F;
-  return {rms, lmad};
+  donut.resize(stamp.size());
+  DonutGather gather{.data = donut.data()};
+  gather.add(stamp);
+  return donut_stats(gather, histogram);
+}
+
+DonutStats window_donut_stats(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y,
+                              std::int32_t centre_x, std::int32_t radius, std::int32_t inner_boxsize,
+                              std::vector<float> &donut, std::vector<std::uint32_t> &histogram)
+{
+  BREIFAST_CHECK(plane.size() == n_y * n_x, "the plane holds n_y * n_x pixels");
+  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
+  BREIFAST_CHECK(inner_boxsize >= 0, "the inner box size is not negative");
+  const size_t size = static_cast<size_t>(2 * radius + 1);
+  donut.resize(size * size);
+  DonutGather gather{.data = donut.data()};
+
+  // the window clipped to the plane, and the inner box clipped to the window
+  const std::int32_t y_begin = std::max(0, centre_y - radius);
+  const std::int32_t y_end = std::min(static_cast<std::int32_t>(n_y), centre_y + radius + 1);
+  const std::int32_t x_begin = std::max(0, centre_x - radius);
+  const std::int32_t x_end = std::min(static_cast<std::int32_t>(n_x), centre_x + radius + 1);
+  const std::int32_t half = std::min(inner_boxsize, radius);
+  const std::int32_t box_begin = std::clamp(centre_x - half, x_begin, x_end);
+  const std::int32_t box_end = std::clamp(centre_x + half + 1, x_begin, x_end);
+  for (std::int32_t y = y_begin; y < y_end; ++y)
+  {
+    const float *const row = plane.data() + static_cast<size_t>(y) * n_x;
+    if (std::abs(y - centre_y) <= half)
+    {
+      // the row crosses the inner box: the pixels left and right of it
+      gather.add({row + x_begin, row + box_begin});
+      gather.add({row + box_end, row + x_end});
+    }
+    else
+    {
+      gather.add({row + x_begin, row + x_end});
+    }
+  }
+  return donut_stats(gather, histogram);
 }
 
 float stamp_beam_chi2(std::span<const float> beam_stamp, std::span<const float> beam_kernel, std::int32_t halfsize,

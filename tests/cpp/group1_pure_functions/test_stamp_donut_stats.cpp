@@ -1,12 +1,28 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <random>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <xtensor/containers/xadapt.hpp>
+#include <xtensor/core/xmath.hpp>
+#include <xtensor/misc/xsort.hpp>
+#include <xtensor/views/xview.hpp>
+
 #include "cpu/island_stamps.hpp"
 
+using breifast::plane_lot::detail::stamp_abs_extreme;
 using breifast::plane_lot::detail::stamp_donut_stats;
+using breifast::plane_lot::detail::stamp_extract;
+using breifast::plane_lot::detail::stamp_zero_inner_box;
+using breifast::plane_lot::detail::window_donut_stats;
 using Catch::Approx;
 
 TEST_CASE("stamp_donut_stats matches numpy on a seeded-random 9x9 stamp with a zeroed centre", "[stamp_donut_stats]")
@@ -26,7 +42,9 @@ TEST_CASE("stamp_donut_stats matches numpy on a seeded-random 9x9 stamp with a z
   };
   REQUIRE(stamp.size() == 81);
 
-  const auto stats = stamp_donut_stats(stamp, 4);
+  std::vector<float> donut;
+  std::vector<std::uint32_t> histogram;
+  const auto stats = stamp_donut_stats(stamp, 4, donut, histogram);
 
   CHECK_THAT(stats.stddev, Catch::Matchers::WithinRel(2.610630869687416, 1e-6));
   CHECK_THAT(stats.lmad, Catch::Matchers::WithinRel(static_cast<double>(2.5861778259277344F), 1e-6));
@@ -42,7 +60,9 @@ TEST_CASE("stamp_donut_stats averages the two middle ranks for an even count of 
       5.F, 0.F,  0.F,
   };
 
-  const auto stats = stamp_donut_stats(stamp, 1);
+  std::vector<float> donut;
+  std::vector<std::uint32_t> histogram;
+  const auto stats = stamp_donut_stats(stamp, 1, donut, histogram);
 
   CHECK_THAT(stats.stddev, Catch::Matchers::WithinRel(4.0, 1e-12));
   CHECK_THAT(stats.lmad, Catch::Matchers::WithinRel(static_cast<double>(4.F * 1.4826F), 1e-6));
@@ -51,19 +71,125 @@ TEST_CASE("stamp_donut_stats averages the two middle ranks for an even count of 
 TEST_CASE("stamp_donut_stats gives zeros for an all-zero stamp and a zero spread for one nonzero pixel",
           "[stamp_donut_stats]")
 {
+  std::vector<float> donut;
+  std::vector<std::uint32_t> histogram;
   // No donut pixel: both statistics are 0 (the empty-selection guard), for radius 0 and a larger stamp.
-  const auto empty_small = stamp_donut_stats(std::vector<float>{0.F}, 0);
+  const auto empty_small = stamp_donut_stats(std::vector<float>{0.F}, 0, donut, histogram);
   CHECK(empty_small.stddev == 0.0);
   CHECK(empty_small.lmad == 0.F);
 
-  const auto empty_large = stamp_donut_stats(std::vector<float>(25, 0.F), 2);
+  const auto empty_large = stamp_donut_stats(std::vector<float>(25, 0.F), 2, donut, histogram);
   CHECK(empty_large.stddev == 0.0);
   CHECK(empty_large.lmad == 0.F);
 
   // One nonzero pixel: np.std([-2.5]) = 0 and np.median([2.5]) * 1.4826 = 3.7065.
   std::vector<float> one(25, 0.F);
   one[7] = -2.5F;
-  const auto single = stamp_donut_stats(one, 2);
+  const auto single = stamp_donut_stats(one, 2, donut, histogram);
   CHECK(single.stddev == 0.0);
   CHECK_THAT(single.lmad, Catch::Matchers::WithinRel(static_cast<double>(3.7065F), 1e-6));
+}
+
+namespace
+{
+/**
+ * \brief stamp_donut_stats as it was written with xtensor expressions, the reference of the test below.
+ */
+breifast::plane_lot::detail::DonutStats xtensor_donut_stats(const std::vector<float> &stamp, std::int32_t radius)
+{
+  const auto size = static_cast<size_t>(2 * radius + 1);
+  const auto sub_image = xt::adapt(stamp.data(), stamp.size(), xt::no_ownership(), std::array<size_t, 2>{size, size});
+  const auto donut = xt::filter(sub_image, xt::not_equal(sub_image, 0.F));
+  const auto rms = donut.size() == 0 ? 0.F : xt::stddev(donut)();
+  const auto lmad = donut.size() == 0 ? 0.F : xt::median(xt::abs(donut)) * 1.4826F;
+  return {rms, lmad};
+}
+} // namespace
+
+TEST_CASE("stamp_donut_stats gives the floats of the xtensor expressions", "[stamp_donut_stats]")
+{
+  // Normal stamps of several sizes and scales, with an inner box of zeros, a few more zeros (some of them -0) and an
+  // odd or even count of nonzero pixels; the 401 x 401 stamp is the donut of a boxsize of 400.
+  std::mt19937 generator(3);
+  std::vector<float> donut;
+  std::vector<std::uint32_t> histogram;
+  for (const std::int32_t radius : {1, 2, 4, 7, 20, 64, 200})
+  {
+    for (const float scale : {1e-3F, 1.F, 3e4F})
+    {
+      for (const std::int32_t extra_zero : {0, 1})
+      {
+        const auto size = static_cast<size_t>(2 * radius + 1);
+        std::normal_distribution<float> normal(0.1F * scale, scale);
+        std::vector<float> stamp(size * size);
+        for (auto &value : stamp)
+        {
+          value = normal(generator);
+        }
+        const std::int32_t inner = radius / 3;
+        for (std::int32_t y = radius - inner; y <= radius + inner; ++y)
+        {
+          for (std::int32_t x = radius - inner; x <= radius + inner; ++x)
+          {
+            stamp[static_cast<size_t>(y) * size + static_cast<size_t>(x)] = 0.F;
+          }
+        }
+        stamp[0] = -0.F;
+        if (extra_zero != 0)
+        {
+          stamp[size - 1] = 0.F;
+        }
+
+        const auto expected = xtensor_donut_stats(stamp, radius);
+        const auto stats = stamp_donut_stats(stamp, radius, donut, histogram);
+        INFO("radius " << radius << ", scale " << scale << ", extra zero " << extra_zero);
+        CHECK(stats.stddev == expected.stddev);
+        CHECK(stats.lmad == expected.lmad);
+      }
+    }
+  }
+}
+
+TEST_CASE("window_donut_stats gives the stats of the stamp path, read from the plane", "[stamp_donut_stats]")
+{
+  // A 40 x 57 plane with zeros and, every other trial, NaNs; windows inside, across the edges and corners, larger than
+  // the plane, and inner boxes from the centre pixel to wider than the window.
+  constexpr size_t n_y = 40;
+  constexpr size_t n_x = 57;
+  std::mt19937 generator(5);
+  std::normal_distribution<float> normal(0.F, 1.F);
+  std::vector<float> plane(n_y * n_x);
+  std::vector<float> stamp;
+  std::vector<float> donut;
+  std::vector<std::uint32_t> histogram;
+  const auto same = [](float a, float b) { return (std::isnan(a) && std::isnan(b)) || a == b; };
+  for (int trial = 0; trial < 400; ++trial)
+  {
+    for (auto &value : plane)
+    {
+      const auto draw = generator() % 20;
+      value = draw == 0                       ? 0.F
+              : (draw == 1 && trial % 2 == 1) ? std::numeric_limits<float>::quiet_NaN()
+                                              : normal(generator);
+    }
+    const std::int32_t radius = std::array<std::int32_t, 6>{0, 1, 3, 10, 25, 45}[trial % 6];
+    const std::int32_t inner_boxsize = std::array<std::int32_t, 4>{0, 2, 5, 60}[(trial / 6) % 4];
+    const auto centre_y = static_cast<std::int32_t>(generator() % n_y);
+    const auto centre_x = static_cast<std::int32_t>(generator() % n_x);
+
+    const auto size = static_cast<size_t>(2 * radius + 1);
+    stamp.resize(size * size);
+    stamp_extract(plane, n_y, n_x, centre_y, centre_x, radius, stamp);
+    stamp_zero_inner_box(stamp, radius, inner_boxsize);
+    const auto expected = stamp_donut_stats(stamp, radius, donut, histogram);
+    const bool expected_nan = std::ranges::any_of(stamp, [](float v) { return std::isnan(v); });
+
+    const auto stats = window_donut_stats(plane, n_y, n_x, centre_y, centre_x, radius, inner_boxsize, donut, histogram);
+    INFO("trial " << trial << ", centre (" << centre_y << ", " << centre_x << "), radius " << radius << ", inner box "
+                  << inner_boxsize);
+    CHECK((stats.stddev == expected.stddev || (std::isnan(stats.stddev) && std::isnan(expected.stddev))));
+    CHECK(same(stats.lmad, expected.lmad));
+    CHECK(stats.has_nan == expected_nan);
+    CHECK(stats.extreme == stamp_abs_extreme(stamp));
+  }
 }

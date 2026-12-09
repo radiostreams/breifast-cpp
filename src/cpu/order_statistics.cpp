@@ -20,17 +20,6 @@ namespace radix
 constexpr size_t n_bins = 1 << 16;
 
 /**
- * \brief Per-thread histogram (256 KB), reused by both passes and both key kinds.
- *
- * \return this thread's histogram, `n_bins` entries
- */
-inline std::vector<uint32_t> &histogram_scratch()
-{
-  static thread_local std::vector<uint32_t> histogram(n_bins);
-  return histogram;
-}
-
-/**
  * \brief Order-preserving key of a float: `key(a) < key(b)` iff `a < b`. -0 sorts just below +0, NaN beyond +-inf.
  */
 struct SignedKey
@@ -131,23 +120,31 @@ struct AbsKey
  * Both passes compute keys on xsimd batches; histogram increments stay scalar, and a scalar loop covers the values past
  * the last whole batch.
  *
+ * Possible improvement for large inputs (the plane medians): a strided sample of 65536 keys brackets rank k, one pass
+ * counts the keys below the bracket and gathers the ~1.6% inside it, and std::nth_element on those gives rank k, with
+ * select() as the fallback when the bracket misses. Measured exact and about 1.06x faster on the spectron run at 72
+ * threads, for about 140 more lines; slower than select() on donut-sized inputs (160K values).
+ *
  * \tparam Key       SignedKey for the median of `values`, AbsKey for the median of `|values|`,
  *                   NanLastKey with skip_nan
  * \tparam skip_nan  leave NaNs out, as np.nanmedian does; Key must sort them above every other value
- * \param values  input, left unmodified
+ * \param values            input, left unmodified
+ * \param histogram_buffer  [out] workspace, resized to `n_bins` and overwritten
  * \return the median as numpy computes it, NaN for empty input (or, with skip_nan, when all values are NaN)
  */
-template <typename Key, bool skip_nan = false> float select(std::span<const float> values)
+template <typename Key, bool skip_nan = false>
+float select(std::span<const float> values, std::vector<uint32_t> &histogram_buffer)
 {
   const size_t n = values.size();
   if (n == 0)
   {
     return std::numeric_limits<float>::quiet_NaN();
   }
-  auto &histogram = histogram_scratch();
+  histogram_buffer.resize(n_bins);
+  uint32_t *const histogram = histogram_buffer.data();
 
   // Pass 1: histogram of the top 16 key bits, and the number of NaNs when they are skipped.
-  std::fill(histogram.begin(), histogram.end(), 0U);
+  std::fill_n(histogram, n_bins, 0U);
 
   size_t n_nan = 0;
   size_t i;
@@ -193,7 +190,7 @@ template <typename Key, bool skip_nan = false> float select(std::span<const floa
   }
 
   // Pass 2: low bits of the keys in that bin, plus the largest key below it (rank k-1 when k == below).
-  std::fill(histogram.begin(), histogram.end(), 0U);
+  std::fill_n(histogram, n_bins, 0U);
 
   xsimd::batch<uint32_t> lower_max_vec(0);
   const xsimd::batch<uint32_t> bin_vec(bin);
@@ -269,24 +266,24 @@ template <typename Key, bool skip_nan = false> float select(std::span<const floa
 } // namespace radix
 } // namespace
 
-float radix_median_of(std::span<const float> values)
+float radix_median_of(std::span<const float> values, std::vector<uint32_t> &histogram)
 {
-  return radix::select<radix::SignedKey>(values);
+  return radix::select<radix::SignedKey>(values, histogram);
 }
 
-float radix_median_of_abs(std::span<const float> values)
+float radix_median_of_abs(std::span<const float> values, std::vector<uint32_t> &histogram)
 {
-  return radix::select<radix::AbsKey>(values);
+  return radix::select<radix::AbsKey>(values, histogram);
 }
 
-float radix_nanmedian_of(std::span<const float> values)
+float radix_nanmedian_of(std::span<const float> values, std::vector<uint32_t> &histogram)
 {
-  return radix::select<radix::NanLastKey, true>(values);
+  return radix::select<radix::NanLastKey, true>(values, histogram);
 }
 
-float radix_nanmedian_of_abs(std::span<const float> values)
+float radix_nanmedian_of_abs(std::span<const float> values, std::vector<uint32_t> &histogram)
 {
-  return radix::select<radix::AbsKey, true>(values);
+  return radix::select<radix::AbsKey, true>(values, histogram);
 }
 
 template <typename T> float median_of_abs(std::span<const T> values, std::vector<T> &scratch)

@@ -1,6 +1,7 @@
 #include "channel_reductions.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -134,44 +135,50 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
 
 template <typename T>
 void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
-               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
-               std::span<double> out)
+               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop, std::span<float> out)
 {
   BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
   BREIFAST_CHECK(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels),
                  "the band array holds every channel of the band");
   BREIFAST_CHECK(usable.size() >= static_cast<size_t>(band_stop), "the usable flags cover every channel of the band");
   BREIFAST_CHECK(out.size() == n_pixels, "the output holds one value per pixel");
-
-  double *const __restrict out_ptr = out.data();
-  std::fill_n(out_ptr, n_pixels, 0.);
-  size_t n_used = 0;
-  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-  {
-    if (!usable[static_cast<size_t>(i_channel)])
-    {
-      continue;
-    }
-    const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * band_stride;
-    for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
-    {
-      out_ptr[i_pixel] += static_cast<double>(channel[i_pixel]);
-    }
-    ++n_used;
-  }
+  const auto n_used = static_cast<size_t>(std::count(usable.begin() + band_start, usable.begin() + band_stop, true));
   BREIFAST_CHECK(n_used > 0, "the band has a usable channel");
-
   const double inv_n_used = 1. / static_cast<double>(n_used);
-  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+
+  // The double sums of a block of pixels stay in L1 while the channels are added, so no double plane goes through
+  // memory. Each pixel still adds 0 and then its usable channels in channel order.
+  constexpr size_t block = 1024;
+  std::array<double, block> sums;
+  float *const __restrict out_ptr = out.data();
+  for (size_t begin = 0; begin < n_pixels; begin += block)
   {
-    out_ptr[i_pixel] *= inv_n_used;
+    const size_t n_block = std::min(block, n_pixels - begin);
+    double *const __restrict sums_ptr = sums.data();
+    std::fill_n(sums_ptr, n_block, 0.);
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
+    {
+      if (!usable[static_cast<size_t>(i_channel)])
+      {
+        continue;
+      }
+      const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * band_stride + begin;
+      for (size_t i = 0; i < n_block; ++i)
+      {
+        sums_ptr[i] += static_cast<double>(channel[i]);
+      }
+    }
+    for (size_t i = 0; i < n_block; ++i)
+    {
+      out_ptr[begin + i] = static_cast<float>(sums_ptr[i] * inv_n_used);
+    }
   }
 }
 
 template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, std::int32_t,
-                               std::int32_t, std::span<double>);
+                               std::int32_t, std::span<float>);
 template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
-                                std::int32_t, std::span<double>);
+                                std::int32_t, std::span<float>);
 
 void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
                   const std::int32_t band_stop, const float inv_band_size, std::span<float> out)
@@ -247,9 +254,7 @@ void band_model_coefficients(std::span<const float> weights, std::span<const boo
 
 void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
                                std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
-                               std::span<float> out_sum3, std::span<float> out_sum4,
-                               const std::optional<VarianceAccumulators> &accumulators,
-                               std::span<float> out_band_squares)
+                               std::span<float> out_sum3, std::span<float> out_sum4, std::span<float> out_band_squares)
 {
   const size_t n_channels = nonzero_channels.size();
   BREIFAST_CHECK(holds_channels(cube.size(), cube_stride, n_channels, n_pixels), "the cube holds every channel");
@@ -262,33 +267,6 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
   std::fill(out_sum2.begin(), out_sum2.end(), 0.F);
   std::fill(out_sum3.begin(), out_sum3.end(), 0.F);
   std::fill(out_sum4.begin(), out_sum4.end(), 0.F);
-
-  // the folding into the accumulators happens in the pass of the last usable channel, when the sums are complete
-  size_t n_usable = 0;
-  size_t last_usable = n_channels;
-  for (size_t i_channel = 0; i_channel < n_channels; ++i_channel)
-  {
-    if (nonzero_channels[i_channel])
-    {
-      ++n_usable;
-      last_usable = i_channel;
-    }
-  }
-  if (accumulators.has_value())
-  {
-    BREIFAST_CHECK(accumulators->sum2.size() == n_pixels && accumulators->sum3.size() == n_pixels &&
-                       accumulators->sum4.size() == n_pixels && accumulators->counts.size() == n_pixels,
-                   "the accumulated sums and counts hold one value per pixel");
-    BREIFAST_CHECK(accumulators->max2.size() == accumulators->n_slots * n_pixels &&
-                       accumulators->max4.size() == accumulators->n_slots * n_pixels,
-                   "the maxima hold one map per slot");
-    BREIFAST_CHECK(accumulators->band_sum2.size() == n_channels * n_pixels &&
-                       accumulators->band_counts.size() == n_channels,
-                   "the band sums hold the map of every channel and the band counts one value per channel");
-  }
-  // numpy's maximum: NaN if either is NaN
-  const auto nan_max = [](const double a, const double b)
-  { return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : std::max(a, b); };
 
   const float *__restrict cube_ptr = cube.data();
   float *__restrict sum_pow2_ptr = out_sum2.data();
@@ -325,29 +303,43 @@ void spectral_variance_moments(std::span<const float> cube, const size_t cube_st
       {
         band_squares_ptr[i_pixel] = value2;
       }
-
-      if (accumulators.has_value())
-      {
-        accumulators->band_sum2[i_channel * n_pixels + i_pixel] += value2;
-        if (i_channel == last_usable)
-        {
-          accumulators->sum2[i_pixel] += sum_pow2_ptr[i_pixel];
-          accumulators->sum3[i_pixel] += sum_pow3_ptr[i_pixel];
-          accumulators->sum4[i_pixel] += sum_pow4_ptr[i_pixel];
-          accumulators->counts[i_pixel] += static_cast<std::int64_t>(n_usable);
-          for (size_t i_slot = 0; i_slot < accumulators->n_slots; ++i_slot)
-          {
-            double &max2 = accumulators->max2[i_slot * n_pixels + i_pixel];
-            double &max4 = accumulators->max4[i_slot * n_pixels + i_pixel];
-            max2 = nan_max(max2, sum_pow2_ptr[i_pixel]);
-            max4 = nan_max(max4, sum_pow4_ptr[i_pixel]);
-          }
-        }
-      }
     }
-    if (accumulators.has_value())
+  }
+}
+
+void add_variance_moments_into(std::span<const float> sum2, std::span<const float> sum3, std::span<const float> sum4,
+                               const std::int64_t n_usable, const VarianceAccumulators &accumulators,
+                               const size_t begin, const size_t end)
+{
+  const size_t n_pixels = sum2.size();
+  BREIFAST_CHECK(begin <= end && end <= n_pixels, "the pixel range lies within the plane");
+  BREIFAST_CHECK(sum3.size() == n_pixels && sum4.size() == n_pixels, "the plane's sums have the same size");
+  BREIFAST_CHECK(accumulators.sum2.size() == n_pixels && accumulators.sum3.size() == n_pixels &&
+                     accumulators.sum4.size() == n_pixels && accumulators.counts.size() == n_pixels,
+                 "the accumulated sums and counts hold one value per pixel");
+  BREIFAST_CHECK(accumulators.max2.size() == accumulators.n_slots * n_pixels &&
+                     accumulators.max4.size() == accumulators.n_slots * n_pixels,
+                 "the maxima hold one map per slot");
+  if (n_usable == 0)
+  {
+    return;
+  }
+  // numpy's maximum: NaN if either is NaN
+  const auto nan_max = [](const double a, const double b)
+  { return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : std::max(a, b); };
+
+  for (size_t i_pixel = begin; i_pixel < end; ++i_pixel)
+  {
+    accumulators.sum2[i_pixel] += sum2[i_pixel];
+    accumulators.sum3[i_pixel] += sum3[i_pixel];
+    accumulators.sum4[i_pixel] += sum4[i_pixel];
+    accumulators.counts[i_pixel] += n_usable;
+    for (size_t i_slot = 0; i_slot < accumulators.n_slots; ++i_slot)
     {
-      accumulators->band_counts[i_channel] += 1;
+      double &max2 = accumulators.max2[i_slot * n_pixels + i_pixel];
+      double &max4 = accumulators.max4[i_slot * n_pixels + i_pixel];
+      max2 = nan_max(max2, sum2[i_pixel]);
+      max4 = nan_max(max4, sum4[i_pixel]);
     }
   }
 }

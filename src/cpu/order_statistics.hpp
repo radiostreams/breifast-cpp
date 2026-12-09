@@ -6,6 +6,7 @@
  * median_of()/median_of_abs() are the nth_element versions, kept as the reference for the tests.
  */
 #pragma once
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -14,34 +15,38 @@ namespace breifast::detail::median
 /**
  * \brief Exact median of `values`, same result as median_of().
  *
- * \param values  input, left unmodified
+ * \param values     input, left unmodified
+ * \param histogram  [out] workspace, resized to 65536 bins and overwritten
  * \return the median, NaN for empty input
  */
-float radix_median_of(std::span<const float> values);
+float radix_median_of(std::span<const float> values, std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Exact median of `|values|`, same result as median_of_abs().
  *
- * \param values  input, left unmodified
+ * \param values     input, left unmodified
+ * \param histogram  [out] workspace, resized to 65536 bins and overwritten
  * \return the median of the absolute values, NaN for empty input
  */
-float radix_median_of_abs(std::span<const float> values);
+float radix_median_of_abs(std::span<const float> values, std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Exact median of the values that are not NaN, as np.nanmedian.
  *
- * \param values  input, left unmodified
+ * \param values     input, left unmodified
+ * \param histogram  [out] workspace, resized to 65536 bins and overwritten
  * \return the median, NaN for empty input or when all values are NaN
  */
-float radix_nanmedian_of(std::span<const float> values);
+float radix_nanmedian_of(std::span<const float> values, std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Exact median of `|values|` over the values that are not NaN, as np.nanmedian(np.abs(values)).
  *
- * \param values  input, left unmodified
+ * \param values     input, left unmodified
+ * \param histogram  [out] workspace, resized to 65536 bins and overwritten
  * \return the median of the absolute values, NaN for empty input or when all values are NaN
  */
-float radix_nanmedian_of_abs(std::span<const float> values);
+float radix_nanmedian_of_abs(std::span<const float> values, std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Reference median of `|values|`: copies `|values|` into `scratch`, then std::nth_element.
