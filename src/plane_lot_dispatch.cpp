@@ -203,14 +203,15 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   {
     // make_noise_map(method='std'): pixels below the map's own median are raised to it.
     const auto &rms = compute_rms_noise_map(scratch, plane, config.boxsize);
-    rms_floor = detail::median::radix_median_of({rms.data(), rms.size()});
+    rms_floor = detail::median::radix_median_of({rms.data(), rms.size()}, scratch.radix_histogram);
     plane_lot::detail::combine_noise_map_rms({rms.data(), rms.size()}, rms_floor, noise_terms, noise_map_span);
   }
   else
   {
     plane_lot::detail::combine_noise_map_constant(noise_global_mad(), noise_terms, noise_map_span);
   }
-  const float median_noise = detail::median::radix_median_of({noise_map.data(), noise_map.size()});
+  const float median_noise =
+      detail::median::radix_median_of({noise_map.data(), noise_map.size()}, scratch.radix_histogram);
   return {median_noise, rms_floor};
 }
 
@@ -277,7 +278,8 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
                                                          beam_kernel_halfsize, adjacent_noise);
   }
 
-  const auto donut = plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, radius);
+  const auto donut = plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, radius, scratch.donut,
+                                                          scratch.radix_histogram);
   const auto rms = donut.stddev;
   const auto lmad = donut.lmad;
 
@@ -329,7 +331,8 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
   {
     if (!global_mad_cache)
     {
-      global_mad_cache = detail::median::radix_median_of_abs({plane.data(), plane.size()}) * 1.4826F;
+      global_mad_cache =
+          detail::median::radix_median_of_abs({plane.data(), plane.size()}, scratch.radix_histogram) * 1.4826F;
     }
     return *global_mad_cache;
   };
@@ -516,12 +519,12 @@ std::span<const T> band_span(const T *data, std::ptrdiff_t band_stride, std::int
  * \param sumww    sum of their weights
  * \param plane    [out] `[n_pixels]` the slice's image
  * \param mask     [out] `[n_pixels]` the accept mask
- * \param scratch  [out] `[n_pixels]` workspace for the band mean
+ * \param mean     [out] `[n_pixels]` workspace for the mean image of a multi-band slice
  * \return false when the slice is skipped
  */
 bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
                  std::span<const bool> usable, std::int32_t n_used, float sumww, std::span<float> plane,
-                 std::span<bool> mask, std::span<double> scratch)
+                 std::span<bool> mask, std::span<float> mean)
 {
   const size_t n_pixels = plane.size();
   const bool single = slice.stop - slice.start == 1;
@@ -544,16 +547,18 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
   {
     return false;
   }
-  if (config.subtract_mean)
+  if (config.subtract_mean && single)
+  {
+    // the mean of one channel is that channel
+    plane_lot::detail::subtract_into({in.mean_image.plane(slice.start), n_pixels}, plane);
+    std::copy_n(plane.data(), n_pixels, channel);
+  }
+  else if (config.subtract_mean)
   {
     plane_lot::detail::band_mean<float>(
         band_span(in.mean_image.data, in.mean_image.band_stride, config.nfreq, n_pixels), in.mean_image.band_stride,
-        usable, n_pixels, slice.start, slice.stop, scratch);
-    plane_lot::detail::subtract_into(scratch, plane);
-    if (single)
-    {
-      std::copy_n(plane.data(), n_pixels, channel);
-    }
+        usable, n_pixels, slice.start, slice.stop, mean);
+    plane_lot::detail::subtract_into(mean, plane);
   }
   return true;
 }
@@ -613,14 +618,15 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
   }
 
   SpectronNoise noise;
-  noise.global_mad = detail::median::radix_nanmedian_of_abs({plane.data(), n_pixels}) * 1.4826F;
+  noise.global_mad =
+      detail::median::radix_nanmedian_of_abs({plane.data(), n_pixels}, scratch.radix_histogram) * 1.4826F;
   auto &noise_map = scratch.noise_map;
   noise_map.resize(plane.shape());
   const std::span<float> noise_map_span(noise_map.data(), n_pixels);
   if (config.noise_estimator == SpectronConfig::NoiseEstimator::rms)
   {
     const auto &rms = compute_rms_noise_map(scratch, plane, config.boxsize);
-    noise.rms_floor = detail::median::radix_median_of({rms.data(), rms.size()});
+    noise.rms_floor = detail::median::radix_median_of({rms.data(), rms.size()}, scratch.radix_histogram);
     plane_lot::detail::combine_noise_map_rms({rms.data(), rms.size()}, noise.rms_floor, terms, noise_map_span, sums);
   }
   else
@@ -634,7 +640,7 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
     plane_lot::detail::add_into(sums->band_iv, {in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels, n_pixels});
   }
 
-  noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels});
+  noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels}, scratch.radix_histogram);
   return noise;
 }
 
@@ -645,7 +651,7 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
  * keeps the pixels with `|snr| >= threshold`.
  *
  * \param scratch       [in,out] `plane` and `noise_map` are read, `image_mask` is refined, `snr` is written;
- *                      `band_mean`, `snr_cutoff` and `flux_cutoff` are working buffers
+ *                      `snr_cutoff` and `flux_cutoff` are working buffers
  * \param config        the run's settings
  * \param in            the plane's inputs, providing the cutoff maps
  * \param slice         the band slice
@@ -662,18 +668,21 @@ common::SnrFilterSummary spectron_snr_stage(ProcessBandScratch &scratch, const S
 {
   const size_t n_pixels = scratch.plane.size();
 
-  // a cutoff map averaged over the usable bands of the slice, rounded to float; empty without the map
+  // a cutoff map averaged over the usable bands of the slice, rounded to float; empty without the map. A single-band
+  // slice reads its channel: the mean of one channel is that channel.
   const auto cutoff_plane = [&](const BandArray<float> &cutoff, std::vector<float> &out) -> std::span<const float>
   {
     if (!cutoff)
     {
       return {};
     }
-    scratch.band_mean.resize(n_pixels);
+    if (slice.stop - slice.start == 1)
+    {
+      return {cutoff.plane(slice.start), n_pixels};
+    }
+    out.resize(n_pixels);
     plane_lot::detail::band_mean<float>(band_span(cutoff.data, cutoff.band_stride, config.nfreq, n_pixels),
-                                        cutoff.band_stride, usable, n_pixels, slice.start, slice.stop,
-                                        scratch.band_mean);
-    out.assign(scratch.band_mean.begin(), scratch.band_mean.end());
+                                        cutoff.band_stride, usable, n_pixels, slice.start, slice.stop, out);
     return out;
   };
   const auto snr_cutoff = cutoff_plane(in.snr_cutoff, scratch.snr_cutoff);
@@ -836,7 +845,7 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
   const auto stamp =
       plane_stamp(scratch.stamp, scratch.plane, static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius);
   plane_lot::detail::stamp_zero_inner_box(stamp, radius, config.inner_boxsize);
-  kept.donut = plane_lot::detail::stamp_donut_stats(stamp, radius);
+  kept.donut = plane_lot::detail::stamp_donut_stats(stamp, radius, scratch.donut, scratch.radix_histogram);
 
   const float peak_flux = scratch.plane(y, x);
   if (config.min_sigma_rms != 0. && kept.donut.stddev != 0. &&
@@ -1153,9 +1162,9 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   const size_t n_pixels = n_y * n_x;
   scratch.plane.resize({n_y, n_x});
   scratch.image_mask.resize({n_y, n_x});
-  scratch.band_mean.resize(n_pixels);
+  scratch.mean_image.resize(n_pixels);
   if (!slice_image(config, in, slice, usable, n_used, sumww, {scratch.plane.data(), n_pixels},
-                   {scratch.image_mask.data(), n_pixels}, scratch.band_mean))
+                   {scratch.image_mask.data(), n_pixels}, scratch.mean_image))
   {
     return;
   }

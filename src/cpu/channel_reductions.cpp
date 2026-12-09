@@ -1,6 +1,7 @@
 #include "channel_reductions.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -134,44 +135,50 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
 
 template <typename T>
 void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
-               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
-               std::span<double> out)
+               const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop, std::span<float> out)
 {
   BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
   BREIFAST_CHECK(holds_channels(band_array.size(), band_stride, static_cast<size_t>(band_stop), n_pixels),
                  "the band array holds every channel of the band");
   BREIFAST_CHECK(usable.size() >= static_cast<size_t>(band_stop), "the usable flags cover every channel of the band");
   BREIFAST_CHECK(out.size() == n_pixels, "the output holds one value per pixel");
-
-  double *const __restrict out_ptr = out.data();
-  std::fill_n(out_ptr, n_pixels, 0.);
-  size_t n_used = 0;
-  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-  {
-    if (!usable[static_cast<size_t>(i_channel)])
-    {
-      continue;
-    }
-    const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * band_stride;
-    for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
-    {
-      out_ptr[i_pixel] += static_cast<double>(channel[i_pixel]);
-    }
-    ++n_used;
-  }
+  const auto n_used = static_cast<size_t>(std::count(usable.begin() + band_start, usable.begin() + band_stop, true));
   BREIFAST_CHECK(n_used > 0, "the band has a usable channel");
-
   const double inv_n_used = 1. / static_cast<double>(n_used);
-  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
+
+  // The double sums of a block of pixels stay in L1 while the channels are added, so no double plane goes through
+  // memory. Each pixel still adds 0 and then its usable channels in channel order.
+  constexpr size_t block = 1024;
+  std::array<double, block> sums;
+  float *const __restrict out_ptr = out.data();
+  for (size_t begin = 0; begin < n_pixels; begin += block)
   {
-    out_ptr[i_pixel] *= inv_n_used;
+    const size_t n_block = std::min(block, n_pixels - begin);
+    double *const __restrict sums_ptr = sums.data();
+    std::fill_n(sums_ptr, n_block, 0.);
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
+    {
+      if (!usable[static_cast<size_t>(i_channel)])
+      {
+        continue;
+      }
+      const T *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * band_stride + begin;
+      for (size_t i = 0; i < n_block; ++i)
+      {
+        sums_ptr[i] += static_cast<double>(channel[i]);
+      }
+    }
+    for (size_t i = 0; i < n_block; ++i)
+    {
+      out_ptr[begin + i] = static_cast<float>(sums_ptr[i] * inv_n_used);
+    }
   }
 }
 
 template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, std::int32_t,
-                               std::int32_t, std::span<double>);
+                               std::int32_t, std::span<float>);
 template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
-                                std::int32_t, std::span<double>);
+                                std::int32_t, std::span<float>);
 
 void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
                   const std::int32_t band_stop, const float inv_band_size, std::span<float> out)

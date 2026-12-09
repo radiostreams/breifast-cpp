@@ -495,13 +495,14 @@ struct ProcessBandScratch
   std::array<std::vector<std::int64_t>, 3> histograms;
   xt::xtensor<float, 2> windows_sums;
   xt::xtensor<float, 2> plane;
-  std::vector<float> median_scratch;
+  std::vector<float> donut;                   ///< a detection's nonzero stamp pixels, workspace of stamp_donut_stats()
+  std::vector<std::uint32_t> radix_histogram; ///< workspace of the radix medians
   xt::xtensor<bool, 2> image_mask;
   xt::xtensor<float, 2> noise_map;
   xt::xtensor<float, 2> stamp;
   xt::xtensor<float, 2> beam_stamp;
   islands::IslandLabels islands;
-  std::vector<double> band_mean;              ///< band means of the spectron path: mean image, cutoff maps
+  std::vector<float> mean_image;              ///< a spectron slice's mean image, averaged over its usable bands
   std::vector<float> snr_cutoff;              ///< a spectron slice's SNR cutoff map, averaged over its usable bands
   std::vector<float> flux_cutoff;             ///< a spectron slice's flux cutoff map, averaged over its usable bands
   xt::xtensor<bool, 2> nominal_mask;          ///< a spectron slice's pixels above the nominal threshold

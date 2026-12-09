@@ -57,8 +57,8 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
 /**
  * \brief Mean over the usable channels of `[band_start, band_stop)` of a `[n_channels, n_pixels]` array.
  *
- * Adds the channels in order into `out`, in double, then multiplies by 1 / number of usable channels. Writes `out`
- * completely. Instantiated for float and double.
+ * Adds the channels in order, in double, multiplies by 1 / number of usable channels, then rounds to float. Writes
+ * `out` completely. Instantiated for float and double.
  *
  * \param band_array  `[n_channels, n_pixels]` values, channel major
  * \param band_stride elements between two channels of `band_array` (0 for one plane shared by all channels)
@@ -71,7 +71,7 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
 template <typename T>
 void band_mean(std::span<const T> band_array, const size_t band_stride, std::span<const bool> usable,
                const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
-               std::span<double> out);
+               std::span<float> out);
 
 /**
  * \brief Mean of the channels `[band_start, band_stop)` of a `[n_channels, n_pixels]` array, in float.

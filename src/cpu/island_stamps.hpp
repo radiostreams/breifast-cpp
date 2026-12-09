@@ -60,14 +60,17 @@ struct DonutStats
 /**
  * \brief Standard deviation and median absolute value of the nonzero pixels of a stamp.
  *
- * The nonzero pixels are the donut around an island once its inner box is zeroed. Computed with the xtensor
- * expressions the detection loop used.
+ * The nonzero pixels are the donut around an island once its inner box is zeroed. Gives the floats of the xtensor
+ * expressions the detection loop used (xt::stddev, xt::median), in one pass over the stamp and a radix median.
  *
- * \param stamp   `[2 * radius + 1, 2 * radius + 1]` values, row major
- * \param radius  stamp half-width
+ * \param stamp      `[2 * radius + 1, 2 * radius + 1]` values, row major
+ * \param radius     stamp half-width
+ * \param donut      [out] workspace, resized to the stamp size and overwritten with the nonzero pixels
+ * \param histogram  [out] workspace of the radix median
  * \return the spread of the nonzero pixels
  */
-DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius);
+DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
+                             std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Reduced chi2 of a stamp against the beam kernel, over the nonzero stamp pixels.

@@ -131,12 +131,12 @@ void add_into(std::span<const double> values, std::span<double> accumulator)
   }
 }
 
-void subtract_into(std::span<const double> values, std::span<float> out)
+void subtract_into(std::span<const float> values, std::span<float> out)
 {
   BREIFAST_CHECK(values.size() == out.size(), "the values and the output have the same size");
   for (size_t i = 0; i < values.size(); ++i)
   {
-    out[i] -= static_cast<float>(values[i]);
+    out[i] -= values[i];
   }
 }
 

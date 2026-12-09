@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
@@ -11,6 +12,7 @@
 #include <xtensor/views/xview.hpp>
 
 #include "common/check.hpp"
+#include "order_statistics.hpp"
 
 namespace breifast::plane_lot::detail
 {
@@ -73,16 +75,42 @@ float stamp_abs_extreme(std::span<const float> stamp)
   return std::max(std::abs(lowest), std::abs(highest));
 }
 
-DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius)
+DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
+                             std::vector<std::uint32_t> &histogram)
 {
   BREIFAST_CHECK(radius >= 0, "the radius is not negative");
   const size_t size = static_cast<size_t>(2 * radius + 1);
   BREIFAST_CHECK(stamp.size() == size * size, "the stamp holds (2 radius + 1)^2 values");
 
-  const auto sub_image = xt::adapt(stamp.data(), stamp.size(), xt::no_ownership(), std::array<size_t, 2>{size, size});
-  const auto donut = xt::filter(sub_image, xt::not_equal(sub_image, 0.F));
-  const auto rms = donut.size() == 0 ? 0.F : xt::stddev(donut)();
-  const auto lmad = donut.size() == 0 ? 0.F : xt::median(xt::abs(donut)) * 1.4826F;
+  // The nonzero pixels, and their float sum in raster order, as xt::sum adds them: adding a zero leaves a float sum
+  // unchanged.
+  donut.resize(stamp.size());
+  float *const donut_data = donut.data();
+  size_t n_donut = 0;
+  float sum = 0.F;
+  for (const float value : stamp)
+  {
+    donut_data[n_donut] = value;
+    n_donut += value != 0.F ? 1 : 0;
+    sum += value;
+  }
+  if (n_donut == 0)
+  {
+    return {0., 0.F};
+  }
+  const std::span<const float> nonzero(donut_data, n_donut);
+
+  // xt::stddev: the float sum divided by the count in double, then the double mean of the squared deviations
+  const auto count = static_cast<double>(n_donut);
+  const double mean = static_cast<double>(sum) / count;
+  double sum_squares = 0.;
+  for (const float value : nonzero)
+  {
+    const double deviation = static_cast<double>(value) - mean;
+    sum_squares += deviation * deviation;
+  }
+  const double rms = std::sqrt(sum_squares / count);
+  const float lmad = breifast::detail::median::radix_median_of_abs(nonzero, histogram) * 1.4826F;
   return {rms, lmad};
 }
 
