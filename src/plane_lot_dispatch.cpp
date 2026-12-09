@@ -564,6 +564,26 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
 }
 
 /**
+ * \brief Calls `add(begin, end)` on every chunk of the pixels, each under its own lock.
+ *
+ * The pixels `[0, n_pixels)` are cut into `locks.size()` chunks; chunk i is added to under `locks[i]`, so that planes
+ * adding at the same time work on different chunks.
+ *
+ * \param locks     one lock per chunk; a single lock adds every pixel at once
+ * \param n_pixels  number of pixels
+ * \param add       `add(begin, end)` adds pixels `[begin, end)`; chunk 0 starts at `begin == 0`
+ */
+template <typename Add> void add_by_chunks(std::span<std::mutex> locks, const size_t n_pixels, Add add)
+{
+  const size_t n_chunks = locks.size();
+  for (size_t chunk = 0; chunk < n_chunks; ++chunk)
+  {
+    const std::lock_guard<std::mutex> guard(locks[chunk]);
+    add(chunk * n_pixels / n_chunks, (chunk + 1) * n_pixels / n_chunks);
+  }
+}
+
+/**
  * \brief The base noise and the median of a spectron slice's noise map.
  */
 struct SpectronNoise
@@ -636,8 +656,13 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
 
   if (sums && in.pb_ivar != nullptr)
   {
-    const std::lock_guard<std::mutex> guard(*in.pb_ivar_lock);
-    plane_lot::detail::add_into(sums->band_iv, {in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels, n_pixels});
+    double *const channel_ivar = in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels;
+    add_by_chunks(in.pb_ivar_locks, n_pixels,
+                  [&](size_t begin, size_t end)
+                  {
+                    plane_lot::detail::add_into(sums->band_iv.subspan(begin, end - begin),
+                                                {channel_ivar + begin, end - begin});
+                  });
   }
 
   noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels}, scratch.radix_histogram);
@@ -1223,13 +1248,13 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
 }
 
 /**
- * \brief The spectral-variance moments of the plane, folded into the run's accumulators when the caller gives them.
+ * \brief The spectral-variance moments of the plane, added into the run's accumulators when the caller gives them.
  *
  * \param config    the run's settings
  * \param in        the plane's inputs, providing the cube and the accumulators
  * \param usable    one flag per channel
  * \param n_pixels  number of pixels per channel
- * \param out       [in,out] the plane's result; the moments are written, or folded and cleared
+ * \param out       [in,out] the plane's result; the moments are written, or added and cleared
  */
 void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &in, std::span<const bool> usable,
                        size_t n_pixels, SpectronPlaneResult &out)
@@ -1245,9 +1270,12 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
     out.has_variance = true;
     out.pb_var.resize(static_cast<size_t>(config.nfreq) * n_pixels);
     plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt,
-                                                 std::nullopt, out.pb_var);
+                                                 out.pb_var);
     return;
   }
+  // the plane's own moments, before taking any lock
+  plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt);
+
   const auto &run = *in.accumulate;
   const auto n_slots = static_cast<size_t>(run.nslots);
   const plane_lot::detail::VarianceAccumulators accumulators{
@@ -1258,18 +1286,35 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
       .max2 = {run.spvar_max, n_slots * n_pixels},
       .max4 = {run.spkurt_max, n_slots * n_pixels},
       .n_slots = n_slots,
-      .band_sum2 = {run.pb_var_sum, static_cast<size_t>(config.nfreq) * n_pixels},
-      .band_counts = {run.pb_var_counts, static_cast<size_t>(config.nfreq)}};
-  {
-    const std::lock_guard<std::mutex> guard(*run.lock);
-    plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt,
-                                                 accumulators);
-    if (!out.inv_var.empty())
-    {
-      plane_lot::detail::add_into(out.inv_var, {run.spinvvar_sum, n_pixels});
-      plane_lot::detail::add_into(out.model_excess, {run.spmodel_sum, n_pixels});
-    }
-  }
+  };
+  add_by_chunks(run.locks, n_pixels,
+                [&](size_t begin, size_t end)
+                {
+                  const size_t n = end - begin;
+                  for (std::int32_t b = 0; b < config.nfreq; ++b)
+                  {
+                    const auto channel = static_cast<size_t>(b);
+                    if (usable[channel])
+                    {
+                      plane_lot::detail::add_squares_into(cube.subspan(channel * stride + begin, n),
+                                                          {run.pb_var_sum + channel * n_pixels + begin, n});
+                      if (begin == 0)
+                      {
+                        // every plane counts under the lock of chunk 0
+                        run.pb_var_counts[channel] += 1;
+                      }
+                    }
+                  }
+                  plane_lot::detail::add_variance_moments_into(out.spvar, out.spskew, out.spkurt, out.counts,
+                                                               accumulators, begin, end);
+                  if (!out.inv_var.empty())
+                  {
+                    plane_lot::detail::add_into(std::span<const double>(out.inv_var).subspan(begin, n),
+                                                {run.spinvvar_sum + begin, n});
+                    plane_lot::detail::add_into(std::span<const double>(out.model_excess).subspan(begin, n),
+                                                {run.spmodel_sum + begin, n});
+                  }
+                });
   out.spvar = {};
   out.spskew = {};
   out.spkurt = {};
@@ -1319,8 +1364,10 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
 {
   std::vector<SpectronPlaneResult> results(lot.planes.size());
   errors.assign(lot.planes.size(), nullptr);
-  std::mutex pb_ivar_lock;
-  std::mutex accumulate_lock;
+  // one lock per chunk of the pixels of the accumulators
+  constexpr size_t n_chunks = 256;
+  std::vector<std::mutex> pb_ivar_locks(n_chunks);
+  std::vector<std::mutex> accumulate_locks(n_chunks);
 
   const auto process_one = [&](size_t index)
   {
@@ -1333,11 +1380,11 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
     in.bpa = std::move(plane.bpa);
     if (in.pb_ivar)
     {
-      in.pb_ivar_lock = &pb_ivar_lock;
+      in.pb_ivar_locks = pb_ivar_locks;
     }
     if (in.accumulate)
     {
-      in.accumulate->lock = &accumulate_lock;
+      in.accumulate->locks = accumulate_locks;
     }
     in.cube = plane.cube;
     in.cube_band_stride = plane.cube_band_stride;

@@ -90,6 +90,14 @@ void linear_polarized_intensity(std::span<const float> q, std::span<const float>
 void add_into(std::span<const double> values, std::span<double> accumulator);
 
 /**
+ * \brief `accumulator += values * values`, value by value; the square is a float, added in double.
+ *
+ * \param values       the values to square
+ * \param accumulator  [in,out] the sums, as many as `values`
+ */
+void add_squares_into(std::span<const float> values, std::span<double> accumulator);
+
+/**
  * \brief `out -= values`, value by value.
  *
  * \param values  the values to subtract

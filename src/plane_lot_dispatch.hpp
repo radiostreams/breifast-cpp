@@ -20,6 +20,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -376,7 +377,7 @@ struct SpectronPlaneInputs
 
   // accumulator for the per-band inverse thermal variance (pb_ivar_sum[stokes]), shared between planes
   double *pb_ivar = nullptr;
-  std::mutex *pb_ivar_lock = nullptr;
+  std::span<std::mutex> pb_ivar_locks; ///< one lock per chunk of the pixels of pb_ivar
 
   /**
    * \brief procres' spectral-variance accumulators, folded here so that procres' main thread does not have to.
@@ -393,7 +394,7 @@ struct SpectronPlaneInputs
     std::int32_t nslots = 0;
     double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx)
     int64_t *pb_var_counts = nullptr; ///< (nfreq)
-    std::mutex *lock = nullptr;
+    std::span<std::mutex> locks;      ///< one lock per chunk of the pixels; chunk 0's also guards pb_var_counts
   };
   std::optional<Accumulators> accumulate;
 };

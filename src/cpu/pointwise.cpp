@@ -131,6 +131,15 @@ void add_into(std::span<const double> values, std::span<double> accumulator)
   }
 }
 
+void add_squares_into(std::span<const float> values, std::span<double> accumulator)
+{
+  BREIFAST_CHECK(values.size() == accumulator.size(), "the values and the accumulator have the same size");
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    accumulator[i] += values[i] * values[i];
+  }
+}
+
 void subtract_into(std::span<const float> values, std::span<float> out)
 {
   BREIFAST_CHECK(values.size() == out.size(), "the values and the output have the same size");

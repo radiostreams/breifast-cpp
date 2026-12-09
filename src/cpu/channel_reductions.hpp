@@ -1,7 +1,6 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
 namespace breifast::plane_lot::detail
@@ -129,7 +128,7 @@ void band_model_coefficients(std::span<const float> weights, std::span<const boo
                              std::int32_t band_stop, std::span<double> out);
 
 /**
- * \brief The run's spectral-variance accumulators, which spectral_variance_moments adds a plane into.
+ * \brief The run's spectral-variance accumulators, which add_variance_moments_into adds a plane into.
  */
 struct VarianceAccumulators
 {
@@ -137,8 +136,6 @@ struct VarianceAccumulators
   std::span<std::int64_t> counts;      ///< [in,out] [n_pixels] += number of usable channels
   std::span<double> max2, max4;        ///< [in,out] [n_slots, n_pixels] max with the plane's sums of v^2 and v^4
   size_t n_slots = 0;                  ///< number of slots of max2 and max4
-  std::span<double> band_sum2;         ///< [in,out] [n_channels, n_pixels] += v^2 of each usable channel
-  std::span<std::int64_t> band_counts; ///< [in,out] [n_channels] += 1 for each usable channel
 };
 
 /**
@@ -155,13 +152,29 @@ struct VarianceAccumulators
  * \param out_sum2          [out] `[n_pixels]` sums of the squares
  * \param out_sum3          [out] `[n_pixels]` sums of the cubes
  * \param out_sum4          [out] `[n_pixels]` sums of the fourth powers
- * \param accumulators      [in,out] the run's accumulators to add the plane into (spectron), or nullopt
  * \param out_band_squares  [out] `[n_channels, n_pixels]` v^2 of every channel, the skipped ones included (they are
  *                          then read for it), or empty to skip
  */
 void spectral_variance_moments(std::span<const float> cube, const size_t cube_stride,
                                std::span<const bool> nonzero_channels, size_t n_pixels, std::span<float> out_sum2,
                                std::span<float> out_sum3, std::span<float> out_sum4,
-                               const std::optional<VarianceAccumulators> &accumulators = std::nullopt,
                                std::span<float> out_band_squares = {});
+
+/**
+ * \brief Adds a plane's moment sums into the run's sums, counts and maxima.
+ *
+ * `sum_k += plane_sum_k`, `counts += n_usable`, and in every slot `max2 = nanmax(max2, plane_sum2)`,
+ * `max4 = nanmax(max4, plane_sum4)`. Only pixels `[begin, end)` are added. Does nothing when `n_usable` is 0.
+ *
+ * \param sum2          `[n_pixels]` the plane's sums of the squares, from spectral_variance_moments()
+ * \param sum3          `[n_pixels]` the plane's sums of the cubes
+ * \param sum4          `[n_pixels]` the plane's sums of the fourth powers
+ * \param n_usable      number of usable channels of the plane
+ * \param accumulators  [in,out] the run's accumulators
+ * \param begin         first pixel to add
+ * \param end           one past the last pixel to add, at most `n_pixels`
+ */
+void add_variance_moments_into(std::span<const float> sum2, std::span<const float> sum3, std::span<const float> sum4,
+                               std::int64_t n_usable, const VarianceAccumulators &accumulators, size_t begin,
+                               size_t end);
 } // namespace breifast::plane_lot::detail
