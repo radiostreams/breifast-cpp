@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cpu/pointwise.hpp"
+#include "cpu/scalar_reductions.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_test_utils.hpp"
 
@@ -96,4 +97,45 @@ TEST_CASE("gpu_linear_polarized_intensity gives the CPU floats", "[gpu][spectron
       CHECK(same_float(out[i], expected[i]));
     }
   }
+}
+
+TEST_CASE("gpu_any_finite_per_channel gives the CPU's any_finite of each channel", "[gpu][spectron][usable]")
+{
+  // 37 x 29 pixels per channel, channels 41 floats apart: the padding holds finite values, which must not count
+  const std::size_t n_pixels = 37 * 29;
+  const std::size_t stride = n_pixels + 41;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::int32_t n_channels = 7;
+  std::vector<float> cube(n_channels * stride, 1.F);
+  const auto channel = [&](std::int32_t c) { return cube.begin() + static_cast<std::ptrdiff_t>(c * stride); };
+  // 0: normal values; 1: all NaN; 2: NaN and infinities; 3: NaN but a finite last pixel; 4: zeros;
+  // 5: NaN but a finite pixel in the middle of a block; 6: NaN but a subnormal first pixel
+  std::fill(channel(1), channel(1) + n_pixels, nan);
+  for (std::size_t i = 0; i < n_pixels; ++i)
+  {
+    channel(2)[static_cast<std::ptrdiff_t>(i)] = i % 3 == 0 ? nan : (i % 3 == 1 ? inf : -inf);
+  }
+  std::fill(channel(3), channel(3) + n_pixels, nan);
+  channel(3)[n_pixels - 1] = -2.F;
+  std::fill(channel(4), channel(4) + n_pixels, 0.F);
+  std::fill(channel(5), channel(5) + n_pixels, nan);
+  channel(5)[300] = 5.F;
+  std::fill(channel(6), channel(6) + n_pixels, nan);
+  channel(6)[0] = std::numeric_limits<float>::denorm_min();
+
+  const Stream stream;
+  const auto device_cube = upload(cube);
+  // flags left over from an earlier call, which the call must clear
+  auto device_flags = upload(std::vector<int>(n_channels, 7));
+  breifast::gpu::gpu_any_finite_per_channel(device_cube, stride, n_pixels, n_channels, device_flags, stream);
+  const auto flags = download(device_flags, stream);
+
+  for (std::int32_t c = 0; c < n_channels; ++c)
+  {
+    INFO("channel " << c);
+    const bool expected = breifast::plane_lot::detail::any_finite({&*channel(c), n_pixels});
+    CHECK((flags[static_cast<std::size_t>(c)] != 0) == expected);
+  }
+  CHECK(flags == std::vector<int>{1, 0, 0, 1, 1, 1, 1});
 }

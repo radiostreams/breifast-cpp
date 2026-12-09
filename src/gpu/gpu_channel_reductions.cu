@@ -142,6 +142,20 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
   }
 }
 
+__global__ void any_finite_per_channel_kernel(const float *cube, size_t channel_stride, size_t n_pixels,
+                                              std::int32_t n_channels, int *out_flags)
+{
+  const auto i_pixel = global_index();
+  for (std::int32_t i_channel = 0; i_channel < n_channels; ++i_channel)
+  {
+    const bool finite = i_pixel < n_pixels && isfinite(cube[i_channel * channel_stride + i_pixel]);
+    if (__syncthreads_or(finite) && threadIdx.x == 0)
+    {
+      atomicOr(&out_flags[i_channel], 1);
+    }
+  }
+}
+
 __global__ void linear_polarized_intensity_kernel(const float *q, const float *u, float *out, size_t n_values)
 {
   const auto i = global_index();
@@ -179,6 +193,14 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,
                      out_sum4, n_pixels, n_channels);
+}
+
+void gpu_any_finite_per_channel(const float *cube, size_t channel_stride, size_t n_pixels, std::int32_t n_channels,
+                                int *out_flags, cudaStream_t stream)
+{
+  CHECK_GPU(cudaMemsetAsync(out_flags, 0, static_cast<size_t>(n_channels) * sizeof(int), stream));
+  launch_per_element(any_finite_per_channel_kernel, n_pixels, stream, cube, channel_stride, n_pixels, n_channels,
+                     out_flags);
 }
 
 void gpu_linear_polarized_intensity(const float *q, const float *u, float *out, size_t n_values, cudaStream_t stream)

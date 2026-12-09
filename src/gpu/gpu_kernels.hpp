@@ -186,6 +186,21 @@ void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channe
                                    cudaStream_t stream = nullptr);
 
 /**
+ * \brief Whether each channel holds a finite value: the GPU any_finite, once per channel.
+ *
+ * Device pointers. The flags are zeroed, then set on the stream; the call returns before the work finishes.
+ *
+ * \param cube            `[n_channels]` channels of `n_pixels` floats, `channel_stride` floats apart.
+ * \param channel_stride  Floats between the starts of two channels, at least `n_pixels`.
+ * \param n_pixels        Pixels of one channel, positive.
+ * \param n_channels      Number of channels, positive.
+ * \param out_flags       [out] `[n_channels]` ints, nonzero for a channel with a finite value.
+ * \param stream          Stream the work is enqueued on.
+ */
+void gpu_any_finite_per_channel(const float *cube, size_t channel_stride, size_t n_pixels, std::int32_t n_channels,
+                                int *out_flags, cudaStream_t stream = nullptr);
+
+/**
  * \brief Linearly polarized intensity (Stokes P): `out[i] = sqrt(q[i]^2 + u[i]^2)`, the GPU linear_polarized_intensity.
  *
  * Computed as `sqrt(fma(q, q, u * u))`, the FMA g++ makes of the CPU expression, so that both give the same float.
