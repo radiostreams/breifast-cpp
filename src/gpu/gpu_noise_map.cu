@@ -35,11 +35,28 @@ __device__ inline std::int32_t max_of(std::int32_t i, std::int32_t window_size, 
 constexpr std::int32_t tile_warps = 8;
 
 /**
- * \brief Step 1 of a part of the RMS map: the 2D prefix of plane^2 inside each 32 x 32 tile of the part's region, into
- * part_prefix.
+ * \brief The arrays of one 2D prefix of a part, of plane^2 (double) or of the count of finite pixels (std::int32_t).
+ *
+ * tile_prefix writes the prefix inside each tile, its last columns and its totals; part_carries the carries from the
+ * tiles before; box_rms reads the prefix and the carries.
+ */
+template <typename T> struct PrefixArrays
+{
+  T *part_prefix; ///< region_rows x region_cols, row-major: the prefix inside each 32 x 32 tile
+  T *above;       ///< tiles_y x region_cols: the carries from the tiles above
+  T *left;        ///< tiles_x x region_rows: the carries from the tiles to the left
+  T *corner;      ///< tiles_y x tiles_x: the carries from the tiles above and to the left
+  T *last_cols;   ///< tiles_x x region_rows: each tile's last column
+  T *tile_totals; ///< tiles_y x tiles_x: each tile's total
+};
+
+/**
+ * \brief Step 1 of a part of the RMS map: the 2D prefixes of plane^2 and of the count of finite pixels inside each
+ * 32 x 32 tile of the part's region, into their part_prefix. Non-finite pixels count 0 in both.
  *
  * A block of 32 x tile_warps threads takes one tile: it loads it coalesced, scans its rows then its columns in shared
- * memory, and writes it back coalesced. Launch with a grid of tiles_x x tiles_y blocks of dim3(32, tile_warps).
+ * memory, the squares and the counts one after the other, and writes them back coalesced. Launch with a grid of
+ * tiles_x x tiles_y blocks of dim3(32, tile_warps).
  *
  * \param plane        the image, row-major
  * \param n_cols       number of columns of the image
@@ -47,15 +64,16 @@ constexpr std::int32_t tile_warps = 8;
  * \param region_x0    first column of the part's region, in image coordinates
  * \param region_rows  rows of the part's region, already clipped to the image
  * \param region_cols  columns of the part's region, already clipped to the image
- * \param part_prefix  [out] region_rows x region_cols, row-major
- * \param last_cols    [out] tiles_x x region_rows: each tile's last column
- * \param tile_totals  [out] tiles_y x tiles_x: each tile's total
+ * \param squares      [out] part_prefix, last_cols and tile_totals of plane^2
+ * \param counts       [out] part_prefix, last_cols and tile_totals of the count of finite pixels
+ * \param any_non_finite [in,out] set to 1 when the tile has a non-finite pixel
  */
 __global__ void tile_prefix(const float *plane, std::int32_t n_cols, std::int32_t region_y0, std::int32_t region_x0,
-                            std::int32_t region_rows, std::int32_t region_cols, double *part_prefix, double *last_cols,
-                            double *tile_totals)
+                            std::int32_t region_rows, std::int32_t region_cols, const PrefixArrays<double> squares,
+                            const PrefixArrays<std::int32_t> counts, int *any_non_finite)
 {
   __shared__ double tile[32][33]; // padding to avoid bank sharing issues
+  __shared__ std::int32_t count_tile[32][33];
 
   const auto lane = static_cast<std::int32_t>(threadIdx.x);
   const auto warp = static_cast<std::int32_t>(threadIdx.y);
@@ -78,12 +96,19 @@ __global__ void tile_prefix(const float *plane, std::int32_t n_cols, std::int32_
     const std::int32_t x = region_x0 + (inside[k] ? col : 0);
     pixels[k] = plane[static_cast<std::size_t>(y) * static_cast<std::size_t>(n_cols) + static_cast<std::size_t>(x)];
   }
+  bool non_finite = false;
 #pragma unroll
   for (std::int32_t k = 0; k < rows_per_warp; ++k)
   {
-    tile[warp + k * tile_warps][lane] = inside[k] ? static_cast<double>(pixels[k]) * pixels[k] : 0.;
+    const bool counted = inside[k] && isfinite(pixels[k]);
+    non_finite = non_finite || (inside[k] && !counted);
+    tile[warp + k * tile_warps][lane] = counted ? static_cast<double>(pixels[k]) * pixels[k] : 0.;
+    count_tile[warp + k * tile_warps][lane] = counted ? 1 : 0;
   }
-  __syncthreads();
+  if (__syncthreads_or(non_finite) && lane == 0 && warp == 0)
+  {
+    atomicOr(any_non_finite, 1);
+  }
 
   // Inclusive prefix of the tile's 32 lines along one direction: `cell(p)` is position p of line `lane`, and
   // `finish(p, sum)` receives its prefix. Warp w adds up positions 4 w .. 4 w + 3 of every line sequentially, then each
@@ -91,23 +116,24 @@ __global__ void tile_prefix(const float *plane, std::int32_t n_cols, std::int32_
   // two selects a step). The line reads hit 32 different banks per half-warp, rows thanks to the padding.
   constexpr std::int32_t positions_per_warp = 32 / tile_warps;
   __shared__ double warp_totals[tile_warps][32];
-  const auto prefix_lines = [&](const auto &cell, const auto &finish)
+  __shared__ std::int32_t warp_counts[tile_warps][32];
+  const auto prefix_lines = [&]<typename T>(T(&totals)[tile_warps][32], const auto &cell, const auto &finish)
   {
-    double sums[positions_per_warp];
-    double running = 0.;
+    T sums[positions_per_warp];
+    T running = 0;
 #pragma unroll
     for (std::int32_t k = 0; k < positions_per_warp; ++k)
     {
       running += cell(warp * positions_per_warp + k);
       sums[k] = running;
     }
-    warp_totals[warp][lane] = running;
+    totals[warp][lane] = running;
     __syncthreads();
-    double before = 0.;
+    T before = 0;
 #pragma unroll
     for (std::int32_t other = 0; other < tile_warps; ++other)
     {
-      before += other < warp ? warp_totals[other][lane] : 0.;
+      before += other < warp ? totals[other][lane] : 0;
     }
 #pragma unroll
     for (std::int32_t k = 0; k < positions_per_warp; ++k)
@@ -118,30 +144,38 @@ __global__ void tile_prefix(const float *plane, std::int32_t n_cols, std::int32_
   };
 
   // Along x, line = row: back into the tile.
-  prefix_lines([&](const std::int32_t column) { return tile[lane][column]; },
-               [&](const std::int32_t column, const double sum) { tile[lane][column] = sum; });
+  prefix_lines(
+      warp_totals, [&](const std::int32_t column) { return tile[lane][column]; },
+      [&](const std::int32_t column, const double sum) { tile[lane][column] = sum; });
+  prefix_lines(
+      warp_counts, [&](const std::int32_t column) { return count_tile[lane][column]; },
+      [&](const std::int32_t column, const std::int32_t count) { count_tile[lane][column] = count; });
 
   // Along y, line = column: each thread ends with 4 rows of its column, and a warp's lanes are consecutive columns, so
   // the results go straight out, coalesced, rather than through the tile again. Lane 31 holds the tile's last column,
   // which part_carries reads again along y, and at row 31 the tile's total, packed with the other tiles' so that the
   // corner block of part_carries reads them coalesced.
-  prefix_lines([&](const std::int32_t row) { return tile[row][lane]; },
-               [&](const std::int32_t local_row, const double sum)
-               {
-                 const std::int32_t row = tile_y0 + local_row;
-                 if (row < region_rows && col < region_cols)
-                 {
-                   part_prefix[row * region_cols + col] = sum;
-                 }
-                 if (lane == 31 && row < region_rows)
-                 {
-                   last_cols[static_cast<std::int32_t>(blockIdx.x) * region_rows + row] = sum;
-                 }
-                 if (lane == 31 && local_row == 31)
-                 {
-                   tile_totals[blockIdx.y * gridDim.x + blockIdx.x] = sum;
-                 }
-               });
+  const auto store_into = [&]<typename T>(const PrefixArrays<T> &prefix)
+  {
+    return [&](const std::int32_t local_row, const T sum)
+    {
+      const std::int32_t row = tile_y0 + local_row;
+      if (row < region_rows && col < region_cols)
+      {
+        prefix.part_prefix[row * region_cols + col] = sum;
+      }
+      if (lane == 31 && row < region_rows)
+      {
+        prefix.last_cols[static_cast<std::int32_t>(blockIdx.x) * region_rows + row] = sum;
+      }
+      if (lane == 31 && local_row == 31)
+      {
+        prefix.tile_totals[blockIdx.y * gridDim.x + blockIdx.x] = sum;
+      }
+    };
+  };
+  prefix_lines(warp_totals, [&](const std::int32_t row) { return tile[row][lane]; }, store_into(squares));
+  prefix_lines(warp_counts, [&](const std::int32_t row) { return count_tile[row][lane]; }, store_into(counts));
 }
 
 /**
@@ -179,10 +213,11 @@ static_assert(carry_warps * 32 == static_cast<std::int32_t>(block_size));
  * \param n_lines     number of lines
  * \param n_tiles     number of tiles along a line
  */
-__device__ void carry_lines(const double *in, const std::int32_t in_stride, double *out, const std::int32_t out_stride,
+template <typename T>
+__device__ void carry_lines(const T *in, const std::int32_t in_stride, T *out, const std::int32_t out_stride,
                             const std::int32_t first_line, const std::int32_t n_lines, const std::int32_t n_tiles)
 {
-  __shared__ double warp_totals[carry_warps][32];
+  __shared__ T warp_totals[carry_warps][32];
   const auto thread = static_cast<std::int32_t>(threadIdx.x);
   const std::int32_t lane = thread % 32;
   const std::int32_t warp = thread / 32;
@@ -191,25 +226,25 @@ __device__ void carry_lines(const double *in, const std::int32_t in_stride, doub
   const std::int32_t loaded_line = line_inside ? line : n_lines - 1;
   const std::int32_t first_tile = warp * carry_tiles_per_warp;
 
-  double values[carry_tiles_per_warp];
-  double warp_total = 0.;
+  T values[carry_tiles_per_warp];
+  T warp_total = 0;
 #pragma unroll
   for (std::int32_t k = 0; k < carry_tiles_per_warp; ++k)
   {
     const std::int32_t tile = first_tile + k;
     const bool counted = line_inside && tile < n_tiles - 1;
-    const double loaded = in[(counted ? tile : 0) * in_stride + loaded_line];
-    values[k] = counted ? loaded : 0.;
+    const T loaded = in[(counted ? tile : 0) * in_stride + loaded_line];
+    values[k] = counted ? loaded : 0;
     warp_total += values[k];
   }
   warp_totals[warp][lane] = warp_total;
   __syncthreads();
 
-  double before = 0.; // the line's values at the tiles of the warps before this one
+  T before = 0; // the line's values at the tiles of the warps before this one
 #pragma unroll
   for (std::int32_t other_warp = 0; other_warp < carry_warps; ++other_warp)
   {
-    before += other_warp < warp ? warp_totals[other_warp][lane] : 0.;
+    before += other_warp < warp ? warp_totals[other_warp][lane] : 0;
   }
 #pragma unroll
   for (std::int32_t k = 0; k < carry_tiles_per_warp; ++k)
@@ -248,15 +283,19 @@ __device__ void warp_exclusive_sums(const double (&values)[2], double (&sums)[2]
  * from the tiles' last columns instead, 4096 scattered loads from one block, they were the critical path of
  * part_carries. Each warp takes 8 columns, then 8 rows, 2 values per lane.
  *
+ * The sums are in double, exact for the counts too; `totals` is shared memory of the caller, so that the squares' and
+ * the counts' instantiations share one array (two would not fit in the 48 KB of static shared memory).
+ *
  * \param tile_totals  tiles_y x tiles_x: each tile's total, packed
  * \param tiles_y      number of tile rows of the region
  * \param tiles_x      number of tile columns of the region
  * \param corner       [out] tiles_y x tiles_x: the sum of the totals of the tiles above and to the left of each tile
+ * \param totals       [in,out] shared memory of the block, overwritten
  */
-__device__ void carry_corners(const double *tile_totals, const std::int32_t tiles_y, const std::int32_t tiles_x,
-                              double *corner)
+template <typename T>
+__device__ void carry_corners(const T *tile_totals, const std::int32_t tiles_y, const std::int32_t tiles_x, T *corner,
+                              double (&totals)[max_carry_tiles][max_carry_tiles + 1])
 {
-  __shared__ double totals[max_carry_tiles][max_carry_tiles + 1]; // + 1: the column reads hit different banks
   const auto thread = static_cast<std::int32_t>(threadIdx.x);
   const std::int32_t lane = thread % 32;
   const std::int32_t warp = thread / 32;
@@ -273,7 +312,7 @@ __device__ void carry_corners(const double *tile_totals, const std::int32_t tile
     const std::int32_t tile_row = index / max_carry_tiles;
     const std::int32_t tile_col = index % max_carry_tiles;
     const bool counted = tile_row < tiles_y - 1 && tile_col < tiles_x - 1;
-    const double value = tile_totals[(counted ? tile_row * tiles_x + tile_col : 0)];
+    const auto value = static_cast<double>(tile_totals[(counted ? tile_row * tiles_x + tile_col : 0)]);
     loaded[k] = counted ? value : 0.;
   }
 #pragma unroll
@@ -305,30 +344,27 @@ __device__ void carry_corners(const double *tile_totals, const std::int32_t tile
       const std::int32_t tile_col = 2 * lane + k;
       if (tile_row < tiles_y && tile_col < tiles_x)
       {
-        corner[tile_row * tiles_x + tile_col] = sums[k];
+        corner[tile_row * tiles_x + tile_col] = static_cast<T>(sums[k]);
       }
     }
   }
 }
 
 /**
- * \brief Step 2 of a part: above, left and corner in one launch.
+ * \brief Step 2 of a part: above, left and corner of the squares and of the counts in one launch.
  *
- * Blocks 0 .. above_blocks - 1 take 32 columns each (above), the next left_blocks 32 rows each (left), the last one the
- * corners. The role is the same for a whole block. Launch with carry_blocks() blocks of block_size.
+ * Blocks 0 .. above_blocks - 1 take 32 columns each (above), the next left_blocks 32 rows each (left), for the squares
+ * then for the counts; the last two the corners of the squares and of the counts, the long pole, side by side. The role
+ * is the same for a whole block. Launch with carry_blocks() blocks of block_size.
  *
- * \param part_prefix  region_rows x region_cols, row-major: the prefix inside each tile, from tile_prefix
- * \param last_cols    tiles_x x region_rows: each tile's last column, from tile_prefix
- * \param tile_totals  tiles_y x tiles_x: each tile's total, from tile_prefix
+ * \param squares      [in,out] the prefix of plane^2: reads part_prefix, last_cols and tile_totals, from tile_prefix;
+ *                     writes above, left and corner
+ * \param counts       [in,out] the same for the prefix of the count of finite pixels
  * \param region_rows  rows of the part's region
  * \param region_cols  columns of the part's region
- * \param above        [out] tiles_y x region_cols
- * \param left         [out] tiles_x x region_rows
- * \param corner       [out] tiles_y x tiles_x
  */
-__global__ void part_carries(const double *part_prefix, const double *last_cols, const double *tile_totals,
-                             std::int32_t region_rows, std::int32_t region_cols, double *above, double *left,
-                             double *corner)
+__global__ void part_carries(const PrefixArrays<double> squares, const PrefixArrays<std::int32_t> counts,
+                             std::int32_t region_rows, std::int32_t region_cols)
 {
   const std::int32_t tiles_y = (region_rows + 31) / 32;
   const std::int32_t tiles_x = (region_cols + 31) / 32;
@@ -340,16 +376,29 @@ __global__ void part_carries(const double *part_prefix, const double *last_cols,
   {
     // A tile row's last row at column x: part_prefix[(32 tile_row + 31) * region_cols + x]. With one tile row nothing
     // is counted and row 31 may not exist, so the clamped loads read row 0 instead.
-    carry_lines(part_prefix + (tiles_y > 1 ? 31 * region_cols : 0), 32 * region_cols, above, region_cols, block * 32,
+    const std::int32_t last_row_offset = tiles_y > 1 ? 31 * region_cols : 0;
+    carry_lines(squares.part_prefix + last_row_offset, 32 * region_cols, squares.above, region_cols, block * 32,
+                region_cols, tiles_y);
+    carry_lines(counts.part_prefix + last_row_offset, 32 * region_cols, counts.above, region_cols, block * 32,
                 region_cols, tiles_y);
   }
   else if (block < above_blocks + left_blocks)
   {
-    carry_lines(last_cols, region_rows, left, region_rows, (block - above_blocks) * 32, region_rows, tiles_x);
+    const std::int32_t first_line = (block - above_blocks) * 32;
+    carry_lines(squares.last_cols, region_rows, squares.left, region_rows, first_line, region_rows, tiles_x);
+    carry_lines(counts.last_cols, region_rows, counts.left, region_rows, first_line, region_rows, tiles_x);
   }
   else
   {
-    carry_corners(tile_totals, tiles_y, tiles_x, corner);
+    __shared__ double totals[max_carry_tiles][max_carry_tiles + 1]; // + 1: the column reads hit different banks
+    if (block == above_blocks + left_blocks)
+    {
+      carry_corners(squares.tile_totals, tiles_y, tiles_x, squares.corner, totals);
+    }
+    else
+    {
+      carry_corners(counts.tile_totals, tiles_y, tiles_x, counts.corner, totals);
+    }
   }
 }
 
@@ -362,7 +411,7 @@ __global__ void part_carries(const double *part_prefix, const double *last_cols,
  */
 unsigned int carry_blocks(const std::int32_t region_rows, const std::int32_t region_cols)
 {
-  return static_cast<unsigned int>((region_cols + 31) / 32 + (region_rows + 31) / 32 + 1);
+  return static_cast<unsigned int>((region_cols + 31) / 32 + (region_rows + 31) / 32 + 2);
 }
 
 /**
@@ -378,17 +427,17 @@ dim3 box_rms_grid(const std::int32_t part_rows, const std::int32_t part_cols)
 }
 
 /**
- * \brief Step 3 of a part of the RMS map: each output's RMS from its box sum, 4 values of the part's prefix
- * (part_prefix plus above, left and corner).
+ * \brief Step 3 of a part of the RMS map: each output's RMS from its box sum and its count of finite pixels, 4 values
+ * of each prefix (part_prefix plus above, left and corner). A box without a finite pixel gives 0, as the CPU
+ * rms_noise_map. While no tile has had a non-finite pixel, the count is the box's area, without reading the counts.
  *
  * One thread per output: block row blockIdx.y takes output row blockIdx.y of the part, its threads the columns. Launch
  * with box_rms_grid(part_rows, part_cols) blocks of block_size. Indices are 32-bit: a region is at most
  * 2048^2 values (check_gpu_rms_box()); only the output offset is 64-bit.
  *
- * \param part_prefix  the prefix inside each tile of the part's region, from tile_prefix
- * \param above        the carries from the tiles above, from part_carries
- * \param left         the carries from the tiles to the left, from part_carries
- * \param corner       the carries from the tiles above and to the left, from part_carries
+ * \param squares      the prefix of plane^2, from tile_prefix and part_carries
+ * \param counts       the prefix of the count of finite pixels, from tile_prefix and part_carries
+ * \param any_non_finite whether a tile of this part or of a part before had a non-finite pixel, from tile_prefix
  * \param region_y0    first row of the part's region, in image coordinates
  * \param region_x0    first column of the part's region, in image coordinates
  * \param region_rows  rows of the part's region
@@ -401,10 +450,11 @@ dim3 box_rms_grid(const std::int32_t part_rows, const std::int32_t part_cols)
  * \param box_size     side of the box of an output
  * \param rms          [out] n_rows x n_cols
  */
-__global__ void box_rms(const double *part_prefix, const double *above, const double *left, const double *corner,
-                        std::int32_t region_y0, std::int32_t region_x0, std::int32_t region_rows,
-                        std::int32_t region_cols, std::int32_t part_y0, std::int32_t part_x0, std::int32_t part_cols,
-                        std::int32_t n_rows, std::int32_t n_cols, std::int32_t box_size, float *rms)
+__global__ void box_rms(const PrefixArrays<double> squares, const PrefixArrays<std::int32_t> counts,
+                        const int *any_non_finite, std::int32_t region_y0, std::int32_t region_x0,
+                        std::int32_t region_rows, std::int32_t region_cols, std::int32_t part_y0, std::int32_t part_x0,
+                        std::int32_t part_cols, std::int32_t n_rows, std::int32_t n_cols, std::int32_t box_size,
+                        float *rms)
 {
   const auto part_col = static_cast<std::int32_t>(global_index_x());
   if (part_col >= part_cols)
@@ -426,16 +476,17 @@ __global__ void box_rms(const double *part_prefix, const double *above, const do
   const auto rows = static_cast<unsigned int>(region_rows);
   const auto cols = static_cast<unsigned int>(region_cols);
   const unsigned int tiles_x = (cols + 31) / 32;
-  const auto prefix_at = [&](const std::int32_t region_y, const std::int32_t region_x)
+  const auto prefix_at = [&]<typename T>(const PrefixArrays<T> &prefix, const std::int32_t region_y,
+                                         const std::int32_t region_x) -> T
   {
     if (region_y < 0 || region_x < 0)
     {
-      return 0.;
+      return 0;
     }
     const auto ry = static_cast<unsigned int>(region_y);
     const auto rx = static_cast<unsigned int>(region_x);
-    return part_prefix[ry * cols + rx] + above[(ry / 32) * cols + rx] + left[(rx / 32) * rows + ry] +
-           corner[(ry / 32) * tiles_x + rx / 32];
+    return prefix.part_prefix[ry * cols + rx] + prefix.above[(ry / 32) * cols + rx] +
+           prefix.left[(rx / 32) * rows + ry] + prefix.corner[(ry / 32) * tiles_x + rx / 32];
   };
 
   // The box's last row and column, and the row and column just before it, in region coordinates.
@@ -443,12 +494,16 @@ __global__ void box_rms(const double *part_prefix, const double *above, const do
   const std::int32_t row_before = row_min - 1 - region_y0;
   const std::int32_t last_col = col_max - region_x0;
   const std::int32_t col_before = col_min - 1 - region_x0;
-  const double box_sum = prefix_at(last_row, last_col) - prefix_at(row_before, last_col) -
-                         prefix_at(last_row, col_before) + prefix_at(row_before, col_before);
-
-  const std::int32_t count = (row_max - row_min + 1) * (col_max - col_min + 1); // at most 1025^2: exact in float
+  const auto box_total = [&]<typename T>(const PrefixArrays<T> &prefix)
+  {
+    return prefix_at(prefix, last_row, last_col) - prefix_at(prefix, row_before, last_col) -
+           prefix_at(prefix, last_row, col_before) + prefix_at(prefix, row_before, col_before);
+  };
+  const double box_sum = box_total(squares);
+  const std::int32_t area = (row_max - row_min + 1) * (col_max - col_min + 1);
+  const std::int32_t count = *any_non_finite != 0 ? box_total(counts) : area; // at most 1025^2: exact in float
   rms[static_cast<size_t>(y) * static_cast<size_t>(n_cols) + static_cast<size_t>(x)] =
-      sqrtf(static_cast<float>(box_sum) / static_cast<float>(count));
+      count == 0 ? 0.F : sqrtf(static_cast<float>(box_sum) / static_cast<float>(count));
 }
 
 /**
@@ -505,7 +560,8 @@ constexpr std::int32_t rms_part_size = 1536;
 /**
  * \brief Where gpu_rms_noise_map's scratch holds each array, sized for the largest part's region.
  *
- * In order: part_prefix, then above, left, corner and last_cols.
+ * In order: part_prefix, then above, left, corner, last_cols and tile_totals, in double for the squares, then the same
+ * in std::int32_t for the counts of finite pixels, then the int flag of a non-finite pixel.
  */
 struct RmsScratchLayout
 {
@@ -538,9 +594,14 @@ struct RmsScratchLayout
   {
     return static_cast<std::size_t>(max_tiles_y * max_tiles_x);
   } // also tile_totals
-  std::size_t total() const
+  /// elements of one PrefixArrays, the same for the squares (doubles) and the counts (std::int32_t)
+  std::size_t prefix_arrays_size() const
   {
     return prefix_size() + above_size() + 2 * left_size() + 2 * corner_size();
+  }
+  std::size_t total() const
+  {
+    return prefix_arrays_size() + (prefix_arrays_size() + 1) / 2 + 1; // the counts are half the size of doubles
   }
 };
 } // namespace
@@ -570,12 +631,23 @@ void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, s
   check_gpu_rms_box(n_y, n_x, boxsize);
   const RmsScratchLayout layout(n_y, n_x, boxsize);
 
-  double *part_prefix = scratch;
-  double *above = part_prefix + layout.prefix_size();
-  double *left = above + layout.above_size();
-  double *corner = left + layout.left_size();
-  double *last_cols = corner + layout.corner_size();
-  double *tile_totals = last_cols + layout.left_size();
+  // the arrays of one prefix, from `first` on
+  const auto arrays_from = [&]<typename T>(T *first)
+  {
+    PrefixArrays<T> arrays{};
+    arrays.part_prefix = first;
+    arrays.above = arrays.part_prefix + layout.prefix_size();
+    arrays.left = arrays.above + layout.above_size();
+    arrays.corner = arrays.left + layout.left_size();
+    arrays.last_cols = arrays.corner + layout.corner_size();
+    arrays.tile_totals = arrays.last_cols + layout.left_size();
+    return arrays;
+  };
+  const PrefixArrays<double> squares = arrays_from(scratch);
+  const PrefixArrays<std::int32_t> counts =
+      arrays_from(reinterpret_cast<std::int32_t *>(scratch + layout.prefix_arrays_size()));
+  auto *any_non_finite = reinterpret_cast<int *>(scratch + layout.total() - 1);
+  CHECK_GPU(cudaMemsetAsync(any_non_finite, 0, sizeof(int), stream));
 
   const std::int32_t rows = n_y;
   const std::int32_t cols = n_x;
@@ -599,12 +671,12 @@ void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, s
 
       const dim3 tile_grid(static_cast<unsigned int>(tiles_x), static_cast<unsigned int>(tiles_y));
       tile_prefix<<<tile_grid, dim3(32, tile_warps), 0, stream>>>(plane, cols, region_y0, region_x0, region_rows,
-                                                                  region_cols, part_prefix, last_cols, tile_totals);
+                                                                  region_cols, squares, counts, any_non_finite);
       CHECK_GPU(cudaGetLastError());
-      launch(part_carries, carry_blocks(region_rows, region_cols), block_size, stream, part_prefix, last_cols,
-             tile_totals, region_rows, region_cols, above, left, corner);
+      launch(part_carries, carry_blocks(region_rows, region_cols), block_size, stream, squares, counts, region_rows,
+             region_cols);
       box_rms<<<box_rms_grid(part_rows, part_cols), block_size, 0, stream>>>(
-          part_prefix, above, left, corner, region_y0, region_x0, region_rows, region_cols, part_y0, part_x0, part_cols,
+          squares, counts, any_non_finite, region_y0, region_x0, region_rows, region_cols, part_y0, part_x0, part_cols,
           rows, cols, boxsize, out_rms);
       CHECK_GPU(cudaGetLastError());
     }

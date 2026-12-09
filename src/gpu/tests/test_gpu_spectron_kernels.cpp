@@ -1,4 +1,6 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_vector.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +16,7 @@
 #include "cpu/order_statistics.hpp"
 #include "cpu/pointwise.hpp"
 #include "cpu/scalar_reductions.hpp"
+#include "cpu/windows.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_test_utils.hpp"
 
@@ -407,5 +410,75 @@ TEST_CASE("gpu_nanmedian and gpu_nanmedian_abs give the CPU's NaN-skipping media
     INFO("gpu " << out[0] << " " << out[1] << ", cpu " << expected << " " << expected_abs);
     CHECK(same_float(out[0], expected));
     CHECK(same_float(out[1], expected_abs));
+  }
+}
+
+TEST_CASE("gpu_rms_noise_map leaves the non-finite pixels out, as the CPU rms_noise_map", "[gpu][spectron][rms_nan]")
+{
+  const Stream stream;
+  breifast::gpu::MedianScratch median_scratch;
+  std::vector<std::uint32_t> histogram;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+
+  struct Plane
+  {
+    std::int32_t n_y;
+    std::int32_t n_x;
+    std::int32_t boxsize;
+    double non_finite_fraction;
+  };
+  // a small plane, a plane of several parts (1536 outputs a side) and an all-NaN plane
+  for (const auto &[n_y, n_x, boxsize, non_finite_fraction] :
+       {Plane{300, 257, 5, 0.05}, Plane{1700, 1600, 41, 0.01}, Plane{40, 40, 5, 1.}})
+  {
+    INFO(n_y << " x " << n_x << ", box " << boxsize);
+    const auto n_pixels = static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
+    std::mt19937 generator(static_cast<unsigned int>(n_pixels));
+    std::normal_distribution<float> normal(0.F, 2.F);
+    std::bernoulli_distribution non_finite(non_finite_fraction);
+    std::uniform_int_distribution<int> kind(0, 2);
+    std::vector<float> plane(n_pixels);
+    for (auto &value : plane)
+    {
+      value = normal(generator);
+      if (non_finite(generator))
+      {
+        const int k = kind(generator);
+        value = k == 0 ? nan : (k == 1 ? inf : -inf);
+      }
+    }
+    // a NaN block wider than the box, across the first part's edge on the large plane: windows without a finite pixel
+    const std::int32_t block_y0 = n_y > 1536 ? 1500 : n_y / 3;
+    const std::int32_t block_x0 = n_x > 1536 ? 1500 : n_x / 3;
+    for (std::int32_t y = block_y0; y < std::min(block_y0 + 3 * boxsize, n_y); ++y)
+    {
+      for (std::int32_t x = block_x0; x < std::min(block_x0 + 3 * boxsize, n_x); ++x)
+      {
+        plane[static_cast<std::size_t>(y) * static_cast<std::size_t>(n_x) + static_cast<std::size_t>(x)] = nan;
+      }
+    }
+
+    std::vector<float> row_window_sums(static_cast<std::size_t>(n_x));
+    std::vector<std::int32_t> row_window_counts(static_cast<std::size_t>(n_x));
+    std::vector<double> column_accumulators(static_cast<std::size_t>(n_x));
+    std::vector<std::int64_t> column_counts(static_cast<std::size_t>(n_x));
+    std::vector<float> expected(n_pixels);
+    breifast::plane_lot::detail::rms_noise_map(plane, n_y, n_x, boxsize, row_window_sums, row_window_counts,
+                                               column_accumulators, column_counts, expected);
+    const float expected_median = breifast::detail::median::radix_median_of(expected, histogram);
+
+    const auto device_plane = upload(plane);
+    DeviceVector<double> device_scratch(breifast::gpu::gpu_rms_noise_map_scratch_size(n_y, n_x, boxsize));
+    DeviceVector<float> device_rms(n_pixels);
+    DeviceVector<float> device_median(1);
+    breifast::gpu::gpu_rms_noise_map(device_plane, n_y, n_x, boxsize, device_scratch, device_rms, device_median,
+                                     median_scratch, stream);
+    const auto rms = download(device_rms, stream);
+    const auto median = download(device_median, stream);
+
+    CHECK(std::count(expected.begin(), expected.end(), 0.F) > 0);
+    CHECK_THAT(rms, Catch::Matchers::Approx(expected).epsilon(1e-5F));
+    CHECK(median[0] == Catch::Approx(expected_median).epsilon(1e-5));
   }
 }

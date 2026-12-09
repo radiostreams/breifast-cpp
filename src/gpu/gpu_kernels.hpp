@@ -332,11 +332,12 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
 
 /**
  * \brief Local RMS noise map: a sliding `boxsize x boxsize` window over `plane`, edge-corrected, square root of the
- * mean of `plane^2`.
+ * mean of `plane^2` over the window's finite pixels; 0 for a window without a finite pixel, as the CPU rms_noise_map.
  *
- * Box sums from the 2D prefix of `plane^2`, computed by parts of the image (each part's outputs plus the box's reach)
- * so that a part's prefix stays in L2. Also gpu_median() of the RMS map. Device pointers; the work is enqueued on
- * `stream`. `boxsize <= 0` is treated as 1. Throws std::invalid_argument for a box check_gpu_rms_box() rejects.
+ * Box sums from the 2D prefixes of `plane^2` and of the count of finite pixels, computed by parts of the image (each
+ * part's outputs plus the box's reach) so that a part's prefix stays in L2. Also gpu_median() of the RMS map. Device
+ * pointers; the work is enqueued on `stream`. `boxsize <= 0` is treated as 1. Throws std::invalid_argument for a box
+ * check_gpu_rms_box() rejects.
  *
  * \param plane          `[n_y, n_x]` floats, row major.
  * \param n_y            Number of rows.
