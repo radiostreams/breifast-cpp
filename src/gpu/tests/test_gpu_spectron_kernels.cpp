@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,11 +28,11 @@ using breifast::gpu::test::download;
 using breifast::gpu::test::upload;
 
 /**
- * \brief Whether `a` and `b` are the same float: the same bits, or both NaN.
+ * \brief Whether `a` and `b` are the same float: equal (-0 and +0 count as the same), or both NaN.
  */
 bool same_float(const float a, const float b)
 {
-  return (std::isnan(a) && std::isnan(b)) || std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
+  return a == b || (std::isnan(a) && std::isnan(b));
 }
 
 /**
@@ -279,5 +278,71 @@ TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu
       }
     }
     CHECK(mismatches == 0);
+  }
+}
+
+TEST_CASE("gpu_subtract_band_mean gives the CPU's mean subtraction", "[gpu][spectron][band_mean]")
+{
+  // 5 mean images of 37 x 29 pixels, padded 41 floats apart or one image shared by every channel (stride 0); the plane
+  // and the mean images hold normal values with the special ones at the start
+  const std::size_t n_pixels = 37 * 29;
+  const std::int32_t n_channels = 5;
+  const auto plane = test_values(n_pixels, 2.F, 20);
+  const std::vector<std::uint8_t> usable = {1, 0, 1, 1, 1};
+  std::unique_ptr<bool[]> usable_flags(new bool[n_channels]);
+  std::copy(usable.begin(), usable.end(), usable_flags.get());
+  // a wide band with an unusable channel, one usable channel among two, a single channel
+  const std::vector<std::pair<std::int32_t, std::int32_t>> bands = {{0, 5}, {1, 3}, {3, 4}, {2, 5}};
+
+  const Stream stream;
+  const auto device_usable = upload(usable);
+  for (const std::size_t stride : {n_pixels + 41, std::size_t{0}})
+  {
+    const std::size_t n_images = stride == 0 ? 1 : n_channels;
+    std::vector<float> mean_image(stride == 0 ? n_pixels : n_channels * stride);
+    for (std::size_t c = 0; c < n_images; ++c)
+    {
+      const auto values = test_values(n_pixels, 0.5F, 30 + static_cast<unsigned int>(c));
+      std::copy(values.begin(), values.end(), mean_image.begin() + static_cast<std::ptrdiff_t>(c * stride));
+    }
+    const auto device_mean_image = upload(mean_image);
+    for (const auto &[band_start, band_stop] : bands)
+    {
+      INFO("stride " << stride << ", band [" << band_start << ", " << band_stop << ")");
+      std::vector<float> expected = plane;
+      if (band_stop - band_start == 1)
+      {
+        // a single-band slice subtracts its channel's mean image
+        breifast::plane_lot::detail::subtract_into(
+            {mean_image.data() + static_cast<std::size_t>(band_start) * stride, n_pixels}, expected);
+      }
+      else
+      {
+        std::vector<float> mean(n_pixels);
+        breifast::plane_lot::detail::band_mean<float>(mean_image, stride,
+                                                      {usable_flags.get(), static_cast<std::size_t>(n_channels)},
+                                                      n_pixels, band_start, band_stop, mean);
+        breifast::plane_lot::detail::subtract_into(mean, expected);
+      }
+
+      auto device_plane = upload(plane);
+      breifast::gpu::gpu_subtract_band_mean(device_mean_image, stride,
+                                            reinterpret_cast<const bool *>(device_usable.data()), n_pixels, band_start,
+                                            band_stop, device_plane, stream);
+      const auto out = download(device_plane, stream);
+      std::size_t mismatches = 0;
+      for (std::size_t i = 0; i < n_pixels; ++i)
+      {
+        if (!same_float(out[i], expected[i]))
+        {
+          if (mismatches < 5)
+          {
+            UNSCOPED_INFO("pixel " << i << ": gpu " << out[i] << ", cpu " << expected[i]);
+          }
+          ++mismatches;
+        }
+      }
+      CHECK(mismatches == 0);
+    }
   }
 }

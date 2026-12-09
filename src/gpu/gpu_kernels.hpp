@@ -215,6 +215,26 @@ void gpu_slice_image(const float *cube, size_t cube_stride, const float *weights
                      int *out_any_nonzero, cudaStream_t stream = nullptr);
 
 /**
+ * \brief Subtracts from a spectron slice image the mean of its band's usable mean images.
+ *
+ * `plane[p] -= mean`, with `mean` the CPU's band_mean: the usable channels of `mean_image` added in order in double,
+ * times 1 / their number, rounded to float. For a single-channel band this is the channel's own mean image. Device
+ * pointers. The work is enqueued on `stream`.
+ *
+ * \param mean_image         `[n_channels]` mean images of `n_pixels` floats, `mean_image_stride` floats apart.
+ * \param mean_image_stride  Floats between two channels of `mean_image` (0 for one image shared by all channels).
+ * \param usable             One flag per channel, indexed by the absolute channel; the band needs a usable channel.
+ * \param n_pixels           Pixels of one channel, positive.
+ * \param band_start         First channel of the band.
+ * \param band_stop          One past the last channel of the band, `band_start < band_stop`.
+ * \param plane              [in,out] `[n_pixels]` floats, the slice image.
+ * \param stream             Stream the work is enqueued on.
+ */
+void gpu_subtract_band_mean(const float *mean_image, size_t mean_image_stride, const bool *usable, size_t n_pixels,
+                            std::int32_t band_start, std::int32_t band_stop, float *plane,
+                            cudaStream_t stream = nullptr);
+
+/**
  * \brief Whether each channel holds a finite value: the GPU any_finite, once per channel.
  *
  * Device pointers. The flags are zeroed, then set on the stream; the call returns before the work finishes.

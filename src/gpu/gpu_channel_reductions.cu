@@ -184,6 +184,29 @@ __global__ void slice_image_kernel(const float *cube, size_t cube_stride, const 
   }
 }
 
+__global__ void subtract_band_mean_kernel(const float *mean_image, size_t mean_image_stride, const bool *usable,
+                                          size_t n_pixels, std::int32_t band_start, std::int32_t band_stop,
+                                          float *plane)
+{
+  const auto i_pixel = global_index();
+  if (i_pixel < n_pixels)
+  {
+    // the CPU's band_mean: 0 plus the usable channels in order, in double, times 1 / their number, rounded to float
+    double sum = 0.;
+    std::int32_t n_used = 0;
+    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
+    {
+      if (usable[i_channel])
+      {
+        sum = __dadd_rn(sum, static_cast<double>(mean_image[i_channel * mean_image_stride + i_pixel]));
+        ++n_used;
+      }
+    }
+    const double inv_n_used = 1. / static_cast<double>(n_used);
+    plane[i_pixel] = __fsub_rn(plane[i_pixel], __double2float_rn(__dmul_rn(sum, inv_n_used)));
+  }
+}
+
 __global__ void any_finite_per_channel_kernel(const float *cube, size_t channel_stride, size_t n_pixels,
                                               std::int32_t n_channels, int *out_flags)
 {
@@ -245,6 +268,14 @@ void gpu_slice_image(const float *cube, size_t cube_stride, const float *weights
   CHECK_GPU(cudaMemsetAsync(out_any_nonzero, 0, sizeof(int), stream));
   launch_per_element(slice_image_kernel, n_pixels, stream, cube, cube_stride, weights, usable, n_pixels, band_start,
                      band_stop, inv_weights_sum, out_plane, out_any_nonzero);
+}
+
+void gpu_subtract_band_mean(const float *mean_image, size_t mean_image_stride, const bool *usable, size_t n_pixels,
+                            std::int32_t band_start, std::int32_t band_stop, float *plane, cudaStream_t stream)
+{
+  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
+  launch_per_element(subtract_band_mean_kernel, n_pixels, stream, mean_image, mean_image_stride, usable, n_pixels,
+                     band_start, band_stop, plane);
 }
 
 void gpu_any_finite_per_channel(const float *cube, size_t channel_stride, size_t n_pixels, std::int32_t n_channels,
