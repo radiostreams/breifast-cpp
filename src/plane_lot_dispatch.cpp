@@ -827,9 +827,9 @@ std::span<float> plane_stamp(xt::xtensor<float, 2> &buffer, const xt::xtensor<fl
  *   `flood_cell_hard` islands.
  * - **Edge margin.** An island whose peak lies within `edge_margin` of the border is dropped.
  * - **min_sigma_rms.** The cut compares |peak flux| with the rms of the donut around the peak. The donut is the
- *   `boxsize` stamp around the peak with its inner box zeroed, left in `scratch.stamp`.
+ *   `boxsize` stamp around the peak with its inner box zeroed.
  *
- * \param scratch      [in,out] `plane` is read; `stamp` is overwritten with the donut
+ * \param scratch      [in,out] `plane` is read; `donut` and `radix_histogram` are overwritten
  * \param config       the run's settings
  * \param peak         the island, from label_islands()
  * \param cell_counts  the flood cells' island counts, from spectron_detection_islands()
@@ -867,10 +867,9 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
   const size_t y = peak.coordinates.first;
   const size_t x = peak.coordinates.second;
   const std::int32_t radius = config.boxsize / 2;
-  const auto stamp =
-      plane_stamp(scratch.stamp, scratch.plane, static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius);
-  plane_lot::detail::stamp_zero_inner_box(stamp, radius, config.inner_boxsize);
-  kept.donut = plane_lot::detail::stamp_donut_stats(stamp, radius, scratch.donut, scratch.radix_histogram);
+  kept.donut = plane_lot::detail::window_donut_stats({scratch.plane.data(), scratch.plane.size()}, n_y, n_x,
+                                                     static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius,
+                                                     config.inner_boxsize, scratch.donut, scratch.radix_histogram);
 
   const float peak_flux = scratch.plane(y, x);
   if (config.min_sigma_rms != 0. && kept.donut.stddev != 0. &&
@@ -1021,8 +1020,8 @@ SpectronBeamFit spectron_beam_fit(ProcessBandScratch &scratch, const SpectronSli
 /**
  * \brief Measures a kept detection island into `out`, and sets its pixels of `scratch.snr` to its snr_extended_box.
  *
- * \param scratch     [in,out] `plane`, `islands`, `noise_map`, `windows_sums` (the rms) and `stamp` (the donut, from
- *                    spectron_keep_island()) are read; `snr` is written; the beam and PSF stamps are overwritten
+ * \param scratch     [in,out] `plane`, `islands`, `noise_map` and `windows_sums` (the rms) are read; `snr` is
+ *                    written; the beam and PSF stamps are overwritten
  * \param config      the run's settings
  * \param in          the plane's inputs, providing selfnoise and baseline_flux
  * \param slice       the band slice
@@ -1048,10 +1047,7 @@ void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &
   const float flux = plane(y, x);
 
   // the donut's extreme, NaN when the donut has a NaN pixel
-  const std::span<const float> donut(scratch.stamp.data(), scratch.stamp.size());
-  const bool donut_has_nan = std::ranges::any_of(donut, [](float v) { return std::isnan(v); });
-  const float extreme =
-      donut_has_nan ? std::numeric_limits<float>::quiet_NaN() : plane_lot::detail::stamp_abs_extreme(donut);
+  const float extreme = kept.donut.has_nan ? std::numeric_limits<float>::quiet_NaN() : kept.donut.extreme;
   const float adjacent_noise = extreme / max_to_std;
   const float snr_extended_box = adjacent_noise != 0.F ? flux / adjacent_noise : 0.F;
   islands::fill_island(labels, n_x, peak, label, snr_extended_box, {scratch.snr.data(), scratch.snr.size()});

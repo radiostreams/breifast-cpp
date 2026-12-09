@@ -55,6 +55,8 @@ struct DonutStats
 {
   double stddev; ///< xt::stddev of the nonzero pixels (a double), 0 when there are none
   float lmad;    ///< 1.4826 * xt::median of their absolute values, 0 when there are none
+  float extreme; ///< largest absolute value of the pixels, NaNs left out; 0 when there is none
+  bool has_nan;  ///< a pixel is NaN
 };
 
 /**
@@ -71,6 +73,28 @@ struct DonutStats
  */
 DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
                              std::vector<std::uint32_t> &histogram);
+
+/**
+ * \brief stamp_donut_stats() of the donut around `(centre_y, centre_x)`, read from the plane.
+ *
+ * The same values as stamp_extract(), stamp_zero_inner_box() and stamp_donut_stats() on the
+ * `(2 * radius + 1)^2` window, without the stamp: the window's rows are read from the plane, minus the pixels of the
+ * inner box and those outside the plane, in the stamp's raster order.
+ *
+ * \param plane          `[n_y, n_x]` values, row major
+ * \param n_y            number of rows of `plane`
+ * \param n_x            number of columns of `plane`
+ * \param centre_y       row of the window centre
+ * \param centre_x       column of the window centre
+ * \param radius         window half-width
+ * \param inner_boxsize  half-width of the inner box, clipped to the window
+ * \param donut          [out] workspace, resized to the window size and overwritten with the nonzero pixels
+ * \param histogram      [out] workspace of the radix median
+ * \return the spread of the nonzero pixels
+ */
+DonutStats window_donut_stats(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y,
+                              std::int32_t centre_x, std::int32_t radius, std::int32_t inner_boxsize,
+                              std::vector<float> &donut, std::vector<std::uint32_t> &histogram);
 
 /**
  * \brief Reduced chi2 of a stamp against the beam kernel, over the nonzero stamp pixels.
