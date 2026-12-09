@@ -488,7 +488,7 @@ struct SpectronPlaneResult
 
 struct ProcessBandScratch
 {
-  xt::xtensor<float, 2> row_window_sums;
+  std::vector<float> row_window_sums;
   std::vector<std::int32_t> row_window_counts;
   std::vector<double> column_accumulators;
   std::vector<std::int64_t> column_counts;
@@ -517,8 +517,8 @@ struct ProcessBandScratch
  * \brief Local RMS noise estimate: a sliding `boxsize x boxsize` box filter over `plane`, edge-corrected so border
  *        windows use only their true (in-bounds) pixel count.
  *
- * Two separable passes: running sums of `plane^2` along each row into `scratch.row_window_sums`, then along each
- * column into `scratch.windows_sums`. The caller applies `make_noise_map(method='std')`'s median floor.
+ * Two separable passes: running sums of `plane^2` along each row, one row at a time into `scratch.row_window_sums`,
+ * then along each column into `scratch.windows_sums`. The caller applies `make_noise_map(method='std')`'s median floor.
  *
  * \param scratch  [in,out] buffers reused across calls: the running sums and the result live here
  * \param plane    2D image to compute the noise map over

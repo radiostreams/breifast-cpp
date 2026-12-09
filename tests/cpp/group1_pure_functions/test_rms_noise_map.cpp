@@ -42,8 +42,8 @@ const std::vector<float> plane = {
  */
 std::vector<float> run_rms_noise_map(float prefill)
 {
-  std::vector<float> row_window_sums(n_pixels, prefill);
-  std::vector<std::int32_t> row_window_counts(n_pixels, 12345);
+  std::vector<float> row_window_sums(n_x, prefill);
+  std::vector<std::int32_t> row_window_counts(n_x, 12345);
   std::vector<double> column_accumulators(n_x, static_cast<double>(prefill));
   std::vector<std::int64_t> column_counts(n_x, 12345);
   std::vector<float> out_rms(n_pixels, prefill);
@@ -95,8 +95,8 @@ namespace
  */
 std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t cols, std::int32_t box)
 {
-  std::vector<float> row_window_sums(rows * cols);
-  std::vector<std::int32_t> row_window_counts(rows * cols);
+  std::vector<float> row_window_sums(cols);
+  std::vector<std::int32_t> row_window_counts(cols);
   std::vector<double> column_accumulators(cols);
   std::vector<std::int64_t> column_counts(cols);
   std::vector<float> out_rms(rows * cols, -1.F);
