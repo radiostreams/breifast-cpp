@@ -594,6 +594,25 @@ struct SpectronNoise
 };
 
 /**
+ * \brief The terms of the pixels [begin, end) of `terms`: each per-pixel map is cut to them, an empty map stays empty.
+ */
+plane_lot::detail::NoiseTerms noise_terms_of_chunk(const plane_lot::detail::NoiseTerms &terms, const size_t begin,
+                                                   const size_t end)
+{
+  const auto cut = [&](std::span<const float> map) { return map.empty() ? map : map.subspan(begin, end - begin); };
+  plane_lot::detail::NoiseTerms chunk = terms;
+  chunk.selfnoise_offset = cut(terms.selfnoise_offset);
+  chunk.dde_noise = cut(terms.dde_noise);
+  chunk.model = cut(terms.model);
+  chunk.scale = cut(terms.scale);
+  if (!terms.band_models.empty())
+  {
+    chunk.band_models = terms.band_models.subspan(begin); // the bands stay band_models_stride apart
+  }
+  return chunk;
+}
+
+/**
  * \brief The noise map of one band slice into `scratch.noise_map`, from the slice's image in `scratch.plane`.
  *
  * \param scratch  [in,out] `scratch.plane` is read, `scratch.noise_map` is written
@@ -643,26 +662,53 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
   auto &noise_map = scratch.noise_map;
   noise_map.resize(plane.shape());
   const std::span<float> noise_map_span(noise_map.data(), n_pixels);
-  if (config.noise_estimator == SpectronConfig::NoiseEstimator::rms)
+  const bool rms_estimator = config.noise_estimator == SpectronConfig::NoiseEstimator::rms;
+  std::span<const float> rms;
+  if (rms_estimator)
   {
-    const auto &rms = compute_rms_noise_map(scratch, plane, config.boxsize);
-    noise.rms_floor = detail::median::radix_median_of({rms.data(), rms.size()}, scratch.radix_histogram);
-    plane_lot::detail::combine_noise_map_rms({rms.data(), rms.size()}, noise.rms_floor, terms, noise_map_span, sums);
+    const auto &rms_map = compute_rms_noise_map(scratch, plane, config.boxsize);
+    rms = {rms_map.data(), rms_map.size()};
+    noise.rms_floor = detail::median::radix_median_of(rms, scratch.radix_histogram);
   }
-  else
+  // the noise map of the pixels [begin, end), adding to `chunk_sums`
+  const auto combine =
+      [&](size_t begin, size_t end, const std::optional<plane_lot::detail::InverseVarianceSums> &chunk_sums)
   {
-    plane_lot::detail::combine_noise_map_constant(noise.global_mad, terms, noise_map_span, sums);
-  }
+    const size_t n = end - begin;
+    const auto chunk_terms = noise_terms_of_chunk(terms, begin, end);
+    if (rms_estimator)
+    {
+      plane_lot::detail::combine_noise_map_rms(rms.subspan(begin, n), noise.rms_floor, chunk_terms,
+                                               noise_map_span.subspan(begin, n), chunk_sums);
+    }
+    else
+    {
+      plane_lot::detail::combine_noise_map_constant(noise.global_mad, chunk_terms, noise_map_span.subspan(begin, n),
+                                                    chunk_sums);
+    }
+  };
 
   if (sums && in.pb_ivar != nullptr)
   {
+    // each chunk's inverse variance is computed into scratch.band_iv, then added into pb_ivar under the chunk's lock
     double *const channel_ivar = in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels;
-    add_by_chunks(in.pb_ivar_locks, n_pixels,
-                  [&](size_t begin, size_t end)
-                  {
-                    plane_lot::detail::add_into(sums->band_iv.subspan(begin, end - begin),
-                                                {channel_ivar + begin, end - begin});
-                  });
+    const size_t n_chunks = in.pb_ivar_locks.size();
+    scratch.band_iv.resize((n_pixels + n_chunks - 1) / n_chunks);
+    for (size_t chunk = 0; chunk < n_chunks; ++chunk)
+    {
+      const size_t begin = chunk * n_pixels / n_chunks;
+      const size_t n = (chunk + 1) * n_pixels / n_chunks - begin;
+      const std::span<double> band_iv(scratch.band_iv.data(), n);
+      combine(begin, begin + n,
+              plane_lot::detail::InverseVarianceSums{sums->inverse_variance.subspan(begin, n),
+                                                     sums->model_excess.subspan(begin, n), band_iv});
+      const std::lock_guard<std::mutex> guard(in.pb_ivar_locks[chunk]);
+      plane_lot::detail::add_into(band_iv, {channel_ivar + begin, n});
+    }
+  }
+  else
+  {
+    combine(0, n_pixels, sums);
   }
 
   noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels}, scratch.radix_histogram);
@@ -1198,8 +1244,7 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
       out.inv_var.assign(n_pixels, 0.);
       out.model_excess.assign(n_pixels, 0.);
     }
-    scratch.band_iv.resize(n_pixels);
-    sums = plane_lot::detail::InverseVarianceSums{out.inv_var, out.model_excess, scratch.band_iv};
+    sums = plane_lot::detail::InverseVarianceSums{out.inv_var, out.model_excess, {}};
   }
   const auto noise = spectron_noise_stage(scratch, config, in, slice, usable, sums);
   out.mednoises[i_slice] = noise.median;

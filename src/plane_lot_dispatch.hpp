@@ -510,7 +510,7 @@ struct ProcessBandScratch
   xt::xtensor<float, 2> beam_kernel;          ///< a spectron slice's beam kernel
   xt::xtensor<float, 2> psf_stamp;            ///< stamp of a spectron detection's PSF-shape measurement
   std::vector<std::int32_t> psf_distance;     ///< workspace of stamp_psf_shape()
-  std::vector<double> band_iv;                ///< a spectron single-band slice's inverse variance, for pb_ivar
+  std::vector<double> band_iv;                ///< one chunk of a spectron single-band slice's inverse variance
 };
 
 /**
