@@ -45,7 +45,7 @@ std::vector<IslandLabel> run_label(const std::vector<unsigned char> &mask, size_
   scratch.ensure(n);
 
   const Stream stream;
-  gpu_init_labels(device_mask, n, device_labels, stream);
+  gpu_init_labels(device_mask, n, device_labels, nullptr, 0.F, nullptr, stream);
   gpu_label_islands(device_mask, static_cast<std::int32_t>(n_y), static_cast<std::int32_t>(n_x), device_labels,
                     device_count, scratch, stream);
   gpu_number_islands(device_mask, n, device_labels, scratch, stream);

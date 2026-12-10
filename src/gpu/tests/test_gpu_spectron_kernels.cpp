@@ -780,3 +780,57 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     CHECK(max_sigma[0] == Catch::Approx(summary.max_sigma).epsilon(1e-5));
   }
 }
+
+TEST_CASE("gpu_init_labels with values gives the CPU's threshold_mask and its initial labels",
+          "[gpu][spectron][threshold_mask]")
+{
+  const Stream stream;
+  constexpr std::size_t n_pixels = 5003;
+  constexpr float threshold = 2.5F;
+  auto values = test_values(n_pixels, 3.F, 21); // with NaN, infinities and zeros
+  values[20] = threshold;                       // kept: |value| >= threshold
+  values[21] = -threshold;
+  values[22] = std::nextafter(threshold, 0.F); // dropped
+  std::mt19937 generator(22);
+  std::bernoulli_distribution in_mask(0.8);
+  std::vector<bool> mask(n_pixels);
+  for (std::size_t i = 0; i < n_pixels; ++i)
+  {
+    mask[i] = in_mask(generator);
+  }
+  for (std::size_t i = 0; i < 23; ++i)
+  {
+    mask[i] = true; // the specials are in the mask
+  }
+
+  const auto host_mask = std::make_unique<bool[]>(n_pixels);
+  std::copy(mask.begin(), mask.end(), host_mask.get());
+  const auto expected = std::make_unique<bool[]>(n_pixels);
+  breifast::plane_lot::detail::threshold_mask(values, {host_mask.get(), n_pixels}, threshold,
+                                              {expected.get(), n_pixels});
+  CHECK(std::count(expected.get(), expected.get() + n_pixels, true) > 0);
+
+  const auto device_values = upload(values);
+  for (const bool in_place : {false, true})
+  {
+    INFO("in place " << in_place);
+    auto device_mask = upload(mask);
+    DeviceVector<bool> device_out(n_pixels);
+    bool *const out = in_place ? device_mask.data() : device_out.data();
+    DeviceVector<breifast::gpu::IslandLabel> device_labels(n_pixels);
+    breifast::gpu::gpu_init_labels(device_mask, n_pixels, device_labels, device_values, threshold, out, stream);
+    const auto out_mask = download(out, n_pixels, stream);
+    const auto labels = download(device_labels, stream);
+
+    std::size_t mask_mismatches = 0;
+    std::size_t label_mismatches = 0;
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      mask_mismatches += out_mask[i] == expected[i] ? 0 : 1;
+      const auto label = expected[i] ? static_cast<breifast::gpu::IslandLabel>(i) : breifast::gpu::background_label;
+      label_mismatches += labels[i] == label ? 0 : 1;
+    }
+    CHECK(mask_mismatches == 0);
+    CHECK(label_mismatches == 0);
+  }
+}

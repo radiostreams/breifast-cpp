@@ -648,16 +648,21 @@ void gpu_number_islands(const bool *mask, size_t n, IslandLabel *labels, const L
                         cudaStream_t stream = nullptr);
 
 /**
- * \brief Initial labels of gpu_label_islands for `mask`.
+ * \brief Initial labels of gpu_label_islands for `mask`, cut at `|values| >= threshold` when `values` is given.
  *
- * The flat index where `mask` is set, background_label elsewhere.
+ * The flat index where the (cut) mask is set, background_label elsewhere. With `values`, the cut mask
+ * `mask && |values| >= threshold` (the CPU threshold_mask) is also written to `out_mask`, which may be `mask`.
  *
- * \param mask    `[n]` bools.
- * \param n       Number of pixels.
- * \param labels  [out] `[n]` labels, written completely.
- * \param stream  Stream the work is enqueued on.
+ * \param mask       `[n]` bools.
+ * \param n          Number of pixels.
+ * \param labels     [out] `[n]` labels, written completely.
+ * \param values     `[n]` floats the mask is cut on, or `nullptr` for no cut.
+ * \param threshold  The lowest `|value|` kept.
+ * \param out_mask   [out] `[n]` bools, the cut mask, written completely when `values` is given; may be `mask`.
+ * \param stream     Stream the work is enqueued on.
  */
-void gpu_init_labels(const bool *mask, size_t n, IslandLabel *labels, cudaStream_t stream = nullptr);
+void gpu_init_labels(const bool *mask, size_t n, IslandLabel *labels, const float *values = nullptr,
+                     float threshold = 0.F, bool *out_mask = nullptr, cudaStream_t stream = nullptr);
 
 /**
  * \brief Per-label statistics of a labeled image: the `peak_per_label` outputs of the CPU label_islands() pass.

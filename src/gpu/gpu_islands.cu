@@ -20,12 +20,19 @@ namespace breifast::gpu
 
 namespace
 {
-__global__ void init_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels)
+__global__ void init_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels,
+                                   const float *const values, const float threshold, bool *const out_mask)
 {
   const size_t index = global_index();
   if (index < n)
   {
-    labels[index] = mask[index] ? static_cast<IslandLabel>(index) : background_label;
+    // a thread reads its pixel of the mask before writing it: out_mask may be mask
+    const bool kept = mask[index] && (values == nullptr || fabsf(values[index]) >= threshold);
+    if (values != nullptr)
+    {
+      out_mask[index] = kept;
+    }
+    labels[index] = kept ? static_cast<IslandLabel>(index) : background_label;
   }
 }
 
@@ -438,9 +445,11 @@ void gpu_number_islands(const bool *const mask, const size_t n, IslandLabel *con
   launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, scratch.root_ranks.data());
 }
 
-void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const labels, cudaStream_t stream)
+void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const labels, const float *const values,
+                     const float threshold, bool *const out_mask, cudaStream_t stream)
 {
-  launch_per_element(init_labels_kernel, n, stream, mask, n, labels);
+  BREIFAST_CHECK(values == nullptr || out_mask != nullptr, "the cut mask has an output");
+  launch_per_element(init_labels_kernel, n, stream, mask, n, labels, values, threshold, out_mask);
 }
 
 void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *const baseline_flux,
