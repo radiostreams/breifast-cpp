@@ -15,7 +15,9 @@
 #include <utility>
 #include <vector>
 
+#include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"
+#include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"
 #include "cpu/order_statistics.hpp"
 #include "cpu/pointwise.hpp"
@@ -886,4 +888,69 @@ TEST_CASE("gpu_fill_islands writes the CPU's fill_island over the kept islands",
     mismatches += same_float(out[i], expected[i]) ? 0 : 1;
   }
   CHECK(mismatches == 0);
+}
+
+TEST_CASE("gpu_stamp_beam_chi2 gives the CPU's stamp_beam_chi2 with NaN pixels and NaN extremes",
+          "[gpu][spectron][beam_chi2]")
+{
+  const Stream stream;
+  constexpr std::int32_t n_y = 40;
+  constexpr std::int32_t n_x = 50;
+  constexpr std::int32_t halfsize = 4;
+  constexpr float max_to_std = 3.7F;
+  auto plane = test_values(static_cast<std::size_t>(n_y * n_x), 1.F, 26); // row 0 holds NaN, infinities and zeros
+  plane[static_cast<std::size_t>(20 * n_x + 21)] = std::numeric_limits<float>::quiet_NaN();
+  const xt::xtensor<float, 2> kernel = breifast::build_gaussian_beam_kernel(halfsize, 1.5F, 1.1F, 0.3F);
+  const std::span<const float> kernel_span(kernel.data(), kernel.size());
+  const float kernel_sum = xt::sum(kernel)();
+
+  // corners, edges, the specials of row 0, a NaN pixel near (20, 20), clean interior peaks
+  const std::vector<std::int64_t> peak_y{0, n_y - 1, 0, 2, 20, 20, 30, 12, 25, 33};
+  const std::vector<std::int64_t> peak_x{0, n_x - 1, 6, 30, 20, 26, 10, 40, n_x - 2, 25};
+  // the extremes of the donuts: finite, 0, and NaN when a donut has a NaN
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<float> extreme{2.F, 3.F, 4.F, 0.F, nan, 2.5F, 3.5F, 1.F, nan, 4.5F};
+  const std::size_t n_islands = peak_y.size();
+
+  std::vector<float> expected(n_islands);
+  std::vector<float> stamp(static_cast<std::size_t>((2 * halfsize + 1) * (2 * halfsize + 1)));
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    breifast::plane_lot::detail::stamp_extract(plane, n_y, n_x, static_cast<std::int32_t>(peak_y[i]),
+                                               static_cast<std::int32_t>(peak_x[i]), halfsize, stamp);
+    expected[i] = breifast::plane_lot::detail::stamp_beam_chi2(stamp, kernel_span, halfsize, extreme[i] / max_to_std);
+  }
+
+  const auto device_plane = upload(plane);
+  const auto device_peak_y = upload(peak_y);
+  const auto device_peak_x = upload(peak_x);
+  const auto device_kernel = upload(std::vector<float>(kernel_span.begin(), kernel_span.end()));
+  const auto device_extreme = upload(extreme);
+  DeviceVector<float> device_chi2(n_islands);
+  const breifast::gpu::StampWindows windows{.plane = device_plane.data(),
+                                            .n_y = n_y,
+                                            .n_x = n_x,
+                                            .peak_y = device_peak_y.data(),
+                                            .peak_x = device_peak_x.data(),
+                                            .radius = halfsize,
+                                            .inner_half = -1};
+  breifast::gpu::gpu_stamp_beam_chi2(windows, device_kernel, kernel_sum,
+                                     static_cast<breifast::gpu::IslandLabel>(n_islands), device_extreme,
+                                     1.F / max_to_std, device_chi2, stream);
+  const auto chi2 = download(device_chi2, stream);
+
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    INFO("island " << i << ": " << chi2[i] << " against " << expected[i]);
+    if (std::isnan(expected[i]))
+    {
+      CHECK(std::isnan(chi2[i]));
+    }
+    else
+    {
+      CHECK(chi2[i] == Catch::Approx(expected[i]).epsilon(1e-5));
+    }
+  }
+  CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return std::isnan(value); }) > 0);
+  CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return value > 0.F; }) > 0);
 }
