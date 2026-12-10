@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -668,11 +669,13 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
   {
     std::size_t n_pixels; ///< a multiple of 4 takes the float4 loads, else the pixels go one by one
     bool shared_cutoff;   ///< one cutoff map for every channel (stride 0), else one per channel
+    bool cutoffs;         ///< with the cutoff maps, else none: the NaN SNRs then reach the last mask
   };
-  for (const auto &[n_pixels, shared_cutoff] :
-       {Case{4096, false}, Case{4097, false}, Case{4096, true}, Case{4097, true}})
+  for (const auto &[n_pixels, shared_cutoff, cutoffs] :
+       {Case{4096, false, true}, Case{4097, false, true}, Case{4096, true, true}, Case{4097, true, true},
+        Case{4096, false, false}})
   {
-    INFO(n_pixels << " pixels, shared cutoff " << shared_cutoff);
+    INFO(n_pixels << " pixels, shared cutoff " << shared_cutoff << ", cutoffs " << cutoffs);
     std::mt19937 generator(static_cast<unsigned int>(n_pixels) + (shared_cutoff ? 1U : 0U));
     std::normal_distribution<float> normal(0.F, 3.F);
     std::uniform_real_distribution<float> uniform(0.F, 1.F);
@@ -687,6 +690,10 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     }
     noise[5] = 0.F; // invalid noise: SNR 0, out of the masks
     noise[6] = std::numeric_limits<float>::quiet_NaN();
+    plane[9] = std::numeric_limits<float>::quiet_NaN(); // a NaN SNR under a valid noise: out of every mask
+    plane[10] = -std::numeric_limits<float>::quiet_NaN();
+    accept[9] = true;
+    accept[10] = true;
 
     const std::size_t cutoff_stride = shared_cutoff ? 0 : n_pixels;
     const std::size_t n_maps = shared_cutoff ? 1 : static_cast<std::size_t>(n_channels);
@@ -718,9 +725,10 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     {
       histogram.assign(n_bins, 0);
     }
-    const auto summary =
-        cpu::snr_and_filters(plane, noise, snr_mean, flux_mean, params, expected_snr, {expected_mask.get(), n_pixels},
-                             {expected_histograms[0], expected_histograms[1], expected_histograms[2]});
+    const auto summary = cpu::snr_and_filters(
+        plane, noise, cutoffs ? std::span<const float>(snr_mean) : std::span<const float>(),
+        cutoffs ? std::span<const float>(flux_mean) : std::span<const float>(), params, expected_snr,
+        {expected_mask.get(), n_pixels}, {expected_histograms[0], expected_histograms[1], expected_histograms[2]});
 
     // the GPU: the band of the cutoff cubes with the usable flags
     params.band_start = band_start;
@@ -739,10 +747,11 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     DeviceVector<float> device_min(1);
     DeviceVector<float> device_max(1);
     DeviceVector<breifast::gpu::IslandLabel> device_labels(n_pixels);
-    breifast::gpu::gpu_snr_and_filters(device_plane, device_noise, device_snr_cutoff, device_flux_cutoff, cutoff_stride,
-                                       device_usable, device_median_noise, n_pixels, params, device_snr, device_accept,
-                                       device_mask, device_histograms[0], device_histograms[1], device_histograms[2],
-                                       device_min, device_max, device_labels, stream);
+    breifast::gpu::gpu_snr_and_filters(device_plane, device_noise, cutoffs ? device_snr_cutoff.data() : nullptr,
+                                       cutoffs ? device_flux_cutoff.data() : nullptr, cutoff_stride, device_usable,
+                                       device_median_noise, n_pixels, params, device_snr, device_accept, device_mask,
+                                       device_histograms[0], device_histograms[1], device_histograms[2], device_min,
+                                       device_max, device_labels, stream);
     const auto snr = download(device_snr, stream);
     const auto mask = download(device_mask.data(), n_pixels, stream);
     const auto min_sigma = download(device_min, stream);
