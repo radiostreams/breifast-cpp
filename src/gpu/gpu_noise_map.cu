@@ -694,4 +694,98 @@ void gpu_combine_noise_map(const float *rms, const float *base_noise, const floa
   radix_median(CombineNoise{rms, base_noise, selfnoise_offset, dde_noise, selfnoise_scale, dde_scale, out_noise_map},
                out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream);
 }
+
+namespace
+{
+/**
+ * \brief The noise of each pixel of a spectron slice, stored as the median's first pass reads it, with its
+ * inverse-variance sums: the loop of the CPU combine_noise_map_rms and combine_noise_map_constant.
+ *
+ * Each pixel is read once, by the first pass: the sums are added to once.
+ */
+struct SpectronNoise
+{
+  const float *rms;
+  const float *base_noise;
+  GpuNoiseTerms terms;
+  GpuInverseVarianceSums sums; ///< inverse_variance nullptr: no sums
+  float base_factor;           ///< 1 + terms.noise_floor_excess, rounded to float
+  float *out_noise_map;
+
+  /// 4 blocks per SM: 64 registers for the double model term and the sums
+  static constexpr unsigned int min_blocks_per_sm = 4;
+
+  __device__ float operator()(const size_t i) const
+  {
+    const float rms_value = rms != nullptr ? rms[i] : 0.F;
+    const float base = rms != nullptr && !(rms_value < *base_noise) ? rms_value : *base_noise;
+    const float dde_term = terms.dde_scale * terms.dde_noise[i];
+    const float selfnoise_term = terms.selfnoise_scale * terms.selfnoise_offset[i];
+    const float sum = base * base * base_factor + selfnoise_term + dde_term;
+
+    double model_term = 0.;
+    if (terms.n_bands > 0)
+    {
+      for (std::int32_t band = 0; band < terms.n_bands; ++band)
+      {
+        model_term += terms.band_coefficients[band] *
+                      static_cast<double>(terms.band_models[static_cast<size_t>(band) * terms.band_models_stride + i]);
+      }
+    }
+    else if (terms.model != nullptr)
+    {
+      model_term = terms.model[i];
+    }
+
+    double noise = sqrt(static_cast<double>(sum) + model_term);
+    if (terms.scale != nullptr)
+    {
+      noise *= terms.scale[i];
+    }
+    const auto result = static_cast<float>(noise);
+    out_noise_map[i] = result;
+
+    if (sums.inverse_variance != nullptr)
+    {
+      const double inverse_variance =
+          (result != 0.F && isfinite(result) && base > 0.F) ? static_cast<double>(1.F / (base * base)) : 0.;
+      if (inverse_variance != 0.)
+      {
+        sums.inverse_variance[i] += inverse_variance;
+        sums.model_excess[i] +=
+            inverse_variance * (static_cast<double>(selfnoise_term) + static_cast<double>(dde_term) + model_term);
+        if (sums.channel_ivar != nullptr)
+        {
+          atomicAdd(&sums.channel_ivar[i], inverse_variance); // planes of other slots add into the same channel
+        }
+      }
+    }
+    return result;
+  }
+  __device__ float4 load4(const size_t i4) const
+  {
+    return {(*this)(4 * i4), (*this)(4 * i4 + 1), (*this)(4 * i4 + 2), (*this)(4 * i4 + 3)};
+  }
+};
+} // namespace
+
+void gpu_spectron_noise_map(const float *rms, const float *base_noise, const GpuNoiseTerms &terms,
+                            const GpuInverseVarianceSums *sums, float *out_noise_map, const size_t n_pixels,
+                            float *out_median, MedianScratch &scratch, cudaStream_t stream)
+{
+  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
+  BREIFAST_CHECK(terms.selfnoise_offset != nullptr && terms.dde_noise != nullptr,
+                 "the selfnoise offset and DDE noise maps are given");
+  BREIFAST_CHECK(terms.n_bands == 0 || (terms.band_models != nullptr && terms.band_coefficients != nullptr),
+                 "the band models come with their coefficients");
+  BREIFAST_CHECK(sums == nullptr || (sums->inverse_variance != nullptr && sums->model_excess != nullptr),
+                 "the inverse variance and model excess sums are given");
+  const SpectronNoise source{rms,
+                             base_noise,
+                             terms,
+                             sums != nullptr ? *sums : GpuInverseVarianceSums{},
+                             static_cast<float>(1.0 + terms.noise_floor_excess),
+                             out_noise_map};
+  radix_median(source, out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream, true);
+}
 } // namespace breifast::gpu

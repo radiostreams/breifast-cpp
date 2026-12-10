@@ -288,6 +288,65 @@ void gpu_combine_noise_map(const float *rms, const float *base_noise, const floa
                            size_t n_pixels, float *out_median, MedianScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
+ * \brief The terms of a spectron noise map besides the base noise: the CPU NoiseTerms, with device pointers.
+ *
+ * `noise = sqrt((1 + noise_floor_excess) * base^2 + selfnoise_scale * selfnoise_offset + dde_scale * dde_noise +
+ * model_term) * scale`, where `model_term` is `sum_k band_coefficients[k] * band_models[k]` when `n_bands > 0`, else
+ * `model`, or 0 when `model` is nullptr. The first three terms are added in float, the model term is summed in double,
+ * and the square root is taken in double.
+ */
+struct GpuNoiseTerms
+{
+  const float *selfnoise_offset = nullptr;   ///< [n_pixels] self-noise offset map
+  float selfnoise_scale = 0;                 ///< factor of `selfnoise_offset`
+  const float *dde_noise = nullptr;          ///< [n_pixels] direction-dependent-effects noise map
+  float dde_scale = 0;                       ///< factor of `dde_noise`
+  const float *model = nullptr;              ///< [n_pixels] noise-model image, or nullptr
+  const float *band_models = nullptr;        ///< [n_bands, n_pixels] per-band noise models of the slice
+  size_t band_models_stride = 0;             ///< elements between two bands of `band_models`
+  std::int32_t n_bands = 0;                  ///< bands of `band_models`, 0 to use `model`
+  const double *band_coefficients = nullptr; ///< [n_bands] w_k^2 / (sum w)^2; 0 for a band that is not usable
+  const float *scale = nullptr;              ///< [n_pixels] final factor of the noise map, or nullptr for 1
+  double noise_floor_excess = 0.;            ///< the base noise squared is multiplied by 1 + noise_floor_excess
+};
+
+/**
+ * \brief Per-pixel sums of the inverse variance of single-band slices: the CPU InverseVarianceSums, with device
+ *        pointers.
+ *
+ * iv = 1 / base^2 (float) where the noise map is non-zero and finite and base > 0, else 0.
+ */
+struct GpuInverseVarianceSums
+{
+  double *inverse_variance = nullptr; ///< [n_pixels] += iv
+  double *model_excess = nullptr;     ///< [n_pixels] += iv * (selfnoise term + dde term + noise-model term)
+  double *channel_ivar = nullptr;     ///< [n_pixels] += iv, atomically: the slice's pb_ivar channel; or nullptr
+};
+
+/**
+ * \brief Noise map of a spectron slice, as the CPU combine_noise_map_rms / combine_noise_map_constant, and its median
+ *        over the pixels that are not NaN.
+ *
+ * `base[p] = max(rms[p], *base_noise)` with an RMS map, where `base_noise` is the RMS floor; `rms == nullptr` gives
+ * `base[p] = *base_noise` (the global MAD) for every pixel. With `sums`, also adds each pixel's inverse variance to
+ * them. The noise map's kernel is the first pass of the median, as gpu_nanmedian() computes it. Device pointers; the
+ * work is enqueued on `stream`.
+ *
+ * \param rms            `[n_pixels]` floats, or `nullptr`.
+ * \param base_noise     One device float.
+ * \param terms          The other terms of the noise map.
+ * \param sums           [in,out] The inverse-variance sums to add to (single-band slices), or `nullptr`.
+ * \param out_noise_map  [out] `[n_pixels]` floats, written completely.
+ * \param n_pixels       Number of pixels of the plane.
+ * \param out_median     [out] One device float: NaN when every pixel of the noise map is NaN.
+ * \param scratch        [in,out] Scratch of the median.
+ * \param stream         Stream the work is enqueued on.
+ */
+void gpu_spectron_noise_map(const float *rms, const float *base_noise, const GpuNoiseTerms &terms,
+                            const GpuInverseVarianceSums *sums, float *out_noise_map, size_t n_pixels,
+                            float *out_median, MedianScratch &scratch, cudaStream_t stream = nullptr);
+
+/**
  * \brief SNR and mask cascade of one band, fused.
  *
  * `snr`, the four cumulative masks, the histogram counts and the SNR min/max over the accepted pixels, in one pass over

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <utility>
 #include <vector>
@@ -480,5 +481,172 @@ TEST_CASE("gpu_rms_noise_map leaves the non-finite pixels out, as the CPU rms_no
     CHECK(std::count(expected.begin(), expected.end(), 0.F) > 0);
     CHECK_THAT(rms, Catch::Matchers::Approx(expected).epsilon(1e-5F));
     CHECK(median[0] == Catch::Approx(expected_median).epsilon(1e-5));
+  }
+}
+
+TEST_CASE("gpu_spectron_noise_map gives the CPU's noise map, inverse-variance sums and nanmedian",
+          "[gpu][spectron][noise_map]")
+{
+  namespace cpu = breifast::plane_lot::detail;
+  const Stream stream;
+  breifast::gpu::MedianScratch median_scratch;
+  std::vector<std::uint32_t> histogram;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  constexpr std::size_t n_pixels = 10007; // not a multiple of 4: the last values go one by one
+  constexpr std::int32_t n_bands = 3;
+  constexpr std::size_t band_stride = n_pixels + 5;
+
+  const auto uniform_values = [&](const unsigned int seed, const float low, const float high)
+  {
+    std::mt19937 generator(seed);
+    std::uniform_real_distribution<float> uniform(low, high);
+    std::vector<float> values(n_pixels);
+    for (auto &value : values)
+    {
+      value = uniform(generator);
+    }
+    return values;
+  };
+  auto rms = uniform_values(1, 0.F, 2.F);
+  rms[3] = 0.F; // windows without a finite pixel
+  rms[4] = 0.F;
+  auto dde = uniform_values(2, 0.F, 0.5F);
+  dde[7] = nan; // a NaN noise term: a NaN noise and no inverse variance
+  const auto selfnoise = uniform_values(3, -0.2F, 0.5F);
+  const auto model = uniform_values(4, 0.F, 0.3F);
+  std::vector<float> band_models(static_cast<std::size_t>(n_bands) * band_stride);
+  {
+    const auto values = uniform_values(5, 0.F, 0.3F);
+    for (std::size_t i = 0; i < band_models.size(); ++i)
+    {
+      band_models[i] = values[i % n_pixels];
+    }
+  }
+  const std::vector<double> band_coefficients{0.25, 0., 0.5};
+  const auto scale = uniform_values(6, 0.5F, 1.5F);
+  const auto inverse_variance_start = uniform_values(7, 0.F, 1.F);
+  const auto model_excess_start = uniform_values(8, 0.F, 1.F);
+  const auto channel_ivar_start = uniform_values(9, 0.F, 1.F);
+
+  const auto device_rms = upload(rms);
+  const auto device_dde = upload(dde);
+  const auto device_selfnoise = upload(selfnoise);
+  const auto device_model = upload(model);
+  const auto device_band_models = upload(band_models);
+  const auto device_band_coefficients = upload(band_coefficients);
+  const auto device_scale = upload(scale);
+
+  struct Case
+  {
+    bool rms_map;      ///< base from the rms map, else the constant
+    bool band_models;  ///< the band models, else the model image
+    bool scale_map;    ///< with the scale map
+    bool sums;         ///< with the inverse-variance sums
+    bool channel_ivar; ///< with pb_ivar's channel
+  };
+  for (const auto &[rms_map, use_band_models, scale_map, with_sums, with_channel_ivar] :
+       {Case{true, true, true, true, true}, Case{false, false, false, true, false},
+        Case{true, false, true, false, false}, Case{false, true, false, true, true}})
+  {
+    INFO("rms " << rms_map << ", band models " << use_band_models << ", scale " << scale_map << ", sums " << with_sums
+                << ", pb_ivar " << with_channel_ivar);
+    const float base_noise = rms_map ? 0.8F : 1.1F;
+
+    cpu::NoiseTerms terms{.selfnoise_offset = selfnoise,
+                          .selfnoise_scale = 1.3F,
+                          .dde_noise = dde,
+                          .dde_scale = 0.7F,
+                          .noise_floor_excess = 0.05};
+    breifast::gpu::GpuNoiseTerms device_terms{.selfnoise_offset = device_selfnoise.data(),
+                                              .selfnoise_scale = 1.3F,
+                                              .dde_noise = device_dde.data(),
+                                              .dde_scale = 0.7F,
+                                              .noise_floor_excess = 0.05};
+    if (use_band_models)
+    {
+      terms.band_models = band_models;
+      terms.band_models_stride = band_stride;
+      terms.band_coefficients = band_coefficients;
+      device_terms.band_models = device_band_models.data();
+      device_terms.band_models_stride = band_stride;
+      device_terms.n_bands = n_bands;
+      device_terms.band_coefficients = device_band_coefficients.data();
+    }
+    else
+    {
+      terms.model = model;
+      device_terms.model = device_model.data();
+    }
+    if (scale_map)
+    {
+      terms.scale = scale;
+      device_terms.scale = device_scale.data();
+    }
+
+    std::vector<float> expected(n_pixels);
+    std::vector<double> expected_iv(inverse_variance_start.begin(), inverse_variance_start.end());
+    std::vector<double> expected_excess(model_excess_start.begin(), model_excess_start.end());
+    std::vector<double> expected_channel(channel_ivar_start.begin(), channel_ivar_start.end());
+    std::vector<double> band_iv(n_pixels);
+    std::optional<cpu::InverseVarianceSums> sums;
+    if (with_sums)
+    {
+      sums = cpu::InverseVarianceSums{expected_iv, expected_excess, band_iv};
+    }
+    if (rms_map)
+    {
+      cpu::combine_noise_map_rms(rms, base_noise, terms, expected, sums);
+    }
+    else
+    {
+      cpu::combine_noise_map_constant(base_noise, terms, expected, sums);
+    }
+    if (with_channel_ivar)
+    {
+      cpu::add_into(band_iv, expected_channel);
+    }
+    const float expected_median = breifast::detail::median::radix_nanmedian_of(expected, histogram);
+
+    auto device_iv = upload(std::vector<double>(inverse_variance_start.begin(), inverse_variance_start.end()));
+    auto device_excess = upload(std::vector<double>(model_excess_start.begin(), model_excess_start.end()));
+    auto device_channel = upload(std::vector<double>(channel_ivar_start.begin(), channel_ivar_start.end()));
+    const breifast::gpu::GpuInverseVarianceSums device_sums{device_iv.data(), device_excess.data(),
+                                                            with_channel_ivar ? device_channel.data() : nullptr};
+    const auto device_base_noise = upload(std::vector<float>{base_noise});
+    DeviceVector<float> device_noise_map(n_pixels);
+    DeviceVector<float> device_median(1);
+    breifast::gpu::gpu_spectron_noise_map(rms_map ? device_rms.data() : nullptr, device_base_noise.data(), device_terms,
+                                          with_sums ? &device_sums : nullptr, device_noise_map, n_pixels, device_median,
+                                          median_scratch, stream);
+    const auto noise_map = download(device_noise_map, stream);
+    const auto median = download(device_median, stream);
+    const auto out_iv = download(device_iv, stream);
+    const auto out_excess = download(device_excess, stream);
+    const auto out_channel = download(device_channel, stream);
+
+    const auto close = [](const double a, const double b)
+    { return a == b || (std::isnan(a) && std::isnan(b)) || std::abs(a - b) <= 1e-5 * std::abs(b); };
+    const auto mismatches = [&](const auto &out, const auto &reference, const char *name)
+    {
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < n_pixels; ++i)
+      {
+        if (!close(out[i], reference[i]))
+        {
+          if (count < 5)
+          {
+            UNSCOPED_INFO(name << " pixel " << i << ": gpu " << out[i] << ", cpu " << reference[i]);
+          }
+          ++count;
+        }
+      }
+      return count;
+    };
+    CHECK(std::isnan(noise_map[7]));
+    CHECK(mismatches(noise_map, expected, "noise map") == 0);
+    CHECK(close(median[0], expected_median));
+    CHECK(mismatches(out_iv, expected_iv, "inverse variance") == 0);
+    CHECK(mismatches(out_excess, expected_excess, "model excess") == 0);
+    CHECK(mismatches(out_channel, expected_channel, "pb_ivar channel") == 0);
   }
 }
