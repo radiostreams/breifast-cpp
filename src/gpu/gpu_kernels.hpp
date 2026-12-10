@@ -665,6 +665,21 @@ void gpu_init_labels(const bool *mask, size_t n, IslandLabel *labels, const floa
                      float threshold = 0.F, bool *out_mask = nullptr, cudaStream_t stream = nullptr);
 
 /**
+ * \brief Writes each kept island's value over its pixels: the CPU fill_island for every kept label.
+ *
+ * Pixels of a dropped island and background pixels are left as they are. Device pointers; enqueued on `stream`.
+ *
+ * \param labels           `[n]` island labels from gpu_number_islands, `1..count`, 0 elsewhere.
+ * \param n                Number of pixels.
+ * \param value_per_label  `[count]` floats, the value of label `l` at `l - 1`.
+ * \param kept_per_label   `[count]` bools, whether label `l` (at `l - 1`) is written.
+ * \param out              [in,out] `[n]` floats.
+ * \param stream           Stream the work is enqueued on.
+ */
+void gpu_fill_islands(const IslandLabel *labels, size_t n, const float *value_per_label, const bool *kept_per_label,
+                      float *out, cudaStream_t stream = nullptr);
+
+/**
  * \brief Per-label statistics of a labeled image: the `peak_per_label` outputs of the CPU label_islands() pass.
  *
  * For every label `1..n_labels`, over the pixels carrying that label:

@@ -203,6 +203,20 @@ __global__ void scatter_labels_kernel(const bool *const mask, const size_t n, Is
   }
 }
 
+__global__ void fill_islands_kernel(const IslandLabel *const labels, const size_t n, const float *const value_per_label,
+                                    const bool *const kept_per_label, float *const out)
+{
+  const size_t i = global_index();
+  if (i < n)
+  {
+    const IslandLabel label = labels[i];
+    if (label != 0U && kept_per_label[label - 1])
+    {
+      out[i] = value_per_label[label - 1];
+    }
+  }
+}
+
 __global__ void island_boost_atomic_kernel(const IslandLabel *const labels_per_pixel, const size_t n_pixels,
                                            const float *const baseline_flux, const IslandLabel n_labels,
                                            const float *const flux_per_label, unsigned long long *const keys)
@@ -450,6 +464,12 @@ void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const 
 {
   BREIFAST_CHECK(values == nullptr || out_mask != nullptr, "the cut mask has an output");
   launch_per_element(init_labels_kernel, n, stream, mask, n, labels, values, threshold, out_mask);
+}
+
+void gpu_fill_islands(const IslandLabel *const labels, const size_t n, const float *const value_per_label,
+                      const bool *const kept_per_label, float *const out, cudaStream_t stream)
+{
+  launch_per_element(fill_islands_kernel, n, stream, labels, n, value_per_label, kept_per_label, out);
 }
 
 void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *const baseline_flux,

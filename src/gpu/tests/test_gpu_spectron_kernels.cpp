@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "cpu/channel_reductions.hpp"
+#include "cpu/islands.hpp"
 #include "cpu/order_statistics.hpp"
 #include "cpu/pointwise.hpp"
 #include "cpu/scalar_reductions.hpp"
@@ -833,4 +834,56 @@ TEST_CASE("gpu_init_labels with values gives the CPU's threshold_mask and its in
     CHECK(mask_mismatches == 0);
     CHECK(label_mismatches == 0);
   }
+}
+
+TEST_CASE("gpu_fill_islands writes the CPU's fill_island over the kept islands", "[gpu][spectron][fill_islands]")
+{
+  const Stream stream;
+  constexpr std::size_t n_y = 61;
+  constexpr std::size_t n_x = 83;
+  constexpr std::size_t n_pixels = n_y * n_x;
+  std::mt19937 generator(23);
+  std::bernoulli_distribution in_mask(0.45);
+  xt::xtensor<bool, 2> mask({n_y, n_x});
+  for (auto &pixel : mask)
+  {
+    pixel = in_mask(generator);
+  }
+  const xt::xtensor<float, 2> image = xt::ones<float>({n_y, n_x});
+  const auto islands = breifast::islands::label_islands(mask, image, image);
+  const std::size_t n_islands = islands.peak_per_label.size();
+  REQUIRE(n_islands > 10);
+
+  // every third island dropped; the values hold NaN, infinities and zeros
+  const auto values = test_values(n_islands, 3.F, 24);
+  std::vector<bool> kept(n_islands);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    kept[i] = i % 3 != 1;
+  }
+  const auto out_before = test_values(n_pixels, 1.F, 25);
+  auto expected = out_before;
+  const std::span<const breifast::islands::IslandLabel> labels(islands.labels.data(), n_pixels);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    if (kept[i])
+    {
+      breifast::islands::fill_island(labels, n_x, islands.peak_per_label[i],
+                                     static_cast<breifast::islands::IslandLabel>(i + 1), values[i], expected);
+    }
+  }
+
+  const auto device_labels = upload(std::vector<breifast::gpu::IslandLabel>(labels.begin(), labels.end()));
+  const auto device_values = upload(values);
+  const auto device_kept = upload(kept);
+  auto device_out = upload(out_before);
+  breifast::gpu::gpu_fill_islands(device_labels, n_pixels, device_values, device_kept, device_out, stream);
+  const auto out = download(device_out, stream);
+
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < n_pixels; ++i)
+  {
+    mismatches += same_float(out[i], expected[i]) ? 0 : 1;
+  }
+  CHECK(mismatches == 0);
 }
