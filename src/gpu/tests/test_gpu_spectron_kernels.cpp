@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_vector.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include "cpu/order_statistics.hpp"
 #include "cpu/pointwise.hpp"
 #include "cpu/scalar_reductions.hpp"
+#include "cpu/snr_filters.hpp"
 #include "cpu/windows.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_test_utils.hpp"
@@ -648,5 +650,124 @@ TEST_CASE("gpu_spectron_noise_map gives the CPU's noise map, inverse-variance su
     CHECK(mismatches(out_iv, expected_iv, "inverse variance") == 0);
     CHECK(mismatches(out_excess, expected_excess, "model excess") == 0);
     CHECK(mismatches(out_channel, expected_channel, "pb_ivar channel") == 0);
+  }
+}
+
+TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR stage", "[gpu][spectron][snr_cutoff]")
+{
+  namespace cpu = breifast::plane_lot::detail;
+  const Stream stream;
+  constexpr std::int32_t n_channels = 8;
+  constexpr std::int32_t band_start = 2;
+  constexpr std::int32_t band_stop = 7;
+  // channels 2, 4 and 6 of the band are usable
+  const std::array<bool, n_channels> usable{true, true, true, false, true, false, true, true};
+  const auto device_usable = upload(std::vector<bool>(usable.begin(), usable.end()));
+
+  struct Case
+  {
+    std::size_t n_pixels; ///< a multiple of 4 takes the float4 loads, else the pixels go one by one
+    bool shared_cutoff;   ///< one cutoff map for every channel (stride 0), else one per channel
+  };
+  for (const auto &[n_pixels, shared_cutoff] :
+       {Case{4096, false}, Case{4097, false}, Case{4096, true}, Case{4097, true}})
+  {
+    INFO(n_pixels << " pixels, shared cutoff " << shared_cutoff);
+    std::mt19937 generator(static_cast<unsigned int>(n_pixels) + (shared_cutoff ? 1U : 0U));
+    std::normal_distribution<float> normal(0.F, 3.F);
+    std::uniform_real_distribution<float> uniform(0.F, 1.F);
+    std::vector<float> plane(n_pixels);
+    std::vector<float> noise(n_pixels);
+    std::vector<bool> accept(n_pixels);
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      plane[i] = normal(generator);
+      noise[i] = 0.5F + uniform(generator);
+      accept[i] = uniform(generator) < 0.9F;
+    }
+    noise[5] = 0.F; // invalid noise: SNR 0, out of the masks
+    noise[6] = std::numeric_limits<float>::quiet_NaN();
+
+    const std::size_t cutoff_stride = shared_cutoff ? 0 : n_pixels;
+    const std::size_t n_maps = shared_cutoff ? 1 : static_cast<std::size_t>(n_channels);
+    std::vector<float> snr_cutoff(n_maps * n_pixels);
+    std::vector<float> flux_cutoff(n_maps * n_pixels);
+    for (std::size_t i = 0; i < snr_cutoff.size(); ++i)
+    {
+      snr_cutoff[i] = 3.F * uniform(generator);
+      flux_cutoff[i] = 2.F * uniform(generator);
+    }
+
+    breifast::common::SnrFilterParams params{.median_noise = 1.F,
+                                             .max_sigma_bin = 20,
+                                             .histogram_detail = 2,
+                                             .reject_noise_threshold = 1.3F,
+                                             .threshold = 2.F};
+    const std::size_t n_bins = 2 * static_cast<std::size_t>(params.max_sigma_bin);
+
+    // the CPU: the cutoff maps averaged over the usable channels in double, then the one-channel cascade
+    std::vector<float> snr_mean(n_pixels);
+    std::vector<float> flux_mean(n_pixels);
+    cpu::band_mean<float>(snr_cutoff, cutoff_stride, usable, n_pixels, band_start, band_stop, snr_mean);
+    cpu::band_mean<float>(flux_cutoff, cutoff_stride, usable, n_pixels, band_start, band_stop, flux_mean);
+    std::vector<float> expected_snr(n_pixels);
+    const auto expected_mask = std::make_unique<bool[]>(n_pixels);
+    std::copy(accept.begin(), accept.end(), expected_mask.get());
+    std::array<std::vector<std::int64_t>, 3> expected_histograms;
+    for (auto &histogram : expected_histograms)
+    {
+      histogram.assign(n_bins, 0);
+    }
+    const auto summary =
+        cpu::snr_and_filters(plane, noise, snr_mean, flux_mean, params, expected_snr, {expected_mask.get(), n_pixels},
+                             {expected_histograms[0], expected_histograms[1], expected_histograms[2]});
+
+    // the GPU: the band of the cutoff cubes with the usable flags
+    params.band_start = band_start;
+    params.band_stop = band_stop;
+    const auto device_plane = upload(plane);
+    const auto device_noise = upload(noise);
+    const auto device_snr_cutoff = upload(snr_cutoff);
+    const auto device_flux_cutoff = upload(flux_cutoff);
+    const auto device_median_noise = upload(std::vector<float>{params.median_noise});
+    const auto device_accept = upload(accept);
+    DeviceVector<bool> device_mask(n_pixels);
+    DeviceVector<float> device_snr(n_pixels);
+    std::array<DeviceVector<unsigned long long>, 3> device_histograms{DeviceVector<unsigned long long>(n_bins),
+                                                                      DeviceVector<unsigned long long>(n_bins),
+                                                                      DeviceVector<unsigned long long>(n_bins)};
+    DeviceVector<float> device_min(1);
+    DeviceVector<float> device_max(1);
+    DeviceVector<breifast::gpu::IslandLabel> device_labels(n_pixels);
+    breifast::gpu::gpu_snr_and_filters(device_plane, device_noise, device_snr_cutoff, device_flux_cutoff, cutoff_stride,
+                                       device_usable, device_median_noise, n_pixels, params, device_snr, device_accept,
+                                       device_mask, device_histograms[0], device_histograms[1], device_histograms[2],
+                                       device_min, device_max, device_labels, stream);
+    const auto snr = download(device_snr, stream);
+    const auto mask = download(device_mask.data(), n_pixels, stream);
+    const auto min_sigma = download(device_min, stream);
+    const auto max_sigma = download(device_max, stream);
+
+    std::size_t snr_mismatches = 0;
+    std::size_t mask_mismatches = 0;
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      const bool close = same_float(snr[i], expected_snr[i]) ||
+                         std::abs(snr[i] - expected_snr[i]) <= 1e-5F * std::abs(expected_snr[i]);
+      snr_mismatches += close ? 0 : 1;
+      mask_mismatches += mask[i] == expected_mask[i] ? 0 : 1;
+    }
+    CHECK(snr_mismatches == 0);
+    CHECK(mask_mismatches == 0);
+    CHECK(std::count(mask.begin(), mask.end(), true) > 0);
+    for (std::size_t k = 0; k < 3; ++k)
+    {
+      const auto histogram = download(device_histograms[k], stream);
+      CHECK(std::equal(histogram.begin(), histogram.end(), expected_histograms[k].begin(),
+                       [](const unsigned long long a, const std::int64_t b)
+                       { return a == static_cast<unsigned long long>(b); }));
+    }
+    CHECK(min_sigma[0] == Catch::Approx(summary.min_sigma).epsilon(1e-5));
+    CHECK(max_sigma[0] == Catch::Approx(summary.max_sigma).epsilon(1e-5));
   }
 }

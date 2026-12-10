@@ -357,13 +357,18 @@ void gpu_spectron_noise_map(const float *rms, const float *base_noise, const Gpu
  * given), `|plane| >= mean of flux_cutoff over the band` (when given),
  * `noise_map <= median_noise * reject_noise_threshold` (when the threshold is nonzero); the final value is
  * `|snr| >= threshold` of the pixels that passed. Device pointers; `snr_cutoff` and `flux_cutoff` may be `nullptr` for
- * no cutoff, and are indexed `[c * n_pixels + p]` for `c` in `[band_start, band_stop)`. The work is enqueued on
- * `stream`; the summary lands in `out_min_sigma`/`out_max_sigma`.
+ * no cutoff, and are indexed `[c * cutoff_stride + p]` for `c` in `[band_start, band_stop)`. With `usable`, the cutoff
+ * means are over the usable channels of the band only, which must hold one. The work is enqueued on `stream`; the
+ * summary lands in `out_min_sigma`/`out_max_sigma`.
  *
  * \param plane         `[n_pixels]` floats, the band image.
  * \param noise_map     `[n_pixels]` floats, the band's noise map.
- * \param snr_cutoff    `[n_channels, n_pixels]` floats, or `nullptr` for no SNR cutoff.
- * \param flux_cutoff   `[n_channels, n_pixels]` floats, or `nullptr` for no flux cutoff.
+ * \param snr_cutoff    `[n_channels, cutoff_stride]` floats, or `nullptr` for no SNR cutoff.
+ * \param flux_cutoff   `[n_channels, cutoff_stride]` floats, or `nullptr` for no flux cutoff.
+ * \param cutoff_stride Elements between two channels of the cutoff maps: `n_pixels`, or 0 for one map shared by every
+ *                      channel.
+ * \param usable        `[n_channels]` flags of the channels the cutoff means take, or `nullptr` for every channel of
+ *                      the band (then `params.inv_band_size` is the factor of the means).
  * \param median_noise  One device float, the noise-map median that scales `reject_noise_threshold`.
  * \param n_pixels      Number of pixels of the plane.
  * \param params        scalars, see `SnrFilterParams`; `max_sigma_bin` sets the histogram length
@@ -384,10 +389,11 @@ void gpu_spectron_noise_map(const float *rms, const float *base_noise, const Gpu
  * \param stream        Stream the work is enqueued on.
  */
 void gpu_snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff, const float *flux_cutoff,
-                         const float *median_noise, size_t n_pixels, const common::SnrFilterParams &params,
-                         float *out_snr, const bool *accept_mask, bool *image_mask, unsigned long long *histogram0,
-                         unsigned long long *histogram1, unsigned long long *histogram2, float *out_min_sigma,
-                         float *out_max_sigma, IslandLabel *labels, cudaStream_t stream = nullptr);
+                         size_t cutoff_stride, const bool *usable, const float *median_noise, size_t n_pixels,
+                         const common::SnrFilterParams &params, float *out_snr, const bool *accept_mask,
+                         bool *image_mask, unsigned long long *histogram0, unsigned long long *histogram1,
+                         unsigned long long *histogram2, float *out_min_sigma, float *out_max_sigma,
+                         IslandLabel *labels, cudaStream_t stream = nullptr);
 
 /**
  * \brief Local RMS noise map: a sliding `boxsize x boxsize` window over `plane`, edge-corrected, square root of the
