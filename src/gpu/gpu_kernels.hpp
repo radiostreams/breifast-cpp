@@ -588,6 +588,40 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, float 
                          cudaStream_t stream = nullptr);
 
 /**
+ * \brief What gpu_stamp_psf_shape needs of a slice's beam: the device copy of the CPU PsfStampGeometry.
+ */
+struct PsfGeometry
+{
+  const std::uint8_t *region = nullptr;  ///< [w * w] PsfRegion of each stamp pixel, w = 2 * radius + 1
+  const double *core_template = nullptr; ///< [w * w] beam Gaussian minus its mean over the core, 0 outside the core
+  std::int32_t radius = 0;               ///< stamp half-width
+  std::int32_t dilation_steps = 0;       ///< L1 steps within which an annulus pixel is near another island
+  double core_template_sum2 = 0.;        ///< sum of `core_template^2`
+  std::uint32_t n_core = 0;              ///< number of core pixels
+};
+
+/**
+ * \brief Isolation and core correlation of each island: the CPU stamp_psf_shape.
+ *
+ * One block per island, island `i` carrying label `i + 1`. Its stamp is read from `stamps` and its neighbours from
+ * `labels`. Device pointers; the work is enqueued on `stream`.
+ *
+ * \param stamps                        The PSF stamp of each island: `radius` the geometry's, no inner box.
+ * \param labels                        `[n_y * n_x]` island labels from gpu_number_islands, `1..count`, 0 elsewhere.
+ * \param flux                          `[n_islands]` floats, the plane value at each peak.
+ * \param n_islands                     Number of islands, at least 1.
+ * \param geometry                      The slice's geometry.
+ * \param out_isolation                 [out] `[n_islands]` doubles, written.
+ * \param out_isolation_without_others  [out] `[n_islands]` doubles, written.
+ * \param out_core_correlation          [out] `[n_islands]` doubles, written.
+ * \param stream                        Stream the work is enqueued on.
+ */
+void gpu_stamp_psf_shape(const StampWindows &stamps, const IslandLabel *labels, const float *flux,
+                         IslandLabel n_islands, const PsfGeometry &geometry, double *out_isolation,
+                         double *out_isolation_without_others, double *out_core_correlation,
+                         cudaStream_t stream = nullptr);
+
+/**
  * \brief The values of four maps at each island's peak: the `radius = 0` reads of the detection record.
  *
  * One thread per island. Device pointers; the work is enqueued on `stream`.

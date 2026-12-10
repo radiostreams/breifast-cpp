@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <xtensor/containers/xadapt.hpp>
+
 #include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"
 #include "cpu/island_stamps.hpp"
@@ -953,4 +955,112 @@ TEST_CASE("gpu_stamp_beam_chi2 gives the CPU's stamp_beam_chi2 with NaN pixels a
   }
   CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return std::isnan(value); }) > 0);
   CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return value > 0.F; }) > 0);
+}
+
+TEST_CASE("gpu_stamp_psf_shape gives the CPU's stamp_psf_shape", "[gpu][spectron][psf_shape]")
+{
+  const Stream stream;
+  constexpr std::int32_t n_y = 64;
+  constexpr std::int32_t n_x = 72;
+  constexpr std::size_t n_pixels = static_cast<std::size_t>(n_y * n_x);
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  auto plane = test_values(n_pixels, 1.F, 27); // row 0 holds NaN, infinities and zeros
+  plane[static_cast<std::size_t>(30 * n_x + 30)] = nan;
+  plane[static_cast<std::size_t>(45 * n_x + 50)] = nan;
+
+  // islands where |plane| > 1, of both signs; the geometry's radius is clipped by the pad
+  xt::xtensor<bool, 2> mask({static_cast<std::size_t>(n_y), static_cast<std::size_t>(n_x)});
+  const xt::xtensor<float, 2> image = xt::adapt(plane, std::array<std::size_t, 2>{mask.shape(0), mask.shape(1)});
+  mask = xt::abs(image) > 1.F;
+  const xt::xtensor<float, 2> ones = xt::ones<float>(image.shape());
+  const auto islands = breifast::islands::label_islands(mask, image, ones);
+  const std::size_t n_islands = islands.peak_per_label.size();
+  REQUIRE(n_islands > 20);
+  const auto geometry = breifast::plane_lot::detail::build_psf_stamp_geometry(1.2, 0.9, 0.4, 12);
+
+  std::vector<std::int64_t> peak_y(n_islands);
+  std::vector<std::int64_t> peak_x(n_islands);
+  std::vector<float> flux(n_islands);
+  std::vector<double> expected_isolation(n_islands);
+  std::vector<double> expected_without_others(n_islands);
+  std::vector<double> expected_correlation(n_islands);
+  const std::span<const breifast::islands::IslandLabel> labels(islands.labels.data(), n_pixels);
+  const auto width = static_cast<std::size_t>(2 * geometry.radius + 1);
+  std::vector<float> stamp(width * width);
+  std::vector<std::int32_t> distance(width * width);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    const auto [y, x] = islands.peak_per_label[i].coordinates;
+    peak_y[i] = static_cast<std::int64_t>(y);
+    peak_x[i] = static_cast<std::int64_t>(x);
+    flux[i] = plane[y * static_cast<std::size_t>(n_x) + x];
+    breifast::plane_lot::detail::stamp_extract(plane, n_y, n_x, static_cast<std::int32_t>(y),
+                                               static_cast<std::int32_t>(x), geometry.radius, stamp);
+    const auto shape = breifast::plane_lot::detail::stamp_psf_shape(
+        stamp, labels, n_y, n_x, static_cast<std::int32_t>(y), static_cast<std::int32_t>(x),
+        static_cast<breifast::islands::IslandLabel>(i + 1), flux[i], geometry, distance);
+    expected_isolation[i] = shape.isolation;
+    expected_without_others[i] = shape.isolation_without_others;
+    expected_correlation[i] = shape.core_correlation;
+  }
+
+  const auto device_plane = upload(plane);
+  const auto device_labels = upload(std::vector<breifast::gpu::IslandLabel>(labels.begin(), labels.end()));
+  const auto device_peak_y = upload(peak_y);
+  const auto device_peak_x = upload(peak_x);
+  const auto device_flux = upload(flux);
+  std::vector<std::uint8_t> region(geometry.region.size());
+  std::transform(geometry.region.begin(), geometry.region.end(), region.begin(),
+                 [](const breifast::plane_lot::detail::PsfRegion value) { return static_cast<std::uint8_t>(value); });
+  const auto device_region = upload(region);
+  const auto device_core_template = upload(geometry.core_template);
+  DeviceVector<double> device_isolation(n_islands);
+  DeviceVector<double> device_without_others(n_islands);
+  DeviceVector<double> device_correlation(n_islands);
+  const breifast::gpu::StampWindows windows{.plane = device_plane.data(),
+                                            .n_y = n_y,
+                                            .n_x = n_x,
+                                            .peak_y = device_peak_y.data(),
+                                            .peak_x = device_peak_x.data(),
+                                            .radius = geometry.radius,
+                                            .inner_half = -1};
+  const breifast::gpu::PsfGeometry device_geometry{.region = device_region.data(),
+                                                   .core_template = device_core_template.data(),
+                                                   .radius = geometry.radius,
+                                                   .dilation_steps = geometry.dilation_steps,
+                                                   .core_template_sum2 = geometry.core_template_sum2,
+                                                   .n_core = static_cast<std::uint32_t>(geometry.n_core)};
+  breifast::gpu::gpu_stamp_psf_shape(windows, device_labels, device_flux,
+                                     static_cast<breifast::gpu::IslandLabel>(n_islands), device_geometry,
+                                     device_isolation, device_without_others, device_correlation, stream);
+  const auto isolation = download(device_isolation, stream);
+  const auto without_others = download(device_without_others, stream);
+  const auto correlation = download(device_correlation, stream);
+
+  const auto mismatches = [](const std::vector<double> &got, const std::vector<double> &expected)
+  {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < got.size(); ++i)
+    {
+      const bool same = std::isnan(expected[i]) ? std::isnan(got[i])
+                                                : got[i] == Catch::Approx(expected[i]).epsilon(1e-5).margin(1e-6);
+      count += same ? 0 : 1;
+    }
+    return count;
+  };
+  CHECK(mismatches(isolation, expected_isolation) == 0);
+  CHECK(mismatches(without_others, expected_without_others) == 0);
+  CHECK(mismatches(correlation, expected_correlation) == 0);
+
+  // the cases are there: NaN correlations, finite ones, and islands whose neighbours change the isolation
+  const auto is_nan = [](const double value) { return std::isnan(value); };
+  CHECK(std::count_if(expected_correlation.begin(), expected_correlation.end(), is_nan) > 0);
+  CHECK(std::count_if(expected_correlation.begin(), expected_correlation.end(), is_nan) <
+        static_cast<std::ptrdiff_t>(n_islands));
+  std::size_t changed_by_neighbours = 0;
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    changed_by_neighbours += expected_without_others[i] != expected_isolation[i] ? 1 : 0;
+  }
+  CHECK(changed_by_neighbours > 0);
 }

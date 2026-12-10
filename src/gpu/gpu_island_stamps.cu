@@ -2,6 +2,7 @@
 #include <cstdint>
 
 #include <cuda/std/functional>
+#include <math_constants.h>
 
 #include "common/check.hpp"
 #include "gpu_kernels.hpp"
@@ -344,6 +345,159 @@ __global__ void stamp_beam_chi2_kernel(const StampWindows windows, const float *
     out_chi2[i_stamp] = (count > 0 && adjacent_noise != 0) ? resid2 / (adjacent_noise * adjacent_noise * count) : 0.F;
   }
 }
+
+// PsfRegion values of the CPU geometry (cpu/island_stamps.hpp)
+constexpr std::uint8_t psf_core = 1;
+constexpr std::uint8_t psf_annulus = 2;
+
+/**
+ * \brief The sums of stamp_psf_shape's pass over a stamp, merged by block_reduce.
+ */
+struct PsfShapeSums
+{
+  float annulus_max;                ///< max |v| over the nonzero annulus pixels, NaN left out; -1 without any
+  float annulus_max_without_others; ///< same, without the pixels near another island
+  double core_sum;                  ///< sum of `sign * v` over the core
+  double core_sum2;                 ///< sum of `(sign * v)^2`
+  double core_cross;                ///< sum of `sign * v * core_template`
+  float core_min;                   ///< min of v over the core, NaN left out
+  float core_max;                   ///< max of v over the core, NaN left out
+  bool core_has_nan;                ///< a core pixel is NaN
+};
+
+/**
+ * \brief Merges two PsfShapeSums, for block_reduce.
+ */
+struct MergePsfShapeSums
+{
+  __device__ PsfShapeSums operator()(const PsfShapeSums &a, const PsfShapeSums &b) const
+  {
+    return PsfShapeSums{fmaxf(a.annulus_max, b.annulus_max),
+                        fmaxf(a.annulus_max_without_others, b.annulus_max_without_others),
+                        a.core_sum + b.core_sum,
+                        a.core_sum2 + b.core_sum2,
+                        a.core_cross + b.core_cross,
+                        fminf(a.core_min, b.core_min),
+                        fmaxf(a.core_max, b.core_max),
+                        a.core_has_nan || b.core_has_nan};
+  }
+};
+
+/**
+ * \brief Whether a pixel of another island lies within `steps` L1 steps of stamp cell `k`, inside the stamp.
+ *
+ * The CPU computes the L1 distance to the other islands' pixels with two raster passes over the stamp and compares it
+ * with `steps`. The pixels within `steps` L1 steps of `k` form a diamond; it is enough to look for a pixel of another
+ * island in the part of that diamond inside the stamp and inside the plane.
+ *
+ * \param windows  the stamps
+ * \param island   the island, of label `island + 1`
+ * \param labels   `[n_y * n_x]` island labels
+ * \param k        stamp cell, row major
+ * \param steps    L1 radius of the diamond
+ * \return whether another island has a pixel in the diamond
+ */
+__device__ bool near_other_island(const StampWindows &windows, const IslandLabel island, const IslandLabel *labels,
+                                  const size_t k, const std::int32_t steps)
+{
+  const std::int32_t side = 2 * windows.radius + 1;
+  const auto row = static_cast<std::int32_t>(k / static_cast<size_t>(side));
+  const auto column = static_cast<std::int32_t>(k % static_cast<size_t>(side));
+  const auto first_y = static_cast<std::int32_t>(windows.peak_y[island]) - windows.radius;
+  const auto first_x = static_cast<std::int32_t>(windows.peak_x[island]) - windows.radius;
+
+  for (std::int32_t di = -steps; di <= steps; ++di)
+  {
+    const std::int32_t reach = steps - abs(di);
+    for (std::int32_t dj = -reach; dj <= reach; ++dj)
+    {
+      const std::int32_t r = row + di;
+      const std::int32_t c = column + dj;
+      if (r < 0 || r >= side || c < 0 || c >= side)
+      {
+        continue; // outside the stamp
+      }
+      const std::int32_t y = first_y + r;
+      const std::int32_t x = first_x + c;
+      if (y < 0 || y >= windows.n_y || x < 0 || x >= windows.n_x)
+      {
+        continue; // outside the plane
+      }
+      const IslandLabel label =
+          labels[static_cast<size_t>(y) * static_cast<size_t>(windows.n_x) + static_cast<size_t>(x)];
+      if (label > 0 && label != island + 1)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * \brief stamp_psf_shape of every island, one block per island.
+ *
+ * \param windows                       the PSF stamps
+ * \param labels                        `[n_y * n_x]` island labels
+ * \param flux                          `[n_islands]` plane value at each peak
+ * \param geometry                      the slice's geometry
+ * \param out_isolation                 [out] `[n_islands]`
+ * \param out_isolation_without_others  [out] `[n_islands]`
+ * \param out_core_correlation          [out] `[n_islands]`
+ */
+__global__ void stamp_psf_shape_kernel(const StampWindows windows, const IslandLabel *labels, const float *flux,
+                                       const PsfGeometry geometry, double *out_isolation,
+                                       double *out_isolation_without_others, double *out_core_correlation)
+{
+  const IslandLabel island = blockIdx.x;
+  const Stamp stamp(windows, island);
+  const float peak_flux = flux[island];
+  const float sign = peak_flux >= 0.F ? 1.F : -1.F;
+
+  PsfShapeSums sums{-1.F, -1.F, 0., 0., 0., INFINITY, -INFINITY, false};
+  for (size_t k = threadIdx.x; k < stamp.size(); k += blockDim.x)
+  {
+    const float value = stamp[k];
+    const auto region = geometry.region[k];
+    if (region == psf_annulus && value != 0.F)
+    {
+      sums.annulus_max = fmaxf(sums.annulus_max, fabsf(value));
+      if (!near_other_island(windows, island, labels, k, geometry.dilation_steps))
+      {
+        sums.annulus_max_without_others = fmaxf(sums.annulus_max_without_others, fabsf(value));
+      }
+    }
+    else if (region == psf_core)
+    {
+      const double a = static_cast<double>(value * sign);
+      sums.core_sum += a;
+      sums.core_sum2 += a * a;
+      sums.core_cross += a * geometry.core_template[k];
+      sums.core_min = fminf(sums.core_min, value);
+      sums.core_max = fmaxf(sums.core_max, value);
+      sums.core_has_nan = sums.core_has_nan || std::isnan(value);
+    }
+  }
+  sums = block_reduce(sums, MergePsfShapeSums{});
+
+  if (threadIdx.x == 0)
+  {
+    const auto abs_peak = fabsf(peak_flux);
+    out_isolation[island] = sums.annulus_max >= 0.F ? static_cast<double>(abs_peak / sums.annulus_max) : CUDART_NAN;
+    out_isolation_without_others[island] = sums.annulus_max_without_others >= 0.F
+                                               ? static_cast<double>(abs_peak / sums.annulus_max_without_others)
+                                               : CUDART_NAN;
+
+    if (sums.core_has_nan || !(sums.core_min < sums.core_max) || geometry.core_template_sum2 == 0.)
+    {
+      out_core_correlation[island] = CUDART_NAN;
+      return;
+    }
+    const auto core_variance = sums.core_sum2 - sums.core_sum * sums.core_sum / static_cast<double>(geometry.n_core);
+    const auto correlation = sums.core_cross / sqrt(core_variance * geometry.core_template_sum2);
+    out_core_correlation[island] = isnan(correlation) ? correlation : fmin(fmax(correlation, -1.), 1.);
+  }
+}
 } // namespace
 
 void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, float scale, float *out_lmad,
@@ -367,8 +521,8 @@ void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out
   BREIFAST_CHECK(scratch.donut_standard_deviation.size() >= n_islands,
                  "the donut standard deviation scratch holds one state per island");
   // Clears the block counters; every block overwrites its own partials.
-  CHECK_GPU(cudaMemsetAsync(scratch.donut_standard_deviation.data(), 0,
-                            n_islands * sizeof(DonutStandardDeviationState), stream));
+  CHECK_GPU(cudaMemsetAsync(scratch.donut_standard_deviation.data(), 0, n_islands * sizeof(DonutStandardDeviationState),
+                            stream));
   launch(donut_std_kernel, n_islands * stamp_blocks, block_size, stream, stamps,
          scratch.donut_standard_deviation.data(), out_std);
 }
@@ -389,6 +543,16 @@ void gpu_stamp_beam_chi2(const StampWindows &stamps, const float *kernel, const 
 {
   launch_per_island(stamp_beam_chi2_kernel, n_islands, stream, stamps, kernel, kernel_sum, stamp_extreme,
                     inv_max_to_std_ratio, out_chi2);
+}
+
+void gpu_stamp_psf_shape(const StampWindows &stamps, const IslandLabel *labels, const float *flux,
+                         IslandLabel n_islands, const PsfGeometry &geometry, double *out_isolation,
+                         double *out_isolation_without_others, double *out_core_correlation, cudaStream_t stream)
+{
+  BREIFAST_CHECK(stamps.radius == geometry.radius && stamps.inner_half < 0,
+                 "the stamps have the geometry's radius and no inner box");
+  launch_per_island(stamp_psf_shape_kernel, n_islands, stream, stamps, labels, flux, geometry, out_isolation,
+                    out_isolation_without_others, out_core_correlation);
 }
 
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,
