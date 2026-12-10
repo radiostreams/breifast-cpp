@@ -335,8 +335,8 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
 
   // 2. one pass over the stamp
   const float sign = peak_flux >= 0.F ? 1.F : -1.F;
-  double annulus_max = -1.;
-  double annulus_max_without_others = -1.;
+  float annulus_max = -1.F;
+  float annulus_max_without_others = -1.F;
   double core_sum = 0.;
   double core_sum2 = 0.;
   double core_cross = 0.;
@@ -349,10 +349,10 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
     if (geometry.region[k] == PsfRegion::annulus && value != 0.F)
     {
       // std::max keeps its first argument against NaN, so NaN pixels are skipped
-      annulus_max = std::max(annulus_max, static_cast<double>(std::abs(value)));
+      annulus_max = std::max(annulus_max, std::abs(value));
       if (!any_other || distance[k] > geometry.dilation_steps)
       {
-        annulus_max_without_others = std::max(annulus_max_without_others, static_cast<double>(std::abs(value)));
+        annulus_max_without_others = std::max(annulus_max_without_others, std::abs(value));
       }
     }
     else if (geometry.region[k] == PsfRegion::core)
@@ -371,10 +371,9 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
   constexpr double nan = std::numeric_limits<double>::quiet_NaN();
   const float abs_peak = std::abs(peak_flux);
   PsfShape shape{};
-  shape.isolation = annulus_max >= 0. ? static_cast<double>(abs_peak / static_cast<float>(annulus_max)) : nan;
-  shape.isolation_without_others = annulus_max_without_others >= 0.
-                                       ? static_cast<double>(abs_peak / static_cast<float>(annulus_max_without_others))
-                                       : nan;
+  shape.isolation = annulus_max >= 0.F ? static_cast<double>(abs_peak / annulus_max) : nan;
+  shape.isolation_without_others =
+      annulus_max_without_others >= 0.F ? static_cast<double>(abs_peak / annulus_max_without_others) : nan;
   if (core_has_nan || !(core_min < core_max) || geometry.core_template_sum2 == 0.)
   {
     shape.core_correlation = nan;
