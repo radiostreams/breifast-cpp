@@ -9,6 +9,7 @@
  * (eventually) per-island detections into a shared `ProcessPlaneResult&`.
  */
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -34,6 +35,7 @@
 #include <xtensor/views/xview.hpp>
 
 #include "cpu/beam_kernel.hpp"
+#include "cpu/channel_reductions.hpp"
 #include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"
 #include "cpu/scalar_reductions.hpp"
@@ -486,6 +488,33 @@ struct SpectronPlaneResult
   std::vector<double> model_excess;
 };
 
+inline void SpectronPlaneResult::add(const Detection &detection)
+{
+  y.push_back(detection.y);
+  x.push_back(detection.x);
+  size.push_back(detection.size);
+  flooded.push_back(detection.flooded ? 1 : 0);
+  flood_tagged += detection.flooded ? 1 : 0;
+  band.push_back(detection.band);
+  flux.push_back(detection.flux);
+  sigma.push_back(detection.abs_snr);
+  sigma_ext.push_back(detection.snr_extended_box);
+  sigma_rms.push_back(detection.snr_donut_rms);
+  sigma_lmad.push_back(detection.snr_donut_lmad);
+  sigma_gmad.push_back(detection.snr_global_mad);
+  enf.push_back(detection.noise_ratio);
+  localnoise.push_back(detection.local_noise);
+  selfnoise.push_back(detection.selfnoise);
+  boost.push_back(detection.boost);
+  beamchi2.push_back(detection.beam_chi2);
+  psf_iso.push_back(detection.psf.isolation);
+  psf_iso_x.push_back(detection.psf.isolation_without_others);
+  psf_corr.push_back(detection.psf.core_correlation);
+  dip_src.push_back(detection.dipole.source_flux);
+  dip_mirror.push_back(detection.dipole.mirror_ratio);
+  dip_sep.push_back(detection.dipole.separation);
+}
+
 struct ProcessBandScratch
 {
   std::vector<float> row_window_sums;
@@ -688,6 +717,68 @@ inline std::vector<ProcessPlaneResult> run_lot_core(LotBatch &lot, const PlaneCo
  * \param out     [out] the plane's result
  */
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out);
+
+/**
+ * \brief Flags into `out.usable` the channels that are gated in and hold a finite value.
+ *
+ * \param config      the run's settings
+ * \param in          the plane's inputs, providing the nonzero gate
+ * \param any_finite  [nfreq] nonzero for a channel with a finite pixel
+ * \param out         [in,out] the plane's result; `usable` is written, live_without_finite is added to
+ * \return true when a channel is usable
+ */
+inline bool spectron_usable_channels(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                     std::span<const int> any_finite, SpectronPlaneResult &out)
+{
+  out.usable.assign(static_cast<size_t>(config.nfreq), 0);
+  for (std::int32_t b = 0; b < config.nfreq; ++b)
+  {
+    const bool finite = any_finite[static_cast<size_t>(b)] != 0;
+    const bool gated = in.nonzero_gate[static_cast<size_t>(b)] != 0;
+    out.usable[static_cast<size_t>(b)] = finite && gated ? 1 : 0;
+    out.live_without_finite += gated && !finite ? 1 : 0;
+  }
+  return std::ranges::any_of(out.usable, [](uint8_t flag) { return flag != 0; });
+}
+
+/**
+ * \brief The beam axes of a band slice: the weighted means over its usable bands, or the fixed beam's.
+ */
+struct SpectronBeamAxes
+{
+  float bmaj;        ///< plain mean of bmaj, for the kernel size and the dipole radius
+  float sigma_major; ///< weighted mean of bmaj
+  float sigma_minor; ///< weighted mean of bmin
+  float rotation;    ///< weighted mean of bpa
+};
+
+/**
+ * \brief The beam axes of a band slice.
+ *
+ * \param config  the run's settings, providing the fixed beam when there is one
+ * \param in      the plane's inputs, providing the per-band beam axes and weights
+ * \param slice   the band slice
+ * \param usable  one flag per channel
+ * \param n_used  number of usable channels in the slice
+ * \param sumww   sum of the weights of the slice's usable channels
+ * \return the slice's beam axes
+ */
+inline SpectronBeamAxes spectron_beam_axes(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                           const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                           std::int32_t n_used, float sumww)
+{
+  using plane_lot::detail::usable_band_sum;
+  using plane_lot::detail::usable_band_weighted_sum;
+  if (config.fixed_beam)
+  {
+    const float sigma = static_cast<float>(2 * config.fixed_halfsize + 1) / 6.F;
+    return {static_cast<float>(config.fixed_bmaj), sigma, sigma, 0.F};
+  }
+  return {usable_band_sum(in.bmaj, usable, slice.start, slice.stop) / static_cast<float>(n_used),
+          usable_band_weighted_sum(in.bmaj, in.weights, usable, slice.start, slice.stop) / sumww,
+          usable_band_weighted_sum(in.bmin, in.weights, usable, slice.start, slice.stop) / sumww,
+          usable_band_weighted_sum(in.bpa, in.weights, usable, slice.start, slice.stop) / sumww};
+}
 
 /**
  * \brief One (interval, Stokes) plane of a spectron lot: what changes from plane to plane.

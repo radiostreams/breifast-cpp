@@ -139,11 +139,8 @@ else
 endif
 
 # The CPU kernels (src/cpu) and the dispatch. Compiled by every target that uses them, so that each target's
-# own compiler arguments apply.
-cpu_sources = [
-  'src/plane_lot_dispatch.cpp',
-  'src/numa_parallel.cpp',
-  'src/plane_lot_validation.cpp',
+# own compiler arguments apply. test_gpu takes the kernels alone, for the host helpers of the GPU spectron code.
+cpu_kernel_sources = [
   'src/cpu/channel_reductions.cpp',
   'src/cpu/island_stamps.cpp',
   'src/cpu/islands.cpp',
@@ -153,7 +150,10 @@ cpu_sources = [
   'src/cpu/snr_filters.cpp',
   'src/cpu/windows.cpp',
 ]
+cpu_sources = ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp', 'src/plane_lot_validation.cpp']
+cpu_sources += cpu_kernel_sources
 cpu_source_files = files(cpu_sources)
+cpu_kernel_files = files(cpu_kernel_sources)
 
 if have_gpu
   subdir('src/gpu')
