@@ -785,15 +785,15 @@ void gpu_label_stats(const IslandLabel *labels, const float *image, const float 
  * \brief Batched island boost.
  *
  * For every compact label `1..n_labels`, the largest-magnitude `flux_per_label[label - 1] / baseline_flux[p]` over the
- * pixels carrying that label, with the first pixel in raster order winning a tie. Device pointers. The work is enqueued
- * on `stream`.
+ * pixels carrying that label, with the first pixel in raster order winning a tie and NaN ratios left out. Device
+ * pointers. The work is enqueued on `stream`.
  *
  * \param labels_per_pixel  `[n_pixels]` labels, row major.
  * \param baseline_flux     `[n_pixels]` floats, row major.
  * \param n_pixels          Number of pixels.
  * \param n_labels          Number of labels, at least 1.
  * \param flux_per_label    `[n_labels]` floats, one numerator per label.
- * \param boost             [out] `[n_labels]` floats, written; 0 when a label has no pixel.
+ * \param boost             [out] `[n_labels]` floats, written; NaN when a label has no pixel or only NaN ratios.
  * \param scratch           [in,out] Grown to at least `n_labels` islands.
  * \param stream            Stream the work is enqueued on.
  */

@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include <cub/device/device_scan.cuh>
+#include <math_constants.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 
@@ -256,9 +257,9 @@ __global__ void island_boost_finalize_kernel(const unsigned long long *const key
 
   const auto label = static_cast<IslandLabel>(slot) + 1U;
   const unsigned long long key = keys[label];
-  if (key == 0ULL) // no pixel carries the label
+  if (key == 0ULL) // no pixel of the label has a ratio that is not NaN
   {
-    boost[slot] = 0.F;
+    boost[slot] = CUDART_NAN_F;
     return;
   }
 

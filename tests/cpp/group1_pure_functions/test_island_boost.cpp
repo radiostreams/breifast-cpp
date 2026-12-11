@@ -108,6 +108,18 @@ TEST_CASE("island_boost is the plain ratio for a one-pixel island and infinite w
   CHECK(island_boost(image, flux_baseline, 3, whole_plane(2, 3), 3, -6.F) == -std::numeric_limits<float>::infinity());
 }
 
+TEST_CASE("island_boost leaves NaN ratios out, and is NaN when every ratio is NaN", "[island_boost]")
+{
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<IslandLabel> three_pixels = {1, 1, 1};
+  // flux 1: a NaN ratio at the first pixel, then 2 and -4
+  CHECK(island_boost(three_pixels, std::vector<float>{nan, 0.5F, -0.25F}, 3, whole_plane(1, 3), 1, 1.F) == -4.F);
+  // a NaN ratio after the largest one
+  CHECK(island_boost(three_pixels, std::vector<float>{0.5F, nan, -1.F}, 3, whole_plane(1, 3), 1, 1.F) == 2.F);
+  // flux 0: 0 / 0 and 0 / NaN are NaN
+  CHECK(std::isnan(island_boost(three_pixels, std::vector<float>{0.F, nan, 0.F}, 3, whole_plane(1, 3), 1, 0.F)));
+}
+
 TEST_CASE("island_boost over the island's bounding box gives the same value as over the whole plane", "[island_boost]")
 {
   // The bounding boxes of the three islands of the 6x7 label image.

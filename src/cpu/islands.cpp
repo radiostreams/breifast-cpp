@@ -162,7 +162,7 @@ float island_boost(std::span<const IslandLabel> labels, std::span<const float> b
   BREIFAST_CHECK(baseline_flux.size() == labels.size(), "the baseline flux holds one value per pixel");
   BREIFAST_CHECK(peak.y_end * n_x <= labels.size() && peak.x_end <= n_x, "the island's box is inside the plane");
 
-  float boost = 0.F;
+  float boost = std::numeric_limits<float>::quiet_NaN(); // stays NaN when every ratio is NaN
   bool found = false;
   for (size_t y = peak.y_begin; y < peak.y_end; ++y)
   {
@@ -173,11 +173,12 @@ float island_boost(std::span<const IslandLabel> labels, std::span<const float> b
       {
         continue;
       }
+      found = true;
       const float ratio = flux / baseline_flux[i];
-      if (!found || std::abs(ratio) > std::abs(boost))
+      // a NaN ratio is left out: |NaN| > |boost| is false, and a NaN boost takes the next ratio
+      if (std::isnan(boost) || std::abs(ratio) > std::abs(boost))
       {
         boost = ratio;
-        found = true;
       }
     }
   }

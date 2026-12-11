@@ -1171,3 +1171,74 @@ TEST_CASE("gpu_island_dipole gives the CPU's island_dipole", "[gpu][spectron][di
   CHECK(count([](const auto &m) { return std::isfinite(m.mirror_ratio); }) > 0);
   CHECK(expected[1].source_flux == source_fluxes[1]); // the first of the two sources at distance 3
 }
+
+TEST_CASE("gpu_island_boost gives the CPU's island_boost with NaN baselines", "[gpu][spectron][boost]")
+{
+  const Stream stream;
+  constexpr std::size_t n_y = 40;
+  constexpr std::size_t n_x = 50;
+  constexpr std::size_t n_pixels = n_y * n_x;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::mt19937 generator(30);
+  std::bernoulli_distribution in_mask(0.4);
+  xt::xtensor<bool, 2> mask({n_y, n_x});
+  for (auto &pixel : mask)
+  {
+    pixel = in_mask(generator);
+  }
+  mask(0, 0) = true; // a one-pixel island whose only ratio is NaN
+  mask(0, 1) = false;
+  mask(1, 0) = false;
+  const xt::xtensor<float, 2> ones = xt::ones<float>({n_y, n_x});
+  const auto islands = breifast::islands::label_islands(mask, ones, ones);
+  const std::size_t n_islands = islands.peak_per_label.size();
+  REQUIRE(n_islands > 20);
+  const std::span<const breifast::islands::IslandLabel> labels(islands.labels.data(), n_pixels);
+
+  // NaN baselines at the first pixel of every third island, and at other random pixels
+  auto baseline = test_values(n_pixels, 1.F, 31);
+  baseline[0] = nan;
+  std::vector<bool> seen(n_islands + 1);
+  for (std::size_t i = 0; i < n_pixels; ++i)
+  {
+    if (labels[i] != 0 && !seen[labels[i]])
+    {
+      seen[labels[i]] = true;
+      baseline[i] = labels[i] % 3 == 0 ? nan : baseline[i];
+    }
+  }
+  std::bernoulli_distribution nan_pixel(0.05);
+  for (std::size_t i = 1; i < n_pixels; ++i)
+  {
+    baseline[i] = nan_pixel(generator) ? nan : baseline[i];
+  }
+  const auto flux = test_values(n_islands, 2.F, 32);
+
+  std::vector<float> expected(n_islands);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    expected[i] = breifast::islands::island_boost(labels, baseline, n_x, islands.peak_per_label[i],
+                                                  static_cast<breifast::islands::IslandLabel>(i + 1), flux[i]);
+  }
+
+  const auto device_labels = upload(std::vector<breifast::gpu::IslandLabel>(labels.begin(), labels.end()));
+  const auto device_baseline = upload(baseline);
+  const auto device_flux = upload(flux);
+  DeviceVector<float> device_boost(n_islands);
+  breifast::gpu::IslandScratch scratch;
+  scratch.ensure(n_islands);
+  breifast::gpu::gpu_island_boost(device_labels, device_baseline, n_pixels,
+                                  static_cast<breifast::gpu::IslandLabel>(n_islands), device_flux, device_boost,
+                                  scratch, stream);
+  const auto boost = download(device_boost, stream);
+
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    mismatches += same_float(boost[i], expected[i]) ? 0 : 1;
+  }
+  CHECK(mismatches == 0);
+  CHECK(std::isnan(expected[0])); // the one-pixel island at (0, 0)
+  CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return !std::isnan(value); }) >
+        static_cast<std::ptrdiff_t>(n_islands / 2));
+}

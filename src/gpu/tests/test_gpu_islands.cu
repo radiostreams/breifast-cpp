@@ -485,11 +485,11 @@ TEST_CASE("gpu_island_boost is the plain ratio for a one-pixel island and infini
   CHECK(run_boost(image, flux_baseline, 3, -6.F) == -std::numeric_limits<float>::infinity());
 }
 
-TEST_CASE("gpu_island_boost gives a zero boost to a label with no pixel", "[gpu][island_boost]")
+TEST_CASE("gpu_island_boost gives a NaN boost to a label with no pixel", "[gpu][island_boost]")
 {
   // Label 2 is within the 3 labels but no pixel carries it.
   const std::vector<IslandLabel> image = {1, 0, 3, 0};
-  CHECK(run_boost(image, std::vector<float>{1.F, 1.F, 1.F, 1.F}, 2, 1.F) == 0.F);
+  CHECK(std::isnan(run_boost(image, std::vector<float>{1.F, 1.F, 1.F, 1.F}, 2, 1.F)));
 }
 
 TEST_CASE("gpu_island_boost matches a host reference across many blocks", "[gpu][island_boost]")
