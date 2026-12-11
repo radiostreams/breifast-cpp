@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -149,4 +150,11 @@ std::vector<ProcessPlaneResult> run_batch_core_gpu(std::vector<PlaneBatchItem> &
   tasks.wait();
   return results;
 }
+
+std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig & /*config*/, SpectronLot & /*lot*/,
+                                                      std::vector<std::exception_ptr> & /*errors*/)
+{
+  throw std::runtime_error("the spectron GPU path is not written yet");
+}
+
 } // namespace breifast::gpu

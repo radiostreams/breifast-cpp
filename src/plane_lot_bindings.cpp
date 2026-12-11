@@ -24,7 +24,6 @@
 #include "gpu/gpu_device.hpp"
 #include "gpu/gpu_plane.hpp"
 #include "gpu/gpu_runtime.hpp"
-#include "gpu/gpu_spectron.hpp"
 #endif
 
 #define XTENSOR_USE_TBB

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <vector>
 
@@ -58,4 +59,26 @@ std::vector<ProcessPlaneResult> run_batch_core_gpu(std::vector<PlaneBatchItem> &
                                                    const std::vector<PlaneBatchGroup> &groups,
                                                    const PlaneConfig &config,
                                                    const std::function<void(std::size_t)> &prepare = {});
+
+/**
+ * \brief run_spectron_lot on the GPU: every plane of the lot, with the CPU's results.
+ *
+ * A plane that throws leaves its result empty and its exception in `errors`; the other planes go on.
+ *
+ * \param config  the run's settings
+ * \param lot     [in,out] the lot; the cube slots and the accumulators are modified in place
+ * \param errors  [out] one entry per plane, null for the planes that finished
+ * \return one result per plane, in `lot.planes` order
+ */
+std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig &config, SpectronLot &lot,
+                                                      std::vector<std::exception_ptr> &errors);
+
+/**
+ * \brief process_spectron_plane on the GPU, as a lot of one plane.
+ *
+ * \param config  the run's settings
+ * \param in      [in,out] the plane's inputs; its cube slot and the accumulators are modified in place
+ * \return the plane's result
+ */
+SpectronPlaneResult run_spectron_plane_gpu(const SpectronConfig &config, SpectronPlaneInputs &in);
 } // namespace breifast::gpu

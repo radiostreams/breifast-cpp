@@ -26,9 +26,10 @@
 #include "cpu/scalar_reductions.hpp"
 #include "cpu/snr_filters.hpp"
 #include "cpu/windows.hpp"
+#include "gpu_band.hpp"
 #include "gpu_kernels.hpp"
-#include "gpu_spectron_buffers.hpp"
 #include "gpu_test_utils.hpp"
+#include "plane_lot_dispatch.hpp"
 
 /**
  * \file test_gpu_spectron_kernels.cpp
