@@ -2,6 +2,7 @@
 #include <cstdint>
 
 #include <cuda/std/functional>
+#include <limits>
 #include <math_constants.h>
 
 #include "common/check.hpp"
@@ -213,6 +214,96 @@ __global__ void gather_at_peaks_kernel(const float *plane, const float *noise_ma
   noise_at_peak[island] = noise_map[pixel];
   rms_at_peak[island] = rms_map != nullptr ? rms_map[pixel] : 0.F;
   selfnoise_at_peak[island] = selfnoise_raw[pixel];
+}
+
+/**
+ * \brief island_dipole of every island, one thread per island.
+ *
+ * \param plane            `[n_y, n_x]` plane
+ * \param n_y              number of rows
+ * \param n_x              row width
+ * \param peak_y           `[n_islands]` peak rows
+ * \param peak_x           `[n_islands]` peak columns
+ * \param flux             `[n_islands]` plane value at each peak
+ * \param n_islands        number of islands
+ * \param sources          the reference sources
+ * \param radius           largest distance to a source
+ * \param out_source_flux  [out] `[n_islands]`
+ * \param out_mirror_ratio [out] `[n_islands]`
+ * \param out_separation   [out] `[n_islands]`
+ */
+__global__ void island_dipole_kernel(const float *plane, const std::int32_t n_y, const std::int32_t n_x,
+                                     const std::int64_t *peak_y, const std::int64_t *peak_x, const float *flux,
+                                     const IslandLabel n_islands, const GpuDipoleSources sources, const double radius,
+                                     double *out_source_flux, double *out_mirror_ratio, double *out_separation)
+{
+  const auto island = global_index();
+  if (island >= n_islands)
+  {
+    return;
+  }
+  const auto y = static_cast<std::int32_t>(peak_y[island]);
+  const auto x = static_cast<std::int32_t>(peak_x[island]);
+  const float peak_flux = flux[island];
+
+  // the defaults of the CPU DipoleMeasure
+  double source_flux = 0.;
+  double mirror_ratio = CUDART_NAN;
+  double separation = CUDART_NAN;
+
+  double closest_source_distance = CUDART_INF;
+  std::size_t closest_source_index = 0;
+  for (std::size_t i_source = 0; i_source < sources.n; ++i_source)
+  {
+    const double dx = sources.x[i_source] - static_cast<double>(x);
+    const double dy = sources.y[i_source] - static_cast<double>(y);
+    const double distance = sqrt(dx * dx + dy * dy);
+    if (distance < closest_source_distance)
+    {
+      closest_source_distance = distance;
+      closest_source_index = i_source;
+    }
+  }
+
+  if (isfinite(closest_source_distance) && closest_source_distance <= radius)
+  {
+    source_flux = sources.flux[closest_source_index];
+    separation = closest_source_distance;
+
+    // the peak mirrored through the source; nearbyint rounds half to even
+    const auto mirror_x =
+        static_cast<std::int32_t>(nearbyint(2. * sources.x[closest_source_index] - static_cast<double>(x)));
+    const auto mirror_y =
+        static_cast<std::int32_t>(nearbyint(2. * sources.y[closest_source_index] - static_cast<double>(y)));
+
+    // strongest pixel of opposite sign around the mirror point, or the mirror pixel itself
+    if (mirror_y >= 0 && mirror_y < n_y && mirror_x >= 0 && mirror_x < n_x && peak_flux != 0.F)
+    {
+      const std::int32_t half_width =
+          min(max(static_cast<std::int32_t>(nearbyint(0.6 * closest_source_distance)), 1), 4);
+      const bool want_negative = peak_flux > 0.F;
+      float best = plane[static_cast<size_t>(mirror_y) * static_cast<size_t>(n_x) + static_cast<size_t>(mirror_x)];
+      float best_abs = -1.F;
+      for (std::int32_t i_y = max(mirror_y - half_width, 0); i_y < min(mirror_y + half_width + 1, n_y); ++i_y)
+      {
+        for (std::int32_t i_x = max(mirror_x - half_width, 0); i_x < min(mirror_x + half_width + 1, n_x); ++i_x)
+        {
+          const float value = plane[static_cast<size_t>(i_y) * static_cast<size_t>(n_x) + static_cast<size_t>(i_x)];
+          const bool opposite = want_negative ? value < 0.F : value > 0.F; // NaN and 0 never match
+          if (opposite && fabsf(value) > best_abs)
+          {
+            best_abs = fabsf(value);
+            best = value;
+          }
+        }
+      }
+      mirror_ratio = static_cast<double>(best) / static_cast<double>(peak_flux);
+    }
+  }
+
+  out_source_flux[island] = source_flux;
+  out_mirror_ratio[island] = mirror_ratio;
+  out_separation[island] = separation;
 }
 
 /**
@@ -553,6 +644,16 @@ void gpu_stamp_psf_shape(const StampWindows &stamps, const IslandLabel *labels, 
                  "the stamps have the geometry's radius and no inner box");
   launch_per_island(stamp_psf_shape_kernel, n_islands, stream, stamps, labels, flux, geometry, out_isolation,
                     out_isolation_without_others, out_core_correlation);
+}
+
+void gpu_island_dipole(const float *plane, std::int32_t n_y, std::int32_t n_x, const std::int64_t *peak_y,
+                       const std::int64_t *peak_x, const float *flux, IslandLabel n_islands,
+                       const GpuDipoleSources &sources, double radius, double *out_source_flux,
+                       double *out_mirror_ratio, double *out_separation, cudaStream_t stream)
+{
+  BREIFAST_CHECK(n_islands > 0, "there is an island");
+  launch_per_element(island_dipole_kernel, n_islands, stream, plane, n_y, n_x, peak_y, peak_x, flux, n_islands, sources,
+                     radius, out_source_flux, out_mirror_ratio, out_separation);
 }
 
 void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float *rms_map, const float *selfnoise_raw,

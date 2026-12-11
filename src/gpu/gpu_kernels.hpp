@@ -646,6 +646,42 @@ void gpu_gather_at_peaks(const float *plane, const float *noise_map, const float
                          float *selfnoise_at_peak, cudaStream_t stream = nullptr);
 
 /**
+ * \brief The reference sources of gpu_island_dipole, in pixel coordinates: the device copy of the CPU DipoleSources.
+ */
+struct GpuDipoleSources
+{
+  const double *x = nullptr;    ///< [n] column of each source
+  const double *y = nullptr;    ///< [n] row of each source
+  const double *flux = nullptr; ///< [n] flux of each source
+  std::size_t n = 0;            ///< number of sources
+};
+
+/**
+ * \brief Dipole measurement of each island: the CPU island_dipole.
+ *
+ * One thread per island. Islands without a source within `radius` get the CPU defaults: source flux 0, NaN mirror
+ * ratio and separation. Device pointers; the work is enqueued on `stream`.
+ *
+ * \param plane            `[n_y, n_x]` floats, row major.
+ * \param n_y              Number of rows.
+ * \param n_x              Row width.
+ * \param peak_y           `[n_islands]` peak row per island.
+ * \param peak_x           `[n_islands]` peak column per island.
+ * \param flux             `[n_islands]` floats, the plane value at each peak.
+ * \param n_islands        Number of islands, at least 1.
+ * \param sources          The reference sources.
+ * \param radius           Largest distance to a source, in pixels.
+ * \param out_source_flux  [out] `[n_islands]` doubles, written.
+ * \param out_mirror_ratio [out] `[n_islands]` doubles, written.
+ * \param out_separation   [out] `[n_islands]` doubles, written.
+ * \param stream           Stream the work is enqueued on.
+ */
+void gpu_island_dipole(const float *plane, std::int32_t n_y, std::int32_t n_x, const std::int64_t *peak_y,
+                       const std::int64_t *peak_x, const float *flux, IslandLabel n_islands,
+                       const GpuDipoleSources &sources, double radius, double *out_source_flux,
+                       double *out_mirror_ratio, double *out_separation, cudaStream_t stream = nullptr);
+
+/**
  * \brief 4-connected components of `mask`: each island's root and rank, and the number of islands.
  *
  * A union-find: each true pixel joins its left and upper true neighbours by hooking the larger of their trees' roots

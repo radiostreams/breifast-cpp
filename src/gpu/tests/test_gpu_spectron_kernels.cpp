@@ -1064,3 +1064,110 @@ TEST_CASE("gpu_stamp_psf_shape gives the CPU's stamp_psf_shape", "[gpu][spectron
   }
   CHECK(changed_by_neighbours > 0);
 }
+
+TEST_CASE("gpu_island_dipole gives the CPU's island_dipole", "[gpu][spectron][dipole]")
+{
+  const Stream stream;
+  constexpr std::int32_t n_y = 50;
+  constexpr std::int32_t n_x = 60;
+  constexpr double radius = 6.;
+  auto plane = test_values(static_cast<std::size_t>(n_y * n_x), 1.F, 28); // row 0 holds NaN, infinities and zeros
+  const auto at = [](const std::int32_t y, const std::int32_t x) { return static_cast<std::size_t>(y * n_x + x); };
+  plane[at(25, 25)] = 0.F; // a peak of flux 0
+
+  // sources: random, plus hand-placed ones for the cases below
+  std::mt19937 generator(29);
+  std::uniform_real_distribution<double> coordinate_y(-3., n_y + 3.);
+  std::uniform_real_distribution<double> coordinate_x(-3., n_x + 3.);
+  std::normal_distribution<double> source_flux(0., 2.);
+  std::vector<double> source_x;
+  std::vector<double> source_y;
+  std::vector<double> source_fluxes;
+  const auto add_source = [&](const double y, const double x)
+  {
+    source_y.push_back(y);
+    source_x.push_back(x);
+    source_fluxes.push_back(source_flux(generator));
+  };
+  add_source(10.25, 31.25); // mirror of (10, 30) at (10.5, 32.5): halves rounded to even, down on both axes
+  add_source(20., 13.);     // two sources at distance 3 of (20, 10): the first one wins
+  add_source(20., 7.);
+  add_source(2., -1.5);   // mirror of (3, 1) at (1, -4): off the plane
+  add_source(25., 27.);   // the peak of flux 0 at (25, 25)
+  add_source(48.5, 58.5); // mirror of (47, 57) at (50, 60), off the plane; (46, 56) mirrors on the clipped corner
+  add_source(1., 1.);     // mirror windows over row 0's NaN and infinities
+  for (int i = 0; i < 40; ++i)
+  {
+    add_source(coordinate_y(generator), coordinate_x(generator));
+  }
+  add_source(std::numeric_limits<double>::quiet_NaN(), 5.); // a NaN distance is never the nearest
+
+  // peaks: the hand-placed cases, then random ones
+  std::vector<std::int64_t> peak_y{10, 20, 3, 25, 47, 46, 0, 2, 40};
+  std::vector<std::int64_t> peak_x{30, 10, 1, 25, 57, 56, 2, 0, 5};
+  std::uniform_int_distribution<std::int32_t> row(0, n_y - 1);
+  std::uniform_int_distribution<std::int32_t> column(0, n_x - 1);
+  for (int i = 0; i < 300; ++i)
+  {
+    peak_y.push_back(row(generator));
+    peak_x.push_back(column(generator));
+  }
+  const std::size_t n_islands = peak_y.size();
+  std::vector<float> flux(n_islands);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    flux[i] = plane[at(static_cast<std::int32_t>(peak_y[i]), static_cast<std::int32_t>(peak_x[i]))];
+  }
+
+  const breifast::islands::DipoleSources sources{source_x, source_y, source_fluxes};
+  std::vector<breifast::islands::DipoleMeasure> expected(n_islands);
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    expected[i] = breifast::islands::island_dipole(plane, n_y, n_x, static_cast<std::int32_t>(peak_y[i]),
+                                                   static_cast<std::int32_t>(peak_x[i]), flux[i], sources, radius);
+  }
+
+  const auto device_plane = upload(plane);
+  const auto device_peak_y = upload(peak_y);
+  const auto device_peak_x = upload(peak_x);
+  const auto device_flux = upload(flux);
+  const auto device_source_x = upload(source_x);
+  const auto device_source_y = upload(source_y);
+  const auto device_source_flux = upload(source_fluxes);
+  DeviceVector<double> device_out_flux(n_islands);
+  DeviceVector<double> device_out_ratio(n_islands);
+  DeviceVector<double> device_out_separation(n_islands);
+  const breifast::gpu::GpuDipoleSources device_sources{.x = device_source_x.data(),
+                                                       .y = device_source_y.data(),
+                                                       .flux = device_source_flux.data(),
+                                                       .n = source_x.size()};
+  breifast::gpu::gpu_island_dipole(device_plane, n_y, n_x, device_peak_y, device_peak_x, device_flux,
+                                   static_cast<breifast::gpu::IslandLabel>(n_islands), device_sources, radius,
+                                   device_out_flux, device_out_ratio, device_out_separation, stream);
+  const auto out_flux = download(device_out_flux, stream);
+  const auto out_ratio = download(device_out_ratio, stream);
+  const auto out_separation = download(device_out_separation, stream);
+
+  const auto same = [](const double got, const double expected)
+  { return std::isnan(expected) ? std::isnan(got) : got == Catch::Approx(expected).epsilon(1e-12); };
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    const bool island_same = same(out_flux[i], expected[i].source_flux) &&
+                             same(out_ratio[i], expected[i].mirror_ratio) &&
+                             same(out_separation[i], expected[i].separation);
+    if (!island_same)
+    {
+      UNSCOPED_INFO("island " << i << " at (" << peak_y[i] << ", " << peak_x[i] << ")");
+    }
+    mismatches += island_same ? 0 : 1;
+  }
+  CHECK(mismatches == 0);
+
+  // the cases are there: no source within the radius, a NaN ratio with a source, finite ratios
+  const auto count = [&](const auto &predicate) { return std::count_if(expected.begin(), expected.end(), predicate); };
+  CHECK(count([](const auto &m) { return std::isnan(m.separation); }) > 0);
+  CHECK(count([](const auto &m) { return !std::isnan(m.separation) && std::isnan(m.mirror_ratio); }) > 0);
+  CHECK(count([](const auto &m) { return std::isfinite(m.mirror_ratio); }) > 0);
+  CHECK(expected[1].source_flux == source_fluxes[1]); // the first of the two sources at distance 3
+}
