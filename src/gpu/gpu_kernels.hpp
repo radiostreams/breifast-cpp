@@ -774,6 +774,18 @@ void gpu_fill_islands(const IslandLabel *labels, size_t n, const float *value_pe
                       float *out, cudaStream_t stream = nullptr);
 
 /**
+ * \brief Bounding boxes of the islands, an optional output of gpu_label_stats: the box of the CPU PeakInfo, ends
+ *        exclusive.
+ */
+struct IslandBoxes
+{
+  std::int32_t *y_begin = nullptr; ///< [n_labels] first row
+  std::int32_t *y_end = nullptr;   ///< [n_labels] one past the last row
+  std::int32_t *x_begin = nullptr; ///< [n_labels] first column
+  std::int32_t *x_end = nullptr;   ///< [n_labels] one past the last column
+};
+
+/**
  * \brief Per-label statistics of a labeled image: the `peak_per_label` outputs of the CPU label_islands() pass.
  *
  * For every label `1..n_labels`, over the pixels carrying that label:
@@ -781,10 +793,11 @@ void gpu_fill_islands(const IslandLabel *labels, size_t n, const float *value_pe
  * - `value`: largest `|image[p]|`, with the first pixel in raster order winning a tie.
  * - `peak_y`, `peak_x`: coordinates of that winning pixel.
  * - `out_local_noise`: largest `local_noise[p]`.
+ * - `boxes`, when given: the rows and columns the label's pixels span.
  *
  * Device pointers. `labels` is compact, `0` for background, `1..n_labels` for islands. The work is enqueued on
  * `stream`. Every output is written for every label. A label with no pixel gets `value = -FLT_MAX`,
- * `out_local_noise = -FLT_MAX`, `peak_y = peak_x = 0`, `island_size = 0`.
+ * `out_local_noise = -FLT_MAX`, `peak_y = peak_x = 0`, `island_size = 0` and a box of zeros.
  *
  * \param labels           `[n_pixels]` compact labels, row major.
  * \param image            `[n_pixels]` floats whose absolute maximum defines the peak.
@@ -798,12 +811,13 @@ void gpu_fill_islands(const IslandLabel *labels, size_t n, const float *value_pe
  * \param peak_x           [out] `[n_labels]` peak columns, written.
  * \param island_size      [out] `[n_labels]` pixel counts, written.
  * \param scratch          [in,out] Grown to at least `n_labels` islands.
+ * \param boxes            [out] The bounding box of every label, written, or `nullptr` to skip.
  * \param stream           Stream the work is enqueued on.
  */
 void gpu_label_stats(const IslandLabel *labels, const float *image, const float *local_noise, size_t n_pixels,
                      std::int32_t n_x, IslandLabel n_labels, float *value, float *out_local_noise, std::int64_t *peak_y,
                      std::int64_t *peak_x, unsigned int *island_size, IslandScratch &scratch,
-                     cudaStream_t stream = nullptr);
+                     const IslandBoxes *boxes = nullptr, cudaStream_t stream = nullptr);
 
 /**
  * \brief Batched island boost.

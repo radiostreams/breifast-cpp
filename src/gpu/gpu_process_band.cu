@@ -141,7 +141,7 @@ void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWo
     gpu_number_islands(workspace.mask, n_pixels, workspace.labels, workspace.label_scratch, stream);
     gpu_label_stats(workspace.labels, workspace.snr, workspace.noise_map, n_pixels, plane.n_x, n_islands,
                     result.islands.peak_value, result.islands.peak_local_noise, result.islands.peak_y,
-                    result.islands.peak_x, result.islands.island_size, workspace.island_scratch, stream);
+                    result.islands.peak_x, result.islands.island_size, workspace.island_scratch, nullptr, stream);
 
     // The donut around each peak, with the inner box zeroed, and the beam window, kept whole: both read in place.
     const StampWindows donut{

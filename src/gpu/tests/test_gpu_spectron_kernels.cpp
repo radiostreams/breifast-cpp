@@ -1380,3 +1380,68 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
     CHECK(count_mismatches(download(device_band_squares_run, stream), band_squares_expected) == 0);
   }
 }
+
+TEST_CASE("gpu_label_stats gives the bounding boxes of the CPU's label_islands", "[gpu][spectron][boxes]")
+{
+  const Stream stream;
+  constexpr std::size_t n_y = 57;
+  constexpr std::size_t n_x = 71;
+  constexpr std::size_t n_pixels = n_y * n_x;
+  std::mt19937 generator(50);
+  std::bernoulli_distribution in_mask(0.55);
+  xt::xtensor<bool, 2> mask({n_y, n_x});
+  for (auto &pixel : mask)
+  {
+    pixel = in_mask(generator);
+  }
+  const xt::xtensor<float, 2> ones = xt::ones<float>({n_y, n_x});
+  const auto islands = breifast::islands::label_islands(mask, ones, ones);
+  const std::size_t n_islands = islands.peak_per_label.size();
+  REQUIRE(n_islands > 20);
+  const std::span<const breifast::islands::IslandLabel> labels(islands.labels.data(), n_pixels);
+
+  // one label more than the islands: a label with no pixel gets a box of zeros
+  const std::size_t n_labels = n_islands + 1;
+  const auto device_labels = upload(std::vector<breifast::gpu::IslandLabel>(labels.begin(), labels.end()));
+  const auto device_ones = upload(std::vector<float>(n_pixels, 1.F));
+  DeviceVector<float> device_value(n_labels);
+  DeviceVector<float> device_local_noise(n_labels);
+  DeviceVector<std::int64_t> device_peak_y(n_labels);
+  DeviceVector<std::int64_t> device_peak_x(n_labels);
+  DeviceVector<unsigned int> device_size(n_labels);
+  DeviceVector<std::int32_t> device_y_begin(n_labels);
+  DeviceVector<std::int32_t> device_y_end(n_labels);
+  DeviceVector<std::int32_t> device_x_begin(n_labels);
+  DeviceVector<std::int32_t> device_x_end(n_labels);
+  breifast::gpu::IslandScratch scratch;
+  scratch.ensure(n_labels);
+  const breifast::gpu::IslandBoxes boxes{.y_begin = device_y_begin.data(),
+                                         .y_end = device_y_end.data(),
+                                         .x_begin = device_x_begin.data(),
+                                         .x_end = device_x_end.data()};
+  breifast::gpu::gpu_label_stats(device_labels, device_ones, device_ones, n_pixels, static_cast<std::int32_t>(n_x),
+                                 static_cast<breifast::gpu::IslandLabel>(n_labels), device_value, device_local_noise,
+                                 device_peak_y, device_peak_x, device_size, scratch, &boxes, stream);
+  const auto y_begin = download(device_y_begin, stream);
+  const auto y_end = download(device_y_end, stream);
+  const auto x_begin = download(device_x_begin, stream);
+  const auto x_end = download(device_x_end, stream);
+
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < n_islands; ++i)
+  {
+    const auto &peak = islands.peak_per_label[i];
+    const bool same =
+        static_cast<std::size_t>(y_begin[i]) == peak.y_begin && static_cast<std::size_t>(y_end[i]) == peak.y_end &&
+        static_cast<std::size_t>(x_begin[i]) == peak.x_begin && static_cast<std::size_t>(x_end[i]) == peak.x_end;
+    mismatches += same ? 0 : 1;
+  }
+  CHECK(mismatches == 0);
+  CHECK(y_begin[n_islands] == 0);
+  CHECK(y_end[n_islands] == 0);
+  CHECK(x_begin[n_islands] == 0);
+  CHECK(x_end[n_islands] == 0);
+  // the islands of the test are not all single pixels
+  CHECK(std::any_of(islands.peak_per_label.begin(), islands.peak_per_label.end(),
+                    [](const auto &peak) { return peak.y_end - peak.y_begin > 2 && peak.x_end - peak.x_begin > 2; }));
+}
