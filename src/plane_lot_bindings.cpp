@@ -24,6 +24,7 @@
 #include "gpu/gpu_device.hpp"
 #include "gpu/gpu_plane.hpp"
 #include "gpu/gpu_runtime.hpp"
+#include "gpu/gpu_spectron.hpp"
 #endif
 
 #define XTENSOR_USE_TBB
@@ -762,9 +763,13 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
                                 py::object nm_noise, py::object nm_noise_band, py::object noise_scale_sqrt,
                                 py::object selfnoise, py::object baseline_flux, py::object bmaj, py::object bmin,
                                 py::object bpa, std::vector<double> slice_threshold, py::object pb_ivar,
-                                py::object accumulators)
+                                py::object accumulators, bool use_gpu)
 {
   check_config(config);
+#ifndef BREIFAST_HAVE_GPU
+  if (use_gpu)
+    throw std::runtime_error("breifast_helpers built without GPU support");
+#endif
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
@@ -824,7 +829,14 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
         in.cube_u_band_stride = ny * nx;
       }
     }
+#ifdef BREIFAST_HAVE_GPU
+    if (use_gpu)
+      out = gpu::run_spectron_plane_gpu(config, in);
+    else
+      process_spectron_plane(config, in, out);
+#else
     process_spectron_plane(config, in, out);
+#endif
     if (cube_strided) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
       scatter_planes<float>(slot_buf.data(), nfreq, slot, sb, sy, sx, ny, nx);
   }
@@ -853,12 +865,18 @@ py::object get(const py::dict &d, const char *key)
  * \param chanwidth      nfreq channel widths
  * \param baseline_flux  (ny, nx) float32 baseline image, or None
  * \param num_threads    total number of threads; `<= 0` uses every core
+ * \param use_gpu        run on the GPU instead of the CPU
  * \return one dict per plane, as process_plane_spectron returns, or {"error": message} for a plane that failed
  */
 py::list process_lot_spectron(const SpectronConfig &config, py::array cube, const py::list &planes,
-                              const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads)
+                              const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads,
+                              bool use_gpu)
 {
   check_config(config);
+#ifndef BREIFAST_HAVE_GPU
+  if (use_gpu)
+    throw std::runtime_error("breifast_helpers built without GPU support");
+#endif
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
@@ -967,7 +985,14 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
                             gather_planes<float>(copied_slots[i], nfreq, sb, sy, sx, ny, nx,
                                                  copy.data() + i * slot_size);
                         });
+#ifdef BREIFAST_HAVE_GPU
+    if (use_gpu)
+      results = gpu::run_spectron_lot_gpu(config, lot, errors);
+    else
+      results = run_spectron_lot(config, lot, num_threads, errors);
+#else
     results = run_spectron_lot(config, lot, num_threads, errors);
+#endif
     // the kernel changes only the detection slots (P formed in them, single-band SNR planes)
     if (cube_strided)
       numa_parallel_for(detection_slots.size(), num_threads,
@@ -1073,10 +1098,11 @@ void init_spectron_bindings(py::module_ &m)
         py::arg("flux_cutoff"), py::arg("selfnoise_offset"), py::arg("dde_noise"), py::arg("nm_noise"),
         py::arg("nm_noise_band"), py::arg("noise_scale_sqrt"), py::arg("selfnoise"), py::arg("baseline_flux"),
         py::arg("bmaj"), py::arg("bmin"), py::arg("bpa"), py::arg("slice_threshold"), py::arg("pb_ivar"),
-        py::arg("accumulators") = py::none(),
+        py::arg("accumulators") = py::none(), py::arg("use_gpu") = false,
         "spectron's process_plane for one (interval, Stokes) plane; modifies `cube` in place as procres does");
   m.def("process_lot_spectron", &process_lot_spectron, py::arg("config"), py::arg("cube"), py::arg("planes"),
         py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"), py::arg("num_threads") = 0,
+        py::arg("use_gpu") = false,
         "spectron's process_plane for every (interval, Stokes) plane of one lot, in parallel; modifies `cube` in place");
   m.def("max_to_std_ratio", [](size_t n) { return plane_lot::detail::max_to_std_ratio(n); });
   m.attr("SPECTRON_KERNEL_VERSION") = 7;
