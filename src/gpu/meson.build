@@ -29,6 +29,9 @@ gpu_host_lib = static_library('breifast_gpu_host',
     tbb_build[0],
   ],
   include_directories : gpu_include,
+  # GCC 13 on aarch64 kept a value of gpu_process_plane in a 128-bit SLP register across calls that clobber its upper
+  # half (n_x read as 0). This host code has no loop worth vectorising.
+  cpp_args : ['-fno-tree-slp-vectorize'],
   dependencies : [xtl_dep, xtensor_dep, xsimd_dep, cuda_headers_dep, tbb_dep.partial_dependency(compile_args : true)],
 )
 
