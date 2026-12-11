@@ -1384,8 +1384,4 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, const GpuSpectronShared &shared, 
 
   download_cube(slot, in, config, polarized ? std::vector<bool>(n_channels, true) : state.modified_channels);
 }
-SpectronPlaneResult run_spectron_plane_gpu(const SpectronConfig & /*config*/, SpectronPlaneInputs & /*in*/)
-{
-  throw std::runtime_error("the spectron GPU path is not written yet");
-}
 } // namespace breifast::gpu
