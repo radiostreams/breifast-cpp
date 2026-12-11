@@ -148,6 +148,48 @@ void GpuSpectronShared::copy_back()
   Stream::local_stream().synchronize();
 }
 
+void GpuSpectronIslands::ensure(const std::size_t n_islands)
+{
+  y_begin.ensure(n_islands);
+  y_end.ensure(n_islands);
+  x_begin.ensure(n_islands);
+  x_end.ensure(n_islands);
+  isolation.ensure(n_islands);
+  isolation_without_others.ensure(n_islands);
+  core_correlation.ensure(n_islands);
+  source_flux.ensure(n_islands);
+  mirror_ratio.ensure(n_islands);
+  separation.ensure(n_islands);
+  extended_box.ensure(n_islands);
+  kept.ensure(n_islands);
+}
+
+void GpuSpectronSlot::ensure(const SpectronConfig &config, const bool polarized, const bool accumulate)
+{
+  const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
+  const auto n_channels = static_cast<std::size_t>(config.nfreq);
+  cube.ensure(n_channels * n_pixels);
+  if (polarized)
+  {
+    cube_u.ensure(n_channels * n_pixels);
+  }
+  weights.ensure(n_channels);
+  finite_channels.ensure(n_channels);
+  usable.ensure(n_channels);
+  inv_var.ensure(n_pixels);
+  model_excess.ensure(n_pixels);
+  if (!accumulate)
+  {
+    sum2.ensure(n_pixels);
+    sum3.ensure(n_pixels);
+    sum4.ensure(n_pixels);
+    band_squares.ensure(n_channels * n_pixels);
+  }
+  accept_mask.ensure(n_pixels);
+  band_coefficients.ensure(n_channels);
+  workspace.ensure(GpuPlaneInput{.n_y = config.ny, .n_x = config.nx, .boxsize = config.boxsize});
+}
+
 std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig & /*config*/, SpectronLot & /*lot*/,
                                                       std::vector<std::exception_ptr> & /*errors*/)
 {

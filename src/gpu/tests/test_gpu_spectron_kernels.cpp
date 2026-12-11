@@ -1578,3 +1578,33 @@ TEST_CASE("GpuSpectronShared copies the lot's groups and gives the accumulators 
   CHECK(spvar_max == new_max);
   CHECK(spvar_sum_1 == std::vector<double>(n_pixels, 2.));
 }
+
+TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][buffers]")
+{
+  breifast::SpectronConfig config;
+  config.ny = 6;
+  config.nx = 7;
+  config.nfreq = 3;
+  config.boxsize = 3;
+  constexpr std::size_t n_pixels = 42;
+
+  breifast::gpu::GpuSpectronSlot slot;
+  slot.ensure(config, false, true);
+  CHECK(slot.cube.size() >= 3 * n_pixels);
+  CHECK(slot.cube_u.empty());
+  CHECK(slot.usable.size() >= 3);
+  CHECK(slot.inv_var.size() >= n_pixels);
+  CHECK(slot.band_squares.empty());
+  CHECK(slot.accept_mask.size() >= n_pixels);
+  CHECK(slot.workspace.labels.size() >= n_pixels);
+
+  // a P plane that keeps its moments
+  slot.ensure(config, true, false);
+  CHECK(slot.cube_u.size() >= 3 * n_pixels);
+  CHECK(slot.sum4.size() >= n_pixels);
+  CHECK(slot.band_squares.size() >= 3 * n_pixels);
+
+  slot.islands.ensure(5);
+  CHECK(slot.islands.kept.size() >= 5);
+  CHECK(slot.islands.separation.size() >= 5);
+}
