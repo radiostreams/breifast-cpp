@@ -187,6 +187,11 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
         max4 = std::isnan(max4) || std::isnan(sum4) ? CUDART_NAN : fmax(max4, static_cast<double>(sum4));
       }
     }
+    if (accumulators.inv_var != nullptr)
+    {
+      accumulators.inv_var_sum[i_pixel] += accumulators.inv_var[i_pixel];
+      accumulators.model_excess_sum[i_pixel] += accumulators.model_excess[i_pixel];
+    }
   }
 }
 

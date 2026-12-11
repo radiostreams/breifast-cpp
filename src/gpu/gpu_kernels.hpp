@@ -177,15 +177,19 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
  */
 struct GpuVarianceAccumulators
 {
-  double *sum2 = nullptr;         ///< [n_pixels] += the plane's sum of v^2
-  double *sum3 = nullptr;         ///< [n_pixels] += the plane's sum of v^3
-  double *sum4 = nullptr;         ///< [n_pixels] += the plane's sum of v^4
-  std::int64_t *counts = nullptr; ///< [n_pixels] += n_usable
-  double *max2 = nullptr;         ///< [n_slots, n_pixels] nanmax with the plane's sum of v^2
-  double *max4 = nullptr;         ///< [n_slots, n_pixels] nanmax with the plane's sum of v^4
-  std::size_t n_slots = 0;        ///< number of slots of max2 and max4
-  double *band_squares = nullptr; ///< [n_channels, n_pixels] += v^2 of each usable channel (the run's pb_var_sum)
-  std::int64_t n_usable = 0;      ///< usable channels of the plane; nothing is added when 0
+  double *sum2 = nullptr;               ///< [n_pixels] += the plane's sum of v^2
+  double *sum3 = nullptr;               ///< [n_pixels] += the plane's sum of v^3
+  double *sum4 = nullptr;               ///< [n_pixels] += the plane's sum of v^4
+  std::int64_t *counts = nullptr;       ///< [n_pixels] += n_usable
+  double *max2 = nullptr;               ///< [n_slots, n_pixels] nanmax with the plane's sum of v^2
+  double *max4 = nullptr;               ///< [n_slots, n_pixels] nanmax with the plane's sum of v^4
+  std::size_t n_slots = 0;              ///< number of slots of max2 and max4
+  double *band_squares = nullptr;       ///< [n_channels, n_pixels] += v^2 of each usable channel (the pb_var_sum)
+  std::int64_t n_usable = 0;            ///< usable channels of the plane; when 0, the fields above are left as they are
+  const double *inv_var = nullptr;      ///< [n_pixels] the plane's inverse variance, or nullptr not to add it
+  const double *model_excess = nullptr; ///< [n_pixels] the plane's model excess, given with inv_var
+  double *inv_var_sum = nullptr;        ///< [n_pixels] += inv_var (the run's spinvvar_sum)
+  double *model_excess_sum = nullptr;   ///< [n_pixels] += model_excess (the run's spmodel_sum)
 };
 
 /**

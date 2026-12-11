@@ -1320,6 +1320,12 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
     start_max4[n_pixels + i] = std::numeric_limits<double>::quiet_NaN();
   }
   const auto start_band_squares = random_doubles(n_cube);
+  const auto inv_var = random_doubles(n_pixels);
+  const auto model_excess = random_doubles(n_pixels);
+  const auto start_inv_var_sum = random_doubles(n_pixels);
+  const auto start_model_excess_sum = random_doubles(n_pixels);
+  const auto device_inv_var = upload(inv_var);
+  const auto device_model_excess = upload(model_excess);
 
   for (const bool any_usable : {true, false})
   {
@@ -1352,6 +1358,11 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
                                                                          .max4 = max4_expected,
                                                                          .n_slots = n_slots};
     breifast::plane_lot::detail::add_variance_moments_into(sum2, sum3, sum4, plane_usable, accumulators, 0, n_pixels);
+    // added whatever the usable count, as spectron_variance does
+    auto inv_var_sum_expected = start_inv_var_sum;
+    auto model_excess_sum_expected = start_model_excess_sum;
+    breifast::plane_lot::detail::add_into(inv_var, inv_var_sum_expected);
+    breifast::plane_lot::detail::add_into(model_excess, model_excess_sum_expected);
 
     auto device_sum2_run = upload(start_sum2);
     auto device_sum3_run = upload(start_sum3);
@@ -1360,6 +1371,8 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
     auto device_max2_run = upload(start_max2);
     auto device_max4_run = upload(start_max4);
     auto device_band_squares_run = upload(start_band_squares);
+    auto device_inv_var_sum_run = upload(start_inv_var_sum);
+    auto device_model_excess_sum_run = upload(start_model_excess_sum);
     const auto device_flags = upload(std::vector<bool>(flags.begin(), flags.end()));
     const breifast::gpu::GpuVarianceAccumulators device_accumulators{.sum2 = device_sum2_run.data(),
                                                                      .sum3 = device_sum3_run.data(),
@@ -1369,7 +1382,12 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
                                                                      .max4 = device_max4_run.data(),
                                                                      .n_slots = n_slots,
                                                                      .band_squares = device_band_squares_run.data(),
-                                                                     .n_usable = plane_usable};
+                                                                     .n_usable = plane_usable,
+                                                                     .inv_var = device_inv_var.data(),
+                                                                     .model_excess = device_model_excess.data(),
+                                                                     .inv_var_sum = device_inv_var_sum_run.data(),
+                                                                     .model_excess_sum =
+                                                                         device_model_excess_sum_run.data()};
     breifast::gpu::gpu_spectral_variance_moments(device_cube, device_flags, nullptr, nullptr, nullptr, n_pixels,
                                                  n_channels, nullptr, &device_accumulators, stream);
     CHECK(count_mismatches(download(device_sum2_run, stream), sum2_expected) == 0);
@@ -1379,6 +1397,8 @@ TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds i
     CHECK(count_mismatches(download(device_max2_run, stream), max2_expected) == 0);
     CHECK(count_mismatches(download(device_max4_run, stream), max4_expected) == 0);
     CHECK(count_mismatches(download(device_band_squares_run, stream), band_squares_expected) == 0);
+    CHECK(download(device_inv_var_sum_run, stream) == inv_var_sum_expected);
+    CHECK(download(device_model_excess_sum_run, stream) == model_excess_sum_expected);
   }
 }
 
