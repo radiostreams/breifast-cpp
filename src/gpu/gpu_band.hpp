@@ -450,14 +450,14 @@ struct GpuSpectronSlot
   Stream stream; ///< first: destroyed after the buffers
 
   // the plane
-  DeviceVector<float> cube;          ///< [nfreq, n_pixels]; P after stage 1
-  DeviceVector<float> cube_u;        ///< [nfreq, n_pixels], for P
-  DeviceVector<float> weights;       ///< [nfreq]
-  DeviceVector<int> finite_channels; ///< [nfreq] the flags of gpu_any_finite_per_channel
-  DeviceVector<bool> usable;         ///< [nfreq]
-  DeviceVector<double> inv_var;      ///< [n_pixels] the single-band slices' sums, zeroed per plane
-  DeviceVector<double> model_excess; ///< [n_pixels]
-  DeviceVector<float> sum2;          ///< [n_pixels] the plane's moments, when it does not accumulate
+  DeviceVector<float> cube;           ///< [nfreq, n_pixels]; P after stage 1
+  DeviceVector<float> cube_u;         ///< [nfreq, n_pixels], for P
+  DeviceVector<float> weights;        ///< [nfreq]
+  DeviceVector<int> any_finite_flags; ///< [nfreq] nonzero for a channel with a finite pixel
+  DeviceVector<bool> usable;          ///< [nfreq]
+  DeviceVector<double> inv_var;       ///< [n_pixels] the single-band slices' sums, zeroed per plane
+  DeviceVector<double> model_excess;  ///< [n_pixels]
+  DeviceVector<float> sum2;           ///< [n_pixels] the plane's moments, when it does not accumulate
   DeviceVector<float> sum3;
   DeviceVector<float> sum4;
   DeviceVector<float> band_squares; ///< [nfreq, n_pixels], when it does not accumulate

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 #include "plane_lot_dispatch.hpp"
@@ -16,6 +17,8 @@ namespace breifast::gpu
 {
 struct GpuSlot; // gpu_band.hpp, which needs the CUDA headers
 struct GpuSharedInputs;
+struct GpuSpectronSlot;
+struct GpuSpectronShared;
 
 /**
  * \brief Processes one plane on the GPU with `slot`'s buffers and stream, growing them as needed.
@@ -59,6 +62,21 @@ std::vector<ProcessPlaneResult> run_batch_core_gpu(std::vector<PlaneBatchItem> &
                                                    const std::vector<PlaneBatchGroup> &groups,
                                                    const PlaneConfig &config,
                                                    const std::function<void(std::size_t)> &prepare = {});
+
+/**
+ * \brief One plane on the GPU: the CPU process_spectron_plane.
+ *
+ * \param slot             buffers and stream to use
+ * \param shared           what the planes of the lot share
+ * \param group_index      the plane's group, in shared.groups
+ * \param config           the run's settings
+ * \param in               the plane's host inputs; [in,out] its cube and pb_var_counts
+ * \param accumulate_lock  held while the plane adds into the run's accumulators
+ * \param out              [out] the plane's result
+ */
+void gpu_spectron_plane(GpuSpectronSlot &slot, const GpuSpectronShared &shared, std::size_t group_index,
+                        const SpectronConfig &config, SpectronPlaneInputs &in, std::mutex &accumulate_lock,
+                        SpectronPlaneResult &out);
 
 /**
  * \brief run_spectron_lot on the GPU: every plane of the lot, with the CPU's results.
