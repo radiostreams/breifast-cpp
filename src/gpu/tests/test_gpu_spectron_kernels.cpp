@@ -27,6 +27,7 @@
 #include "cpu/snr_filters.hpp"
 #include "cpu/windows.hpp"
 #include "gpu_kernels.hpp"
+#include "gpu_spectron_buffers.hpp"
 #include "gpu_test_utils.hpp"
 
 /**
@@ -1444,4 +1445,116 @@ TEST_CASE("gpu_label_stats gives the bounding boxes of the CPU's label_islands",
   // the islands of the test are not all single pixels
   CHECK(std::any_of(islands.peak_per_label.begin(), islands.peak_per_label.end(),
                     [](const auto &peak) { return peak.y_end - peak.y_begin > 2 && peak.x_end - peak.x_begin > 2; }));
+}
+
+TEST_CASE("GpuSpectronShared copies the lot's groups and gives the accumulators back", "[gpu][spectron][buffers]")
+{
+  constexpr std::int32_t n_y = 4;
+  constexpr std::int32_t n_x = 5;
+  constexpr std::int32_t n_bands = 3;
+  constexpr std::size_t n_pixels = static_cast<std::size_t>(n_y) * n_x;
+  constexpr std::ptrdiff_t padded_stride = static_cast<std::ptrdiff_t>(n_pixels) + 7;
+
+  breifast::SpectronConfig config;
+  config.ny = n_y;
+  config.nx = n_x;
+  config.nfreq = n_bands;
+  config.subtract_mean = false;
+  config.dip_x = {1.5, 2.5};
+  config.dip_y = {0.5, 3.5};
+  config.dip_flux = {10., 20.};
+
+  // bands with a padded stride, a broadcast band, and 2D images
+  std::vector<std::uint8_t> accept_mask(static_cast<std::size_t>(padded_stride) * n_bands, 7);
+  for (std::int32_t b = 0; b < n_bands; ++b)
+  {
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      accept_mask[b * padded_stride + i] = static_cast<std::uint8_t>((i + b) % 2);
+    }
+  }
+  std::vector<float> snr_cutoff(n_pixels);
+  std::vector<float> selfnoise_offset(n_pixels);
+  for (std::size_t i = 0; i < n_pixels; ++i)
+  {
+    snr_cutoff[i] = 0.5F * static_cast<float>(i);
+    selfnoise_offset[i] = 3.F - static_cast<float>(i);
+  }
+  const std::vector<float> mean_image(n_pixels * n_bands, 1.F);
+
+  // each group has its own sums; both share the maxima
+  constexpr std::int32_t n_slots = 2;
+  std::vector<double> spvar_sum_0(n_pixels, 1.);
+  std::vector<double> spvar_sum_1(n_pixels, 2.);
+  std::vector<std::int64_t> spvar_counts_0(n_pixels, 4);
+  std::vector<double> spvar_max(n_pixels * n_slots, 5.);
+
+  breifast::SpectronLot lot;
+  lot.groups.resize(2);
+  for (auto &group : lot.groups)
+  {
+    group.accept_mask = {.data = accept_mask.data(), .band_stride = padded_stride};
+    group.snr_cutoff = {.data = snr_cutoff.data(), .band_stride = 0};
+    group.mean_image = {.data = mean_image.data(), .band_stride = static_cast<std::ptrdiff_t>(n_pixels)};
+    group.selfnoise_offset = selfnoise_offset.data();
+  }
+  lot.groups[0].accumulate = breifast::SpectronPlaneInputs::Accumulators{};
+  lot.groups[0].accumulate->spvar_sum = spvar_sum_0.data();
+  lot.groups[0].accumulate->spvar_counts = spvar_counts_0.data();
+  lot.groups[0].accumulate->spvar_max = spvar_max.data();
+  lot.groups[0].accumulate->nslots = n_slots;
+  lot.groups[1].accumulate = breifast::SpectronPlaneInputs::Accumulators{};
+  lot.groups[1].accumulate->spvar_sum = spvar_sum_1.data();
+  lot.groups[1].accumulate->spvar_max = spvar_max.data();
+  lot.groups[1].accumulate->nslots = n_slots;
+
+  breifast::gpu::GpuSpectronShared shared;
+  shared.assign(config, lot);
+  const cudaStream_t stream = Stream::local_stream();
+
+  REQUIRE(shared.groups.size() == 2);
+  const auto &group = shared.groups[0];
+  CHECK(group.accept_mask.band_stride == n_pixels);
+  for (std::int32_t b = 0; b < n_bands; ++b)
+  {
+    const auto plane = download(group.accept_mask.plane(b), n_pixels, stream);
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < n_pixels; ++i)
+    {
+      mismatches += plane[i] == (accept_mask[b * padded_stride + i] != 0) ? 0 : 1;
+    }
+    CHECK(mismatches == 0);
+  }
+  CHECK(group.snr_cutoff.band_stride == 0);
+  CHECK(group.snr_cutoff.plane(2) == group.snr_cutoff.plane(0));
+  CHECK(download(group.snr_cutoff.plane(2), n_pixels, stream) == snr_cutoff);
+  CHECK(group.mean_image.plane(0) == nullptr); // the config does not subtract it
+  CHECK(group.flux_cutoff.plane(0) == nullptr);
+  CHECK(download(group.selfnoise_offset, stream) == selfnoise_offset);
+  CHECK(group.dde_noise.data() == nullptr);
+  CHECK(download(shared.dip_flux, stream) == config.dip_flux);
+
+  CHECK(shared.accumulators.size() == 3);
+  CHECK(shared.groups[0].spvar_max == shared.groups[1].spvar_max);
+  CHECK(shared.groups[0].spvar_sum != shared.groups[1].spvar_sum);
+  CHECK(shared.groups[1].spvar_counts == nullptr);
+  CHECK(shared.groups[0].spskew_sum == nullptr);
+  CHECK(shared.groups[0].n_slots == n_slots);
+  CHECK(download(shared.groups[1].spvar_sum, n_pixels, stream) == spvar_sum_1);
+
+  // what the planes would add, then given back to the host
+  const std::vector<double> new_sum(n_pixels, 9.);
+  const std::vector<std::int64_t> new_counts(n_pixels, 8);
+  const std::vector<double> new_max(n_pixels * n_slots, 6.);
+  CHECK_GPU(cudaMemcpyAsync(shared.groups[0].spvar_sum, new_sum.data(), n_pixels * sizeof(double),
+                            cudaMemcpyHostToDevice, stream));
+  CHECK_GPU(cudaMemcpyAsync(shared.groups[0].spvar_counts, new_counts.data(), n_pixels * sizeof(std::int64_t),
+                            cudaMemcpyHostToDevice, stream));
+  CHECK_GPU(cudaMemcpyAsync(shared.groups[1].spvar_max, new_max.data(), n_pixels * n_slots * sizeof(double),
+                            cudaMemcpyHostToDevice, stream));
+  shared.copy_back();
+  CHECK(spvar_sum_0 == new_sum);
+  CHECK(spvar_counts_0 == new_counts);
+  CHECK(spvar_max == new_max);
+  CHECK(spvar_sum_1 == std::vector<double>(n_pixels, 2.));
 }
