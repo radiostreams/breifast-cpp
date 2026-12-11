@@ -1242,3 +1242,141 @@ TEST_CASE("gpu_island_boost gives the CPU's island_boost with NaN baselines", "[
   CHECK(std::count_if(expected.begin(), expected.end(), [](const float value) { return !std::isnan(value); }) >
         static_cast<std::ptrdiff_t>(n_islands / 2));
 }
+
+TEST_CASE("gpu_spectral_variance_moments gives the CPU's band squares and adds into the run's accumulators",
+          "[gpu][spectron][variance]")
+{
+  const Stream stream;
+  constexpr std::size_t n_pixels = 3001;
+  constexpr std::int32_t n_channels = 7;
+  constexpr std::size_t n_slots = 2;
+  const auto n_cube = static_cast<std::size_t>(n_channels) * n_pixels;
+  std::vector<float> cube(n_cube);
+  for (std::int32_t c = 0; c < n_channels; ++c)
+  {
+    const auto values = test_values(n_pixels, 1.F, 40 + static_cast<unsigned int>(c)); // NaN, infinities, zeros
+    std::copy(values.begin(), values.end(), cube.begin() + static_cast<std::ptrdiff_t>(c) * n_pixels);
+  }
+  const std::array<bool, n_channels> usable{true, false, true, true, false, true, true};
+  constexpr std::int64_t n_usable = 5;
+  const auto device_cube = upload(cube);
+  const auto device_usable = upload(std::vector<bool>(usable.begin(), usable.end()));
+
+  // the plane's sums and band squares
+  std::vector<float> sum2(n_pixels);
+  std::vector<float> sum3(n_pixels);
+  std::vector<float> sum4(n_pixels);
+  std::vector<float> band_squares(n_cube);
+  breifast::plane_lot::detail::spectral_variance_moments(cube, n_pixels, usable, n_pixels, sum2, sum3, sum4,
+                                                         band_squares);
+  DeviceVector<float> device_sum2(n_pixels);
+  DeviceVector<float> device_sum3(n_pixels);
+  DeviceVector<float> device_sum4(n_pixels);
+  DeviceVector<float> device_band_squares(n_cube);
+  breifast::gpu::gpu_spectral_variance_moments(device_cube, device_usable, device_sum2, device_sum3, device_sum4,
+                                               n_pixels, n_channels, device_band_squares, nullptr, stream);
+  const auto count_mismatches = [](const auto &got, const auto &expected)
+  {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < got.size(); ++i)
+    {
+      const bool same = got[i] == expected[i] || (std::isnan(got[i]) && std::isnan(expected[i]));
+      count += same ? 0 : 1;
+    }
+    return count;
+  };
+  CHECK(count_mismatches(download(device_sum2, stream), sum2) == 0);
+  CHECK(count_mismatches(download(device_sum3, stream), sum3) == 0);
+  CHECK(count_mismatches(download(device_sum4, stream), sum4) == 0);
+  CHECK(count_mismatches(download(device_band_squares, stream), band_squares) == 0);
+
+  // the run's accumulators, from earlier planes: random, with NaN in some maxima
+  std::mt19937 generator(41);
+  std::normal_distribution<double> normal(0., 3.);
+  std::uniform_int_distribution<std::int64_t> earlier_counts(0, 50);
+  const auto random_doubles = [&](const std::size_t n)
+  {
+    std::vector<double> values(n);
+    for (auto &value : values)
+    {
+      value = normal(generator);
+    }
+    return values;
+  };
+  const auto start_sum2 = random_doubles(n_pixels);
+  const auto start_sum3 = random_doubles(n_pixels);
+  const auto start_sum4 = random_doubles(n_pixels);
+  std::vector<std::int64_t> start_counts(n_pixels);
+  for (auto &count : start_counts)
+  {
+    count = earlier_counts(generator);
+  }
+  auto start_max2 = random_doubles(n_slots * n_pixels);
+  auto start_max4 = random_doubles(n_slots * n_pixels);
+  for (std::size_t i = 100; i < 120; ++i)
+  {
+    start_max2[i] = std::numeric_limits<double>::quiet_NaN();
+    start_max4[n_pixels + i] = std::numeric_limits<double>::quiet_NaN();
+  }
+  const auto start_band_squares = random_doubles(n_cube);
+
+  for (const bool any_usable : {true, false})
+  {
+    INFO("any usable channel " << any_usable);
+    const std::array<bool, n_channels> flags = any_usable ? usable : std::array<bool, n_channels>{};
+    const std::int64_t plane_usable = any_usable ? n_usable : 0;
+
+    auto sum2_expected = start_sum2;
+    auto sum3_expected = start_sum3;
+    auto sum4_expected = start_sum4;
+    auto counts_expected = start_counts;
+    auto max2_expected = start_max2;
+    auto max4_expected = start_max4;
+    auto band_squares_expected = start_band_squares;
+    breifast::plane_lot::detail::spectral_variance_moments(cube, n_pixels, flags, n_pixels, sum2, sum3, sum4);
+    for (std::size_t c = 0; c < static_cast<std::size_t>(n_channels); ++c)
+    {
+      if (flags[c])
+      {
+        breifast::plane_lot::detail::add_squares_into(
+            std::span<const float>(cube).subspan(c * n_pixels, n_pixels),
+            std::span<double>(band_squares_expected).subspan(c * n_pixels, n_pixels));
+      }
+    }
+    const breifast::plane_lot::detail::VarianceAccumulators accumulators{.sum2 = sum2_expected,
+                                                                         .sum3 = sum3_expected,
+                                                                         .sum4 = sum4_expected,
+                                                                         .counts = counts_expected,
+                                                                         .max2 = max2_expected,
+                                                                         .max4 = max4_expected,
+                                                                         .n_slots = n_slots};
+    breifast::plane_lot::detail::add_variance_moments_into(sum2, sum3, sum4, plane_usable, accumulators, 0, n_pixels);
+
+    auto device_sum2_run = upload(start_sum2);
+    auto device_sum3_run = upload(start_sum3);
+    auto device_sum4_run = upload(start_sum4);
+    auto device_counts_run = upload(start_counts);
+    auto device_max2_run = upload(start_max2);
+    auto device_max4_run = upload(start_max4);
+    auto device_band_squares_run = upload(start_band_squares);
+    const auto device_flags = upload(std::vector<bool>(flags.begin(), flags.end()));
+    const breifast::gpu::GpuVarianceAccumulators device_accumulators{.sum2 = device_sum2_run.data(),
+                                                                     .sum3 = device_sum3_run.data(),
+                                                                     .sum4 = device_sum4_run.data(),
+                                                                     .counts = device_counts_run.data(),
+                                                                     .max2 = device_max2_run.data(),
+                                                                     .max4 = device_max4_run.data(),
+                                                                     .n_slots = n_slots,
+                                                                     .band_squares = device_band_squares_run.data(),
+                                                                     .n_usable = plane_usable};
+    breifast::gpu::gpu_spectral_variance_moments(device_cube, device_flags, nullptr, nullptr, nullptr, n_pixels,
+                                                 n_channels, nullptr, &device_accumulators, stream);
+    CHECK(count_mismatches(download(device_sum2_run, stream), sum2_expected) == 0);
+    CHECK(count_mismatches(download(device_sum3_run, stream), sum3_expected) == 0);
+    CHECK(count_mismatches(download(device_sum4_run, stream), sum4_expected) == 0);
+    CHECK(download(device_counts_run, stream) == counts_expected);
+    CHECK(count_mismatches(download(device_max2_run, stream), max2_expected) == 0);
+    CHECK(count_mismatches(download(device_max4_run, stream), max4_expected) == 0);
+    CHECK(count_mismatches(download(device_band_squares_run, stream), band_squares_expected) == 0);
+  }
+}

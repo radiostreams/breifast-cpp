@@ -172,22 +172,46 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
                              float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
+ * \brief The run's spectral-variance accumulators, which gpu_spectral_variance_moments adds a plane into: the device
+ *        copy of the CPU VarianceAccumulators, with the run's pb_var sums.
+ */
+struct GpuVarianceAccumulators
+{
+  double *sum2 = nullptr;         ///< [n_pixels] += the plane's sum of v^2
+  double *sum3 = nullptr;         ///< [n_pixels] += the plane's sum of v^3
+  double *sum4 = nullptr;         ///< [n_pixels] += the plane's sum of v^4
+  std::int64_t *counts = nullptr; ///< [n_pixels] += n_usable
+  double *max2 = nullptr;         ///< [n_slots, n_pixels] nanmax with the plane's sum of v^2
+  double *max4 = nullptr;         ///< [n_slots, n_pixels] nanmax with the plane's sum of v^4
+  std::size_t n_slots = 0;        ///< number of slots of max2 and max4
+  double *band_squares = nullptr; ///< [n_channels, n_pixels] += v^2 of each usable channel (the run's pb_var_sum)
+  std::int64_t n_usable = 0;      ///< usable channels of the plane; nothing is added when 0
+};
+
+/**
  * \brief Per-pixel sums of the second, third and fourth powers over the valid channels.
  *
  * `out_sum_k[p] = Σ over channels c with nonzero_channels[c] of cube[c, p]^k`, k = 2, 3, 4. Device pointers. Channels
- * flagged false are skipped without being read. The work is enqueued on `stream`.
+ * flagged false are skipped without being read, unless `out_band_squares` is given. With `accumulators`, the sums are
+ * also added into the run's accumulators, as the CPU add_variance_moments_into and add_squares_into; planes added into
+ * the same accumulators must not run at the same time. The work is enqueued on `stream`.
  *
  * \param cube              `[n_channels, n_pixels]` floats, channel major.
  * \param nonzero_channels  One flag per channel, indexed by the absolute channel.
- * \param out_sum2          [out] `[n_pixels]` floats, written completely.
- * \param out_sum3          [out] `[n_pixels]` floats, written completely.
- * \param out_sum4          [out] `[n_pixels]` floats, written completely.
+ * \param out_sum2          [out] `[n_pixels]` floats, written completely, or `nullptr` to skip.
+ * \param out_sum3          [out] `[n_pixels]` floats, written completely, or `nullptr` to skip.
+ * \param out_sum4          [out] `[n_pixels]` floats, written completely, or `nullptr` to skip.
  * \param n_pixels          `Y * X` of one channel.
  * \param n_channels        Number of channels of `cube`.
+ * \param out_band_squares  [out] `[n_channels, n_pixels]` v^2 of every channel, the skipped ones included, or `nullptr`
+ *                          to skip (the CPU's out_band_squares).
+ * \param accumulators      [in,out] The run's accumulators, or `nullptr` not to add.
  * \param stream            Stream the work is enqueued on.
  */
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,
                                    float *out_sum4, size_t n_pixels, std::int32_t n_channels,
+                                   float *out_band_squares = nullptr,
+                                   const GpuVarianceAccumulators *accumulators = nullptr,
                                    cudaStream_t stream = nullptr);
 
 /**

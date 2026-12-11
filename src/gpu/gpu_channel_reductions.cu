@@ -1,4 +1,6 @@
+#include <cmath>
 #include <cstdint>
+#include <math_constants.h>
 
 #include "common/check.hpp"
 #include "gpu_runtime.hpp"
@@ -119,7 +121,8 @@ struct WeightedBand
 
 __global__ void spectral_variance_moments_kernel(const float *cube, const bool *nonzero_channels, float *out_sum2,
                                                  float *out_sum3, float *out_sum4, size_t n_pixels,
-                                                 std::int32_t n_channels)
+                                                 std::int32_t n_channels, float *out_band_squares,
+                                                 const GpuVarianceAccumulators accumulators)
 {
   const auto i_pixel = global_index();
   if (i_pixel < n_pixels)
@@ -127,22 +130,63 @@ __global__ void spectral_variance_moments_kernel(const float *cube, const bool *
     float sum2 = 0.0f;
     float sum3 = 0.0f;
     float sum4 = 0.0f;
+    const bool adding = accumulators.sum2 != nullptr && accumulators.n_usable > 0;
     for (std::int32_t i_channel = 0; i_channel < n_channels; ++i_channel)
     {
-      if (nonzero_channels[i_channel])
+      const size_t index = static_cast<size_t>(i_channel) * n_pixels + i_pixel;
+      const bool usable = nonzero_channels[i_channel];
+      if (!usable && out_band_squares == nullptr)
       {
-        const float value = cube[i_channel * n_pixels + i_pixel];
-        const auto value2 = value * value;
+        continue;
+      }
+
+      const float value = cube[index];
+      const auto value2 = value * value;
+      if (out_band_squares != nullptr)
+      {
+        out_band_squares[index] = value2;
+      }
+      if (usable)
+      {
         const auto value3 = value2 * value;
         const auto value4 = value3 * value;
         sum2 += value2;
         sum3 += value3;
         sum4 += value4;
+        if (adding)
+        {
+          accumulators.band_squares[index] += value2;
+        }
       }
     }
-    out_sum2[i_pixel] = sum2;
-    out_sum3[i_pixel] = sum3;
-    out_sum4[i_pixel] = sum4;
+    if (out_sum2 != nullptr)
+    {
+      out_sum2[i_pixel] = sum2;
+    }
+    if (out_sum3 != nullptr)
+    {
+      out_sum3[i_pixel] = sum3;
+    }
+    if (out_sum4 != nullptr)
+    {
+      out_sum4[i_pixel] = sum4;
+    }
+
+    if (adding)
+    {
+      accumulators.sum2[i_pixel] += sum2;
+      accumulators.sum3[i_pixel] += sum3;
+      accumulators.sum4[i_pixel] += sum4;
+      accumulators.counts[i_pixel] += accumulators.n_usable;
+      for (size_t i_slot = 0; i_slot < accumulators.n_slots; ++i_slot)
+      {
+        double &max2 = accumulators.max2[i_slot * n_pixels + i_pixel];
+        double &max4 = accumulators.max4[i_slot * n_pixels + i_pixel];
+        // numpy's maximum: NaN if either is NaN
+        max2 = std::isnan(max2) || std::isnan(sum2) ? CUDART_NAN : fmax(max2, static_cast<double>(sum2));
+        max4 = std::isnan(max4) || std::isnan(sum4) ? CUDART_NAN : fmax(max4, static_cast<double>(sum4));
+      }
+    }
   }
 }
 
@@ -253,11 +297,13 @@ void gpu_weighted_band_image(const float *cube, const float *weights, const floa
 }
 
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,
-                                   float *out_sum4, size_t n_pixels, std::int32_t n_channels, cudaStream_t stream)
+                                   float *out_sum4, size_t n_pixels, std::int32_t n_channels, float *out_band_squares,
+                                   const GpuVarianceAccumulators *accumulators, cudaStream_t stream)
 {
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   launch_per_element(spectral_variance_moments_kernel, n_pixels, stream, cube, nonzero_channels, out_sum2, out_sum3,
-                     out_sum4, n_pixels, n_channels);
+                     out_sum4, n_pixels, n_channels, out_band_squares,
+                     accumulators != nullptr ? *accumulators : GpuVarianceAccumulators{});
 }
 
 void gpu_slice_image(const float *cube, size_t cube_stride, const float *weights, const bool *usable, size_t n_pixels,
