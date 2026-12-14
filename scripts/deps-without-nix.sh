@@ -2,7 +2,7 @@
 #
 #   . scripts/deps-without-nix.sh <venv> [deps-prefix]
 #
-# The header-only dependencies the nix flake would supply (xtl, xsimd, xtensor, xtensor-python, nlohmann_json)
+# The header-only dependencies the nix flake would supply (xtl, xsimd, xtensor, xtensor-python)
 # are built from their release tarballs into deps-prefix (default ~/.local/opt/breifast-cpp-deps); meson, ninja,
 # pybind11, numpy and a recent cmake come from pip into the venv. Exports PKG_CONFIG_PATH and PATH so that a
 # --no-build-isolation pip install/wheel of the project then finds all of them, and sets VENV, PREFIX and PY.
@@ -33,7 +33,6 @@ _deps_build() { # repo tag dir
 _deps_build xtensor-stack/xtl 0.8.2 xtl-0.8.2
 _deps_build xtensor-stack/xsimd 14.3.0 xsimd-14.3.0
 _deps_build xtensor-stack/xtensor 0.27.2 xtensor-0.27.2
-_deps_build nlohmann/json v3.12.0 json-3.12.0
 _deps_build xtensor-stack/xtensor-python 0.29.0 xtensor-python-0.29.0
 unset -f _deps_build
 

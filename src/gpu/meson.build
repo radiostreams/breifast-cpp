@@ -37,7 +37,7 @@ gpu_host_lib = static_library('breifast_gpu_host',
 test_gpu = executable('test_gpu',
   ['tests/test_gpu_runtime.cu', 'tests/test_gpu_channel_reductions.cu', 'tests/test_gpu_noise_map.cu',
    'tests/test_gpu_order_statistics.cu', 'tests/test_gpu_snr_filters.cu', 'tests/test_gpu_islands.cu',
-   'tests/test_gpu_island_stamps.cu', 'tests/test_gpu_process_band.cu', 'tests/test_gpu_plane.cpp', cpu_kernel_files,
+   'tests/test_gpu_island_stamps.cu', cpu_kernel_files,
    catch2_build],
   include_directories : gpu_include,
   dependencies : [catch2_dep, xtl_dep, xtensor_dep, xsimd_dep, cuda_headers_dep],
@@ -46,7 +46,7 @@ test_gpu = executable('test_gpu',
 test('gpu', test_gpu)
 
 test_gpu_parity = executable('test_gpu_parity',
-  ['tests/test_gpu_parity.cpp', 'tests/test_gpu_spectron_kernels.cpp', cpu_source_files, tbb_build, catch2_build],
+  ['tests/test_gpu_spectron_kernels.cpp', cpu_source_files, tbb_build, catch2_build],
   include_directories : gpu_include,
   dependencies : [catch2_dep, xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, cuda_headers_dep],
   link_with : [gpu_lib, gpu_host_lib],
@@ -55,16 +55,3 @@ test_gpu_parity = executable('test_gpu_parity',
                 '-Wl,-rpath,' + tbb_install_dir / 'lib64', '-Wl,-rpath,' + tbb_install_dir / 'lib'],
 )
 test('gpu_parity', test_gpu_parity)
-
-# bench.cpp with its GPU path: replays a lot natively, without Python, for profiling (ncu, nsys).
-bench_gpu = executable('bench_gpu',
-  ['../bench.cpp', cpu_source_files, tbb_build],
-  include_directories : gpu_include,
-  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, json_dep, cuda_headers_dep],
-  cpp_args : ['-DBREIFAST_BENCH_GPU'],
-  link_with : [gpu_lib, gpu_host_lib],
-  link_language : 'cpp',
-  link_args : ['-L' + cudart_libdir, '-lcudart_static', '-lrt', '-lpthread', '-ldl',
-               '-Wl,-rpath,' + tbb_install_dir / 'lib64', '-Wl,-rpath,' + tbb_install_dir / 'lib'],
-  build_by_default : false,
-)

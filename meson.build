@@ -35,7 +35,6 @@ xtensor_dep = dependency('xtensor').as_system('system')
 xsimd_dep = dependency('xsimd').as_system('system')
 xtensor_python_dep = dependency('xtensor-python').as_system('system')
 numpy_dep = dependency('numpy').as_system('system')
-json_dep = dependency('nlohmann_json').as_system('system')
 
 tbb_version = '2022.3.0'
 tbb_tarball_sha256 = '01598a46c1162c27253a0de0236f520fd8ee8166e9ebb84a4243574f88e6e50a'
@@ -201,16 +200,6 @@ if pytest.found()
   )
 endif
 
-bench = executable(
-  'bench',
-  ['src/bench.cpp'] + cpu_sources + [tbb_build],
-  include_directories : include_directories('src'),
-  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, json_dep],
-  cpp_args : get_option('box_version') ? ['-DBOX_VERSION'] : [],
-  link_args : ['-static-libstdc++', '-static-libgcc'],
-  build_by_default : false,
-)
-
 test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_add_into.cpp',
   'tests/cpp/group1_pure_functions/test_any_finite.cpp',
@@ -224,7 +213,6 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_combine_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map_precision.cpp',
   'tests/cpp/group1_pure_functions/test_max_to_std_ratio.cpp',
-  'tests/cpp/group1_pure_functions/test_compute_spectral_variance_stats.cpp',
   'tests/cpp/group1_pure_functions/test_spectral_variance_moments.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_extract.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_adjacent_noise.cpp',
@@ -242,23 +230,14 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_threshold_mask.cpp',
   'tests/cpp/group1_pure_functions/test_usable_band_sum.cpp',
   'tests/cpp/group1_pure_functions/test_weighted_band_image.cpp',
-  'tests/cpp/group2_snr_filters/test_compute_snr_and_apply_filters.cpp',
   'tests/cpp/group2_snr_filters/test_snr_and_filters.cpp',
-  'tests/cpp/group3_integration/test_process_band.cpp',
-  'tests/cpp/group3_integration/test_process_plane.cpp',
-  'tests/cpp/group3_integration/test_process_band_random.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core_random.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core_scratch_persistence.cpp',
-  'tests/cpp/group4_dispatch/test_validate_plane_inputs.cpp',
 ]
 
 test_breifast_core = executable(
   'test_breifast_core',
   test_breifast_core_sources + [tbb_build, catch2_build],
   include_directories : include_directories('src'),
-  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, catch2_dep, itt_dep, json_dep],
-  cpp_args : ['-DFIXTURES_DIR="' + meson.project_source_root() / 'tests' / 'fixtures' + '"'],
+  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, catch2_dep, itt_dep],
   link_args : ['-static-libstdc++', '-static-libgcc'],
   build_by_default : false,
 )

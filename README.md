@@ -87,12 +87,13 @@ a CUDA device:
 meson test -C builddir-gpu -v
 ```
 
-That registers the CPU tests plus `test_gpu` (device kernels and host
-assembly), `test_gpu_parity` (CPU-vs-GPU plane and batch parity), and the
-pytest suite including the GPU parity test.
+That registers the CPU tests plus `test_gpu` (device kernels), `test_gpu_parity`
+(the spectron GPU kernels against the CPU ones), and the pytest suite including
+the GPU tests.
 
-`tests/test_process_band_slice_fixtures.py` replays real `(input, output)` pairs captured from a live pipeline run.
-See that file's docstring, and `BREIFAST_VERIFY_CPP` / `BREIFAST_DUMP_FIXTURES` / `BREIFAST_DUMP_FIXTURES_LIMIT` in `breifast.py`, for how to generate more.
+`tests/test_spectron_reference.py` compares `process_plane_spectron` with planes breifast's Python `process_plane`
+saved in its `cpp_kernel` dump mode; without them it is skipped. `scripts/make_spectron_references.py` makes them in
+`tests/fixtures/spectron` (see its docstring).
 
 Fixture `.npz` files themselves are too large to commit (hundreds of MB each) -- they live in a
 public Nextcloud folder share (https://cld.chouh.fr/s/dkns3drnsmCQEPM) instead, with only their
