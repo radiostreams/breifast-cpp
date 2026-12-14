@@ -14,7 +14,7 @@ using namespace breifast;
 namespace
 {
 /**
- * \brief make_noise_map(method='std'): compute_rms_noise_map() plus the median floor process_band() applies.
+ * \brief make_noise_map(method='std'): compute_rms_noise_map() plus the median floor spectron_noise_stage() applies.
  *
  * \param scratch  per-thread scratch buffers used by compute_rms_noise_map
  * \param plane  the image plane to compute the noise map of

@@ -33,7 +33,7 @@ bool any_finite(std::span<const float> values);
  * Finds where the CDF of "max of n samples" crosses 0.5 via a 1000-point search over `[-10, 10]`, linearly
  * interpolating between the two straddling samples. Result is cached in a process-wide map, keyed by `n`, so it's
  * computed at most once per distinct `n`. Defined here so that the GPU host code, which does not link the CPU
- * kernels, can use it through PlaneConfig.
+ * kernels, can use it.
  *
  * \param n  sample count (typically a postage-stamp box's pixel count)
  * \return the ratio, always non-negative

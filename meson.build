@@ -148,7 +148,7 @@ cpu_kernel_sources = [
   'src/cpu/snr_filters.cpp',
   'src/cpu/windows.cpp',
 ]
-cpu_sources = ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp', 'src/plane_lot_validation.cpp']
+cpu_sources = ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp']
 cpu_sources += cpu_kernel_sources
 cpu_source_files = files(cpu_sources)
 cpu_kernel_files = files(cpu_kernel_sources)

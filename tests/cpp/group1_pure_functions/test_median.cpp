@@ -49,7 +49,7 @@ float median_abs(const std::vector<float> &values, std::vector<float> &scratch)
 TEST_CASE("median_of and median_of_abs pick the middle value for odd n and average the two middle values for even n",
           "[median]")
 {
-  // One scratch reused across every call, shrinking and growing, as process_band does.
+  // One scratch reused across every call, shrinking and growing.
   std::vector<float> scratch;
 
   CHECK_THAT(median({5.F, 1.F, 4.F, 2.F, 3.F}, scratch), WithinRel(3.F));
