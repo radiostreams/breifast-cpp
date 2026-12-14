@@ -4,7 +4,7 @@
 Usage:
     python3 spectron_bench.py [--ny 3072] [--nx 3072] [--nfreq 8] [--times 8] [--stokes 1] [--polarized]
                               [--slices singles+full] [--estimator rms|mad] [--sources 300]
-                              [--threads T] [--repeat R] [--warmup W] [--json PATH]
+                              [--threads T] [--gpu] [--repeat R] [--warmup W] [--json PATH]
 
 The lot is a (polarization, nfreq, time, ny, nx) float32 cube, as procres loads one: Gaussian noise with point sources
 whose flux changes across the band, one plane per (time, Stokes slot). With --polarized, the slots are Q and U and
@@ -156,6 +156,7 @@ def main():
     parser.add_argument("--boxsize", type=int, default=400)
     parser.add_argument("--sources", type=int, default=300, help="sources per plane")
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--gpu", action="store_true", help="run with use_gpu")
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--json", help="write the timings here")
@@ -185,7 +186,7 @@ def main():
         cfg = make_config(args, slices)
         start = time.perf_counter()
         results = breifast_helpers.process_lot_spectron(cfg, work, planes, group_dicts, chanwidth, baseline_flux,
-                                                        num_threads=args.threads)
+                                                        num_threads=args.threads, use_gpu=args.gpu)
         elapsed = time.perf_counter() - start
         errors = [r["error"] for r in results if "error" in r]
         if errors:
