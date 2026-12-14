@@ -75,6 +75,24 @@ def cases(t):
         "f2_skip": dict(
             cube=dict(n_freq=2),
             run=dict(skip_detection=True, intervals=[4])),
+        # one channel: no variance
+        "f1_single": dict(
+            cube=dict(sources=[(4, 55, 30, 80), (4, 20, 60, -30)]),
+            run=dict(histogram_detail=2, intervals=[4])),
+        # islands touching the four edges and a corner, with a fixed beam: zero-padded stamps
+        "f1_edges": dict(
+            cube=dict(sources=[(4, 0, 40, 80), (4, 79, 20, 80), (4, 30, 0, 80), (4, 60, 79, 80), (4, 0, 0, 80)]),
+            run=dict(beam_size=6.5, intervals=[4])),
+        # a baseline flux image: the flux cutoff, and negative boosts from a negative baseline and a negative island
+        "f2_baseline": dict(
+            cube=dict(n_freq=2, sources=[(4, 55, 30, 80), (4, 20, 60, 60), (4, 40, 70, -60), (4, 65, 10, 15)]),
+            run=dict(reject_flux_threshold=2, intervals=[4]),
+            extra=_baseline_image),
+        # a channel without data in the plane, and an avoid mask over one island
+        "f3_gated": dict(
+            cube=dict(n_freq=3, sources=[(4, 55, 30, 80), (4, 20, 60, 80)]),
+            run=dict(intervals=[4]),
+            extra=_gated_channel),
     }
 
 
@@ -110,6 +128,26 @@ def _noise_model(t, path, workdir, n_freq):
     variables.attrs = xarray.open_zarr(path).attrs
     variables.to_zarr(path, mode="a")
     return {}
+
+
+def _baseline_image(t, path, workdir, n_freq):
+    """A baseline flux image rising from 1 to 2 mJy left to right, negative around (20, 60)."""
+    from astropy.io import fits
+
+    y, x = np.mgrid[:t.NY, :t.NX]
+    baseline = (1e-3 * (1 + x / t.NX)).astype(np.float32)
+    baseline[15:26, 55:66] *= -1
+    image = os.path.join(workdir, "baseline.fits")
+    fits.PrimaryHDU(data=baseline).writeto(image)
+    return dict(baseline_image=image)
+
+
+def _gated_channel(t, path, workdir, n_freq):
+    """Channel 1 of interval 4 without data (nonzero False), and an avoid mask around (20, 60)."""
+    import zarr
+
+    zarr.open_group(path, mode="r+")["nonzero"][:, 1, 4] = False
+    return dict(avoid_mask=t._write_avoid_mask(os.path.join(workdir, "avoid.fits"), 20, 60))
 
 
 def _continuum_catalog(sources):

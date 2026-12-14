@@ -145,3 +145,17 @@ def test_plane_matches_python(path):
     result = breifast_helpers.process_plane_spectron(config, **args)
     diffs = differences(result, args["cube"], args, ref)
     assert not diffs, "; ".join(f"{name}: {d}" for name, d in diffs.items())
+
+
+@pytest.mark.skipif(not PATHS, reason=f"no reference planes under {REFERENCE_DIR}")
+def test_planes_after_other_planes():
+    """Every plane again, in reverse order: each runs on the scratch the plane before left, from another case (other
+    shapes, channels and options), and must still match."""
+    failed = {}
+    for path in reversed(PATHS):
+        config, args, ref = load(path)
+        result = breifast_helpers.process_plane_spectron(config, **args)
+        diffs = differences(result, args["cube"], args, ref)
+        if diffs:
+            failed[os.path.relpath(path, REFERENCE_DIR)] = diffs
+    assert not failed, failed

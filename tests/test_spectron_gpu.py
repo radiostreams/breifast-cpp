@@ -4,10 +4,13 @@ The GPU sums in other orders and in other precisions in places (the donut std in
 are compared with a relative tolerance and a floor at a small fraction of each array's largest value (the sums of
 cubes cancel). The detections, their positions and every count must be the same.
 """
+import os
+
 import numpy as np
 import pytest
 
 from test_spectron_layout import NFREQ, NX, NY, SLICES, make_config, make_inputs
+from test_spectron_reference import PATHS, REFERENCE_DIR, load
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 pytestmark = pytest.mark.skipif(not getattr(breifast_helpers, "has_gpu", False), reason="GPU build required")
@@ -118,3 +121,17 @@ def test_gpu_lot_matches_cpu(case, estimator):
         assert_close(a["pb_ivar"], b["pb_ivar"], f"group {g} pb_ivar")
         if a["accumulators"] is not None:
             assert_close(a["accumulators"], b["accumulators"], f"group {g} accumulators")
+
+
+@pytest.mark.skipif(not PATHS, reason=f"no reference planes under {REFERENCE_DIR}")
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: os.path.relpath(p, REFERENCE_DIR))
+def test_gpu_reference_plane_matches_cpu(path):
+    """The reference planes (test_spectron_reference.py) on the GPU give what they give on the CPU."""
+    config, cpu_args, _ = load(path)
+    _, gpu_args, _ = load(path)
+    cpu = breifast_helpers.process_plane_spectron(config, **cpu_args)
+    gpu = breifast_helpers.process_plane_spectron(config, **gpu_args, use_gpu=True)
+    assert_close(cpu, gpu, "plane")
+    assert_close(cpu_args["cube"], gpu_args["cube"], "cube")
+    if cpu_args["pb_ivar"] is not None:
+        assert_close(cpu_args["pb_ivar"], gpu_args["pb_ivar"], "pb_ivar")
