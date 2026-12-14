@@ -16,8 +16,8 @@ gpu_lib = static_library('breifast_gpu',
   include_directories : gpu_include,
 )
 
-# gpu_lot_integration.cpp stays a source of its own: a program that does not call run_batch_core_gpu (test_gpu) then
-# links neither TBB nor validate_plane_inputs. Its users (the extension, test_gpu_parity) link both. TBB headers only
+# gpu_lot_integration.cpp stays a source of its own: a program that does not call run_spectron_lot_gpu (test_gpu)
+# then does not link TBB. Its users (the extension, test_gpu_parity) link it. TBB headers only
 # here; tbb_build[0], the install directory, orders the compile after TBB is built, where the whole target would
 # archive its .so outputs.
 gpu_host_lib = static_library('breifast_gpu_host',
@@ -28,8 +28,8 @@ gpu_host_lib = static_library('breifast_gpu_host',
     tbb_build[0],
   ],
   include_directories : gpu_include,
-  # GCC 13 on aarch64 kept a value of gpu_process_plane in a 128-bit SLP register across calls that clobber its upper
-  # half (n_x read as 0). This host code has no loop worth vectorising.
+  # GCC 13 on aarch64 kept a value of gpu_process_plane (process_lot's, since removed) in a 128-bit SLP register across
+  # calls that clobber its upper half (n_x read as 0). This host code has no loop worth vectorising.
   cpp_args : ['-fno-tree-slp-vectorize'],
   dependencies : [xtl_dep, xtensor_dep, xsimd_dep, cuda_headers_dep, tbb_dep.partial_dependency(compile_args : true)],
 )

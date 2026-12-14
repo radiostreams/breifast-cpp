@@ -3,9 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <optional>
-#include <span>
-#include <string>
 #include <tuple>
 #include <vector>
 
@@ -14,10 +11,6 @@
 
 namespace breifast
 {
-struct PlaneBatchGroup;
-struct PlaneBatchItem;
-struct PlaneConfig;
-struct ProcessPlaneResult; // process_plane_result.hpp includes xtensor, which nvcc cannot compile
 struct SpectronConfig;
 struct SpectronLot;
 } // namespace breifast
@@ -68,20 +61,6 @@ struct GpuPlaneInput
 };
 
 /**
- * \brief What changes from one band of the plane to the next.
- */
-struct GpuBand
-{
-  std::int32_t start = 0;
-  std::int32_t stop = 0;
-  float selfnoise_scale_factor = 1.F;
-  const float *beam_kernel = nullptr; ///< device, (2 * beam_halfsize + 1)^2; null when the beam is disabled
-  std::int32_t beam_halfsize = 0;
-  float beam_kernel_sum = 0.F; ///< summed on the host, as the CPU does
-  const bool *accept_mask = nullptr;
-};
-
-/**
  * \brief The per-island outputs of a band, declared once.
  *
  * IslandColumns<DeviceVector> on the device and IslandColumns<std::vector> on the host. tie() lists every column, for
@@ -117,7 +96,7 @@ template <template <class...> class Vector> struct IslandColumns
 };
 
 /**
- * \brief Device buffers of gpu_process_band, grown to what each band needs and reused from band to band.
+ * \brief Device buffers of a band, grown to what each band needs and reused from band to band.
  */
 struct GpuBandWorkspace
 {
@@ -145,7 +124,7 @@ struct GpuBandWorkspace
 };
 
 /**
- * \brief Device outputs of gpu_process_band, grown as needed and reused from band to band.
+ * \brief Device outputs of a band, grown as needed and reused from band to band.
  *
  * The counts say how much of each buffer is valid.
  */
@@ -178,20 +157,6 @@ struct GpuBandResult
 };
 
 /**
- * \brief Runs one band on `stream` and leaves its outputs in `result`.
- *
- * Grows `workspace` and `result` to what the band needs.
- *
- * \param plane      the inputs shared by the bands of the plane
- * \param band       what is specific to this band
- * \param workspace  [in,out] scratch buffers, reused from band to band
- * \param result     [out] the band's outputs
- * \param stream     the stream the band runs on
- */
-void gpu_process_band(const GpuPlaneInput &plane, const GpuBand &band, GpuBandWorkspace &workspace,
-                      GpuBandResult &result, cudaStream_t stream);
-
-/**
  * \brief Host copy of a GpuBandResult: every island column holds label_count entries.
  */
 struct GpuBandHostResult
@@ -219,114 +184,6 @@ struct GpuBandHostResult
  * \param stream       the stream the band ran on
  */
 void copy_band_result(const GpuBandResult &source, GpuBandHostResult &destination, cudaStream_t stream);
-
-struct GpuBandLabels
-{
-  std::string stokes_label;
-  std::string band_label;
-};
-
-/**
- * \brief Adds one processed band to `result` as the CPU process_band does.
- *
- * Its histograms replace the previous band's, its median noise is appended, its sigma range merged, and its islands
- * appended as detections. Called in CPU band order.
- *
- * \param band                    the band's host outputs
- * \param labels                  the stokes and band labels of the detections
- * \param max_to_std_ratio        the plane's max_to_std_ratio setting
- * \param use_rms_noise_estimator whether the plane uses the RMS noise estimator
- * \param result                  [in,out] the plane's result
- */
-void append_band_result(const GpuBandHostResult &band, const GpuBandLabels &labels, float max_to_std_ratio,
-                        bool use_rms_noise_estimator, breifast::ProcessPlaneResult &result);
-
-/**
- * \brief Device copy of one PlaneBatchGroup. An array the group does not have stays empty.
- */
-struct GpuGroupInputs
-{
-  DeviceVector<bool> accept_mask;
-  DeviceVector<float> mean_image;
-  DeviceVector<float> selfnoise_offset;
-  DeviceVector<float> selfnoise_raw;
-  DeviceVector<float> dde_noise;
-  DeviceVector<float> snr_cutoff;
-  DeviceVector<float> flux_cutoff;
-  DeviceVector<bool> band_masks;
-  std::vector<int> band_accepted;
-};
-
-/**
- * \brief What the planes of one call share on the device: every group's arrays and the baseline flux.
- *
- * Kept from call to call and grown as needed.
- */
-struct GpuSharedInputs
-{
-  /**
-   * \brief Replaces the contents with `batch_groups` and the config's baseline flux, and waits for the copies.
-   *
-   * The mean image is copied only when the config subtracts it. An input that is absent ends up empty, never left over
-   * from before.
-   *
-   * \param batch_groups  the groups of the call
-   * \param config        the configuration of the call
-   */
-  void assign(std::span<const breifast::PlaneBatchGroup> batch_groups, const breifast::PlaneConfig &config);
-
-  std::vector<GpuGroupInputs> groups; ///< indexed like batch_groups
-  DeviceVector<float> baseline_flux;
-  DeviceVector<int> band_any;
-};
-
-/**
- * \brief Device copies of a plane's own inputs, grown to the largest plane and reused.
- */
-struct GpuPlaneBuffers
-{
-  DeviceVector<float> cube;
-  DeviceVector<float> weights;
-  DeviceVector<bool> nonzero_channels;
-  DeviceVector<float> beam_kernel; ///< the current band's
-};
-
-/**
- * \brief Everything one plane in flight needs on the GPU, reused from plane to plane.
- *
- * The input buffers, the band workspace and outputs, the host staging, and the stream they all run on.
- */
-struct GpuSlot
-{
-  Stream stream; ///< first: destroyed after the buffers
-  GpuPlaneBuffers inputs;
-  GpuBandWorkspace workspace;
-  GpuBandResult result;
-  GpuBandHostResult host;
-  /**
-   * \brief Spectral variance moments of the plane, per pixel.
-   */
-  DeviceVector<float> sum_pow2;
-  DeviceVector<float> sum_pow3;
-  DeviceVector<float> sum_pow4;
-
-  GpuSlot() = default;
-  GpuSlot(const GpuSlot &) = delete;
-  GpuSlot(GpuSlot &&) = default;
-  GpuSlot &&operator=(const GpuSlot &) = delete;
-  GpuSlot &operator=(GpuSlot &&) = default;
-};
-
-/**
- * \brief Device bytes a GpuSlot holds once it has run `item`: the cube and the other per-plane buffers.
- *
- * Leaves out what depends on the island count, the beam kernel and CUB's scratch, small next to the per-pixel buffers.
- *
- * \param item    the plane
- * \param config  the plane's configuration
- * \return the number of bytes
- */
-std::size_t gpu_slot_bytes(const breifast::PlaneBatchItem &item, const breifast::PlaneConfig &config);
 
 /**
  * \brief Device copy of a BandArray: `band_stride` is the number of pixels, 0 for a broadcast band axis.
