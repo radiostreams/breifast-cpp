@@ -779,8 +779,9 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   if (!in_cube(stokes_index) || (!u_index.is_none() && !in_cube(u_index.cast<std::int32_t>())))
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
-  // buffers for the plane, and the slot the kernel changes is written back after it
-  const bool cube_strided = !contiguous_planes(cube);
+  // buffers for the plane, and the slot the kernel changes is written back after it; on the GPU always, as the
+  // buffers are page-locked and the GPU copies from them at full speed
+  const bool copy_cube = use_gpu || !contiguous_planes(cube);
   SpectronPlaneInputs in = shared_inputs(config, chanwidth, accept_mask, mean_image, snr_cutoff, flux_cutoff,
                                          selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt,
                                          selfnoise, baseline_flux, std::move(slice_threshold), pb_ivar, accumulators);
@@ -795,8 +796,9 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   const py::ssize_t sb = cube.strides(1);
   const py::ssize_t sy = cube.strides(2);
   const py::ssize_t sx = cube.strides(3);
-  thread_local std::vector<float> slot_buf, slot_u_buf;
-  if (!cube_strided)
+  thread_local xt::uvector<float, HostAllocator<float>> slot_buf;
+  thread_local xt::uvector<float, HostAllocator<float>> slot_u_buf;
+  if (!copy_cube)
   {
     in.cube = reinterpret_cast<float *>(slot);
     in.cube_band_stride = sb / 4;
@@ -813,7 +815,7 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   SpectronPlaneResult out;
   {
     py::gil_scoped_release release;
-    if (cube_strided)
+    if (copy_cube)
     {
       const size_t n = static_cast<size_t>(nfreq) * ny * nx;
       slot_buf.resize(n);
@@ -836,7 +838,7 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
 #else
     process_spectron_plane(config, in, out);
 #endif
-    if (cube_strided) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
+    if (copy_cube) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
       scatter_planes<float>(slot_buf.data(), nfreq, slot, sb, sy, sx, ny, nx);
   }
 
@@ -883,7 +885,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     throw std::invalid_argument(where("cube") +
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
   check_shape(cube, ny, nx, "cube");
-  const bool cube_strided = !contiguous_planes(cube);
+  const bool copy_cube = use_gpu || !contiguous_planes(cube);
 
   SpectronLot lot;
   for (const auto &item : groups)
@@ -898,7 +900,8 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   }
 
   // A cube whose (ny, nx) planes are not C-contiguous ((l, m) stores read as (m, l)) is run on a C-contiguous copy of
-  // the (stokes, time) slots its planes use; the detection slots are written back after the lot.
+  // the (stokes, time) slots its planes use; the detection slots are written back after the lot. On the GPU the cube
+  // is always copied: the copy is page-locked and the GPU copies from it at full speed.
   auto *base = static_cast<char *>(cube.mutable_data());
   const py::ssize_t sb = cube.strides(1);
   const py::ssize_t sy = cube.strides(3);
@@ -930,7 +933,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     char *slot = slot_of(d["stokes_index"].cast<std::int32_t>(), time_index);
     const py::object u_index = get(d, "u_index");
     char *slot_u = u_index.is_none() ? nullptr : slot_of(u_index.cast<std::int32_t>(), time_index);
-    if (cube_strided)
+    if (copy_cube)
     {
       const size_t i_slot = copy_of(slot);
       detection_slots.push_back(i_slot);
@@ -952,8 +955,8 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     lot.planes.push_back(std::move(plane));
   }
 
-  std::vector<float> copy;
-  if (cube_strided)
+  xt::uvector<float, HostAllocator<float>> copy;
+  if (copy_cube)
   {
     copy.resize(copied_slots.size() * slot_size);
     for (size_t i = 0; i < lot.planes.size(); ++i)
@@ -976,7 +979,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   std::vector<std::exception_ptr> errors;
   {
     py::gil_scoped_release release;
-    if (cube_strided)
+    if (copy_cube)
       numa_parallel_for(copied_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
@@ -993,7 +996,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     results = run_spectron_lot(config, lot, num_threads, errors);
 #endif
     // the kernel changes only the detection slots (P formed in them, single-band SNR planes)
-    if (cube_strided)
+    if (copy_cube)
       numa_parallel_for(detection_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
