@@ -1,9 +1,9 @@
 # breifast-helpers-cpp
 
 C++ (pybind11/xtensor) implementation of breifast's plane processing, exposed
-to Python as `breifast_helpers`. The CPU path covers `process_plane` and the
-`process_lot` batch runner (`run_batch_core`); the optional CUDA path covers
-the same `process_lot` batch pipeline (`run_batch_core_gpu`).
+to Python as `breifast_helpers`: `process_plane_spectron` runs one (interval,
+Stokes) plane, `process_lot_spectron` every plane of a lot in parallel, on the
+CPU or, in a CUDA build, on the GPU.
 
 ## Prerequisites
 
@@ -56,19 +56,18 @@ statically and uses the system driver at runtime.
 
 ## Python API
 
-`process_lot` accepts `use_gpu=False` (default) to select the CPU or CUDA
-batch runner, and the module exposes `has_gpu` to report whether the build
-contains GPU support.
+`process_plane_spectron` and `process_lot_spectron` accept `use_gpu=False`
+(default) to run on the CPU or the GPU, and the module exposes `has_gpu` to
+report whether the build contains GPU support.
 
 - A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
   raises `ImportError` when no device is available.
-- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` if
-  `process_lot(..., use_gpu=True)` is called.
-- `process_lot` checks every plane before processing any: an inconsistent
-  shape or an invalid config raises `ValueError` naming the plane and the
-  field, e.g. `plane 1: accept_mask has shape (2, 4, 5), expected (2, 4, 6)`.
-  If a plane fails during the run, the planes not started yet are skipped and
-  its error is raised; no partial results are returned.
+- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` when
+  `use_gpu=True` is passed.
+- An invalid config or input raises `ValueError` naming it, e.g.
+  `process_plane_spectron: config: max_sigma_bin must be positive`. In
+  `process_lot_spectron`, a plane that fails while running gives
+  `{"error": message}` in its place; the other planes' results are returned.
 - The CUDA driver library is looked up through the normal loader first, then
   `/usr/lib64`, `/usr/lib/x86_64-linux-gnu`, and `/run/opengl-driver/lib`. If
   the driver lives elsewhere, add its directory to `LD_LIBRARY_PATH`.

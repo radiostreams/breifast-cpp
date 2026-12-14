@@ -12,7 +12,6 @@
         meson-python
         pybind11
         numpy
-        xtensor-python
         pytest
       ]);
     in {

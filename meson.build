@@ -33,7 +33,6 @@ pybind11_dep = dependency('pybind11').as_system('system')
 xtl_dep = dependency('xtl').as_system('system')
 xtensor_dep = dependency('xtensor').as_system('system')
 xsimd_dep = dependency('xsimd').as_system('system')
-xtensor_python_dep = dependency('xtensor-python').as_system('system')
 numpy_dep = dependency('numpy').as_system('system')
 
 tbb_version = '2022.3.0'
@@ -162,7 +161,7 @@ ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
 ext_cpp_args = []
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']
 ext_link_with = []
-ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, xtensor_python_dep, numpy_dep,
+ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, numpy_dep,
             tbb_dep, itt_dep]
 if have_gpu
   ext_cpp_args += ['-DBREIFAST_HAVE_GPU']
