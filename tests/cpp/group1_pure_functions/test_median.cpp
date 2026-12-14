@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -15,6 +17,65 @@ using Catch::Matchers::WithinRel;
 
 namespace
 {
+/**
+ * \brief Reference median of `|values|`: copies `|values|` into `scratch`, then std::nth_element.
+ *
+ * \param values   input, left unmodified
+ * \param scratch  [out] buffer resized to `values.size()` and overwritten
+ * \return the median of the absolute values
+ */
+float median_of_abs(std::span<const float> values, std::vector<float> &scratch)
+{
+  scratch.resize(values.size());
+  std::transform(values.begin(), values.end(), scratch.begin(), [](float x) { return std::abs(x); });
+  const size_t n = scratch.size();
+  const size_t mid = n / 2;
+  const auto cmp = [](float a, float b) { return a < b; };
+
+  std::nth_element(scratch.begin(), scratch.begin() + mid, scratch.end(), cmp);
+  const float hi = scratch[mid];
+  if (n % 2 == 1)
+  {
+    return hi;
+  }
+
+  float lo = scratch[0];
+  for (size_t i = 1; i < mid; ++i)
+  {
+    lo = std::max(lo, scratch[i]);
+  }
+  return (hi + lo) / 2.F;
+}
+
+/**
+ * \brief Reference median of `values`: copies `values` into `scratch`, then std::nth_element.
+ *
+ * \param values   input, left unmodified
+ * \param scratch  [out] buffer resized to `values.size()` and overwritten
+ * \return the median
+ */
+float median_of(std::span<const float> values, std::vector<float> &scratch)
+{
+  scratch.assign(values.begin(), values.end());
+  const size_t n = scratch.size();
+  const size_t mid = n / 2;
+  const auto cmp = [](float a, float b) { return a < b; };
+
+  std::nth_element(scratch.begin(), scratch.begin() + mid, scratch.end(), cmp);
+  const float hi = scratch[mid];
+  if (n % 2 == 1)
+  {
+    return hi;
+  }
+
+  float lo = scratch[0];
+  for (size_t i = 1; i < mid; ++i)
+  {
+    lo = std::max(lo, scratch[i]);
+  }
+  return (hi + lo) / 2.F;
+}
+
 bool same_value(float a, float b)
 {
   return (std::isnan(a) && std::isnan(b)) || a == b;
@@ -31,7 +92,7 @@ bool same_value(float a, float b)
  */
 float median(const std::vector<float> &values, std::vector<float> &scratch)
 {
-  const float nth = median_of<float>({values.data(), values.size()}, scratch);
+  const float nth = median_of({values.data(), values.size()}, scratch);
   std::vector<std::uint32_t> histogram;
   CHECK(same_value(radix_median_of({values.data(), values.size()}, histogram), nth));
   return nth;
@@ -39,7 +100,7 @@ float median(const std::vector<float> &values, std::vector<float> &scratch)
 
 float median_abs(const std::vector<float> &values, std::vector<float> &scratch)
 {
-  const float nth = median_of_abs<float>({values.data(), values.size()}, scratch);
+  const float nth = median_of_abs({values.data(), values.size()}, scratch);
   std::vector<std::uint32_t> histogram;
   CHECK(same_value(radix_median_of_abs({values.data(), values.size()}, histogram), nth));
   return nth;
@@ -277,8 +338,8 @@ TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs return the nth_element 
     }
     INFO("trial=" << trial << " n=" << n << " nan_percent=" << nan_percent);
     const auto kept = without_nan(values);
-    const float expected = kept.empty() ? positive_nan : median_of<float>({kept.data(), kept.size()}, scratch);
-    const float expected_abs = kept.empty() ? positive_nan : median_of_abs<float>({kept.data(), kept.size()}, scratch);
+    const float expected = kept.empty() ? positive_nan : median_of({kept.data(), kept.size()}, scratch);
+    const float expected_abs = kept.empty() ? positive_nan : median_of_abs({kept.data(), kept.size()}, scratch);
     CHECK(same_value(radix_nanmedian_of({values.data(), values.size()}, histogram), expected));
     CHECK(same_value(radix_nanmedian_of_abs({values.data(), values.size()}, histogram), expected_abs));
   }
