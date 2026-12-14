@@ -23,10 +23,11 @@ using common::IslandLabel;
 constexpr IslandLabel background_label = ~0U;
 
 /**
- * \brief Device scratch of gpu_median and gpu_median_abs.
+ * \brief Device scratch of the radix medians: gpu_nanmedian_abs, and those of gpu_rms_noise_map and
+ *        gpu_spectron_noise_map.
  *
  * The digit histogram, then the radix-select state (count below the prefix, prefix, coverage), the largest key below
- * the prefix, the count of blocks done with the current pass and the count of NaNs (gpu_nanmedian).
+ * the prefix, the count of blocks done with the current pass and the count of NaNs.
  */
 struct MedianScratch
 {
@@ -146,30 +147,6 @@ struct IslandScratch
 void gpu_mask_or(const bool *accept_mask, size_t accept_mask_stride, size_t n_pixels, std::int32_t band_start,
                  std::int32_t band_stop, bool *out_mask, int *out_any, const bool *usable = nullptr,
                  cudaStream_t stream = nullptr);
-
-/**
- * \brief Weighted band image: `out[p] = Σ_c cube[c,p]*weights[c]*inv_weights_sum - Σ_c mean[c,p]*inv_band_size`.
- *
- * `inv_weights_sum = 1 / Σ_c weights[c]` over the band, summed by the kernel in channel order like the host
- * std::accumulate. Also gpu_median_abs() of the band image, times `scale`: the band image's kernel is its first pass.
- * Device pointers. `mean_image` may be `nullptr`, then the second sum is skipped. Work is enqueued on `stream`.
- *
- * \param cube            `[n_channels, n_pixels]` floats, channel major.
- * \param weights         One weight per channel, indexed by the absolute channel.
- * \param mean_image      `[n_channels, n_pixels]` floats, or `nullptr`.
- * \param out_plane       [out] `[n_pixels]` floats, written completely.
- * \param n_pixels        `Y * X` of one channel.
- * \param band_start      First channel of the band.
- * \param band_stop       One past the last channel of the band.
- * \param inv_band_size   Factor of the mean image sum, `1 / (band_stop - band_start)`.
- * \param out_median_abs  [out] One device float.
- * \param scale           Multiplier applied to the median of the band image before writing it.
- * \param scratch         [in,out] Scratch of the median.
- * \param stream          Stream the work is enqueued on.
- */
-void gpu_weighted_band_image(const float *cube, const float *weights, const float *mean_image, float *out_plane,
-                             size_t n_pixels, std::int32_t band_start, std::int32_t band_stop, float inv_band_size,
-                             float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
  * \brief The run's spectral-variance accumulators, which gpu_spectral_variance_moments adds a plane into: the device
@@ -293,29 +270,6 @@ void gpu_linear_polarized_intensity(const float *q, const float *u, float *out, 
                                     cudaStream_t stream = nullptr);
 
 /**
- * \brief Noise map: `out[p] = sqrt(base[p]^2 + selfnoise_scale * selfnoise_offset[p] + dde_scale * dde_noise[p])`.
- *
- * `base[p] = max(rms[p], *base_noise)` with an RMS map, where `base_noise` is the RMS floor; `rms == nullptr` gives
- * `base[p] = *base_noise` for every pixel. Also the median of the noise map, as gpu_median() computes it: the noise
- * map's kernel is its first pass. Device pointers; the work is enqueued on `stream`.
- *
- * \param rms               `[n_pixels]` floats, or `nullptr`.
- * \param base_noise        One device float.
- * \param selfnoise_offset  `[n_pixels]` floats, the self-noise term scaled by `selfnoise_scale`.
- * \param dde_noise         `[n_pixels]` floats, the DDE noise term scaled by `dde_scale`.
- * \param selfnoise_scale   Factor of `selfnoise_offset`.
- * \param dde_scale         Factor of `dde_noise`.
- * \param out_noise_map     [out] `[n_pixels]` floats, written completely.
- * \param n_pixels          Number of pixels of the plane.
- * \param out_median        [out] One device float.
- * \param scratch           [in,out] Scratch of the median.
- * \param stream            Stream the work is enqueued on.
- */
-void gpu_combine_noise_map(const float *rms, const float *base_noise, const float *selfnoise_offset,
-                           const float *dde_noise, float selfnoise_scale, float dde_scale, float *out_noise_map,
-                           size_t n_pixels, float *out_median, MedianScratch &scratch, cudaStream_t stream = nullptr);
-
-/**
  * \brief The terms of a spectron noise map besides the base noise: the CPU NoiseTerms, with device pointers.
  *
  * `noise = sqrt((1 + noise_floor_excess) * base^2 + selfnoise_scale * selfnoise_offset + dde_scale * dde_noise +
@@ -357,8 +311,8 @@ struct GpuInverseVarianceSums
  *
  * `base[p] = max(rms[p], *base_noise)` with an RMS map, where `base_noise` is the RMS floor; `rms == nullptr` gives
  * `base[p] = *base_noise` (the global MAD) for every pixel. With `sums`, also adds each pixel's inverse variance to
- * them. The noise map's kernel is the first pass of the median, as gpu_nanmedian() computes it. Device pointers; the
- * work is enqueued on `stream`.
+ * them. The noise map's kernel is the first pass of the median, which leaves out the NaNs. Device pointers; the work
+ * is enqueued on `stream`.
  *
  * \param rms            `[n_pixels]` floats, or `nullptr`.
  * \param base_noise     One device float.
@@ -428,7 +382,7 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
  * mean of `plane^2` over the window's finite pixels; 0 for a window without a finite pixel, as the CPU rms_noise_map.
  *
  * Box sums from the 2D prefixes of `plane^2` and of the count of finite pixels, computed by parts of the image (each
- * part's outputs plus the box's reach) so that a part's prefix stays in L2. Also gpu_median() of the RMS map. Device
+ * part's outputs plus the box's reach) so that a part's prefix stays in L2. Also the median of the RMS map. Device
  * pointers; the work is enqueued on `stream`. `boxsize <= 0` is treated as 1. Throws std::invalid_argument for a box
  * check_gpu_rms_box() rejects.
  *
@@ -468,59 +422,17 @@ std::size_t gpu_rms_noise_map_scratch_size(std::int32_t n_y, std::int32_t n_x, s
 void check_gpu_rms_box(std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize);
 
 /**
- * \brief Exact median of `values`, numpy semantics: odd `n` picks rank `n/2`, even `n` averages ranks `n/2 - 1` and
- * `n/2`.
- *
- * Order-preserving key, four MSB-first byte passes with a device-wide 256-bin digit histogram, then a scan of the bins
- * per pass. Device pointers; the work is enqueued on `stream`. `n` must be greater than 0.
- *
- * \param values      `[n]` floats, read only.
- * \param n           Number of values.
- * \param out_median  [out] One float, written by this call.
- * \param scratch     [in,out] Reused by every call on the same stream; each call resets the parts it reads.
- * \param stream      Stream the work is enqueued on.
- */
-void gpu_median(const float *values, size_t n, float *out_median, MedianScratch &scratch,
-                cudaStream_t stream = nullptr);
-
-/**
- * \brief Exact median of `|values|`, the global MAD input.
- *
- * Same as gpu_median() on the absolute values.
- *
- * \param values      `[n]` floats, read only.
- * \param n           Number of values.
- * \param out_median  [out] One float, written by this call.
- * \param scale       Multiplier applied to the median before writing it.
- * \param scratch     [in,out] Scratch of the median, as for gpu_median().
- * \param stream      Stream the work is enqueued on.
- */
-void gpu_median_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
-                    cudaStream_t stream = nullptr);
-
-/**
- * \brief Exact median of the values that are not NaN, as np.nanmedian: the GPU radix_nanmedian_of.
- *
- * Same as gpu_median() on the values left after the NaNs; NaN when every value is NaN.
- *
- * \param values      `[n]` floats, read only.
- * \param n           Number of values.
- * \param out_median  [out] One float, written by this call.
- * \param scratch     [in,out] Scratch of the median, as for gpu_median().
- * \param stream      Stream the work is enqueued on.
- */
-void gpu_nanmedian(const float *values, size_t n, float *out_median, MedianScratch &scratch,
-                   cudaStream_t stream = nullptr);
-
-/**
  * \brief Exact median of `|values|` over the values that are not NaN, as np.nanmedian(np.abs(values)): the GPU
  *        radix_nanmedian_of_abs.
+ *
+ * Three radix select passes, see radix_median(). Device pointers; the work is enqueued on `stream`. `n` must be
+ * greater than 0.
  *
  * \param values      `[n]` floats, read only.
  * \param n           Number of values.
  * \param out_median  [out] One float, written by this call: NaN when every value is NaN.
  * \param scale       Multiplier applied to the median before writing it.
- * \param scratch     [in,out] Scratch of the median, as for gpu_median().
+ * \param scratch     [in,out] Reused by every call on the same stream; each call clears it first.
  * \param stream      Stream the work is enqueued on.
  */
 void gpu_nanmedian_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
@@ -545,7 +457,7 @@ struct StampWindows
 };
 
 /**
- * \brief Scaled median absolute value of the nonzero pixels of each stamp: the `lmad` of stamp_donut_stats.
+ * \brief Scaled median absolute value of the nonzero pixels of each stamp: the `lmad` of window_donut_stats.
  *
  * Each stamp is spread over stamp_blocks consecutive blocks. Three radix select passes over the stamp's nonzero pixels
  * find the median of `abs(value)` (the even-count average of the two middle ranks), and the call writes
@@ -562,7 +474,7 @@ void gpu_donut_median_abs(const StampWindows &stamps, IslandLabel n_islands, flo
                           IslandScratch &scratch, cudaStream_t stream = nullptr);
 
 /**
- * \brief Population standard deviation of the nonzero pixels of each stamp: the `stddev` of stamp_donut_stats.
+ * \brief Population standard deviation of the nonzero pixels of each stamp: the `stddev` of window_donut_stats.
  *
  * stamp_blocks blocks per stamp each reduce `sum` and `sumsq` in double over the nonzero pixels of their share; the
  * last block of a stamp merges the partials in block order and, over the `m` nonzero pixels, writes
@@ -579,7 +491,7 @@ void gpu_donut_std(const StampWindows &stamps, IslandLabel n_islands, float *out
                    cudaStream_t stream = nullptr);
 
 /**
- * \brief `max(|min|, |max|)` over each stamp, the local-noise extreme of stamp_abs_extreme.
+ * \brief `max(|min|, |max|)` over each stamp, the local-noise extreme: the `extreme` of window_donut_stats.
  *
  * stamp_blocks blocks per stamp each reduce min and max over their share of the pixels; the last block of a stamp
  * merges the partials in block order and combines them into one number per stamp. NaN pixels are ignored, and a stamp
@@ -606,7 +518,7 @@ void gpu_stamp_abs_extreme(const StampWindows &stamps, IslandLabel n_islands, fl
  * \param kernel               `[(2 * radius + 1)^2]` floats, the band's beam kernel, shared by every stamp.
  * \param kernel_sum           Sum of `kernel`, computed on the host (beam_kernel_sum).
  * \param n_islands            Number of islands, at least 1.
- * \param stamp_extreme        `[n_islands]` floats, the per-island `stamp_abs_extreme` values.
+ * \param stamp_extreme        `[n_islands]` floats, the per-island gpu_stamp_abs_extreme values.
  * \param inv_max_to_std_ratio `1 / max_to_std_ratio_value`.
  * \param out_chi2             [out] `[n_islands]` floats, written.
  * \param stream               Stream the work is enqueued on.

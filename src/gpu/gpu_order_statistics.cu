@@ -63,33 +63,11 @@ __global__ void radix_histogram_private_kernel(const float *values, size_t n, ui
   }
 }
 #endif
-
-void gpu_median_impl(const float *values, size_t n, float *out_median, bool abs_mode, float scale,
-                     MedianScratch &scratch, cudaStream_t stream, bool skip_nan = false)
-{
-  radix_median(RadixValues{values}, values, n, abs_mode, scale, out_median, scratch, stream, skip_nan);
-}
 } // namespace
-
-void gpu_median(const float *values, size_t n, float *out_median, MedianScratch &scratch, cudaStream_t stream)
-{
-  gpu_median_impl(values, n, out_median, false, 1.F, scratch, stream);
-}
-
-void gpu_median_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
-                    cudaStream_t stream)
-{
-  gpu_median_impl(values, n, out_median, true, scale, scratch, stream);
-}
-
-void gpu_nanmedian(const float *values, size_t n, float *out_median, MedianScratch &scratch, cudaStream_t stream)
-{
-  gpu_median_impl(values, n, out_median, false, 1.F, scratch, stream, true);
-}
 
 void gpu_nanmedian_abs(const float *values, size_t n, float *out_median, float scale, MedianScratch &scratch,
                        cudaStream_t stream)
 {
-  gpu_median_impl(values, n, out_median, true, scale, scratch, stream, true);
+  radix_median(RadixValues{values}, values, n, true, scale, out_median, scratch, stream, true);
 }
 } // namespace breifast::gpu

@@ -6,7 +6,6 @@
 #include "gpu_runtime.hpp"
 #include "gpu_kernels.hpp"
 #include "gpu_device_utils.cuh"
-#include "radix_select.cuh"
 
 namespace breifast::gpu
 {
@@ -35,89 +34,6 @@ __global__ void mask_or_kernel(const bool *accept_mask, size_t accept_mask_strid
     atomicOr(out_any, 1);
   }
 }
-
-/**
- * \brief The weighted band image, stored as the first pass of its median reads it.
- */
-struct WeightedBand
-{
-  const float *cube;
-  const float *weights;
-  const float *mean_image;
-  float *out_plane;
-  size_t n_pixels;
-  std::int32_t band_start;
-  std::int32_t band_stop;
-  float inv_band_size;
-
-  /**
-   * \brief At least 4 blocks per SM (64 registers) for its radix pass.
-   *
-   * Left free, it took 98 registers and 2 blocks, too few warps to cover its loads.
-   */
-  static constexpr unsigned int min_blocks_per_sm = 4;
-
-  /**
-   * \brief Inverse of the sum of the weights of the band.
-   *
-   * Summed here rather than passed in, so that a captured CUDA graph replays for another plane's weights. Same
-   * sequential order as the host std::accumulate, so the same float.
-   *
-   * \return 1 / (sum of `weights[band_start, band_stop)`)
-   */
-  __device__ float inv_weights_sum() const
-  {
-    float weights_sum = 0.F;
-    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-    {
-      weights_sum += weights[i_channel];
-    }
-    return 1.F / weights_sum;
-  }
-  __device__ float operator()(const size_t i_pixel) const
-  {
-    const float inv_sum = inv_weights_sum();
-    float result = 0.F;
-    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-    {
-      result += weights[i_channel] * cube[i_channel * n_pixels + i_pixel] * inv_sum;
-      if (mean_image != nullptr)
-      {
-        result -= mean_image[i_channel * n_pixels + i_pixel] * inv_band_size;
-      }
-    }
-    out_plane[i_pixel] = result;
-    return result;
-  }
-  __device__ float4 load4(const size_t i4) const
-  {
-    if (n_pixels % 4 != 0) // the channel slices are not 16-byte aligned
-    {
-      return {(*this)(4 * i4), (*this)(4 * i4 + 1), (*this)(4 * i4 + 2), (*this)(4 * i4 + 3)};
-    }
-    const float inv_sum = inv_weights_sum();
-    float4 result = {0.F, 0.F, 0.F, 0.F};
-    for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-    {
-      const float weight = weights[i_channel];
-      const float4 value = reinterpret_cast<const float4 *>(cube + i_channel * n_pixels)[i4];
-      result.x += weight * value.x * inv_sum;
-      result.y += weight * value.y * inv_sum;
-      result.z += weight * value.z * inv_sum;
-      result.w += weight * value.w * inv_sum;
-      if (mean_image != nullptr)
-      {
-        const float4 mean = reinterpret_cast<const float4 *>(mean_image + i_channel * n_pixels)[i4];
-        result.x -= mean.x * inv_band_size;
-        result.y -= mean.y * inv_band_size;
-        result.z -= mean.z * inv_band_size;
-        result.w -= mean.w * inv_band_size;
-      }
-    }
-    reinterpret_cast<float4 *>(out_plane)[i4] = result;
-    return result;
-  }
-};
 
 __global__ void spectral_variance_moments_kernel(const float *cube, const bool *nonzero_channels, float *out_sum2,
                                                  float *out_sum3, float *out_sum4, size_t n_pixels,
@@ -289,16 +205,6 @@ void gpu_mask_or(const bool *accept_mask, size_t accept_mask_stride, size_t n_pi
   CHECK_GPU(cudaMemsetAsync(out_any, 0, sizeof(int), stream));
   launch_per_element(mask_or_kernel, n_pixels, stream, accept_mask, accept_mask_stride, n_pixels, band_start, band_stop,
                      usable, out_mask, out_any);
-}
-
-void gpu_weighted_band_image(const float *cube, const float *weights, const float *mean_image, float *out_plane,
-                             size_t n_pixels, std::int32_t band_start, std::int32_t band_stop, float inv_band_size,
-                             float *out_median_abs, float scale, MedianScratch &scratch, cudaStream_t stream)
-{
-  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
-  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
-  radix_median(WeightedBand{cube, weights, mean_image, out_plane, n_pixels, band_start, band_stop, inv_band_size},
-               out_plane, n_pixels, true, scale, out_median_abs, scratch, stream);
 }
 
 void gpu_spectral_variance_moments(const float *cube, const bool *nonzero_channels, float *out_sum2, float *out_sum3,

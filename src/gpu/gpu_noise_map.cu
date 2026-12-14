@@ -507,49 +507,6 @@ __global__ void box_rms(const PrefixArrays<double> squares, const PrefixArrays<s
 }
 
 /**
- * \brief The noise of each pixel, stored as the median's first pass reads it.
- *
- * The base noise is max(rms[p], *base_noise) with an RMS map, else *base_noise.
- */
-struct CombineNoise
-{
-  const float *rms;
-  const float *base_noise;
-  const float *selfnoise_offset;
-  const float *dde_noise;
-  float selfnoise_scale;
-  float dde_scale;
-  float *out_noise_map;
-
-  /**
-   * \brief 5 blocks per SM for its radix pass, what its 43 registers allow: memory bound already, it gains nothing
-   * from fewer.
-   */
-  static constexpr unsigned int min_blocks_per_sm = 5;
-
-  __device__ float noise(const float rms_value, const float offset, const float dde) const
-  {
-    const float base = rms != nullptr ? fmaxf(rms_value, *base_noise) : *base_noise;
-    return sqrtf(base * base + selfnoise_scale * offset + dde_scale * dde);
-  }
-  __device__ float operator()(const size_t i) const
-  {
-    const float value = noise(rms != nullptr ? rms[i] : 0.F, selfnoise_offset[i], dde_noise[i]);
-    out_noise_map[i] = value;
-    return value;
-  }
-  __device__ float4 load4(const size_t i4) const
-  {
-    const float4 r = rms != nullptr ? reinterpret_cast<const float4 *>(rms)[i4] : float4{};
-    const float4 o = reinterpret_cast<const float4 *>(selfnoise_offset)[i4];
-    const float4 d = reinterpret_cast<const float4 *>(dde_noise)[i4];
-    const float4 value = {noise(r.x, o.x, d.x), noise(r.y, o.y, d.y), noise(r.z, o.z, d.z), noise(r.w, o.w, d.w)};
-    reinterpret_cast<float4 *>(out_noise_map)[i4] = value;
-    return value;
-  }
-};
-
-/**
  * \brief Outputs per side of a part of the RMS map.
  *
  * A part's prefix covers its outputs plus the reach of the box (1935 x 1935 doubles, 30 MB, with a box of 400) and
@@ -683,16 +640,6 @@ void gpu_rms_noise_map(const float *plane, std::int32_t n_y, std::int32_t n_x, s
   }
   radix_median(RadixValues{out_rms}, out_rms, static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x), false, 1.F,
                out_median, median_scratch, stream);
-}
-
-void gpu_combine_noise_map(const float *rms, const float *base_noise, const float *selfnoise_offset,
-                           const float *dde_noise, const float selfnoise_scale, const float dde_scale,
-                           float *out_noise_map, const size_t n_pixels, float *out_median, MedianScratch &scratch,
-                           cudaStream_t stream)
-{
-  BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
-  radix_median(CombineNoise{rms, base_noise, selfnoise_offset, dde_noise, selfnoise_scale, dde_scale, out_noise_map},
-               out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream);
 }
 
 namespace

@@ -27,29 +27,7 @@ void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::in
                    std::int32_t radius, std::span<float> out_stamp);
 
 /**
- * \brief Zeros the `(2 * inner_boxsize + 1)^2` block at the centre of a square stamp, in place.
- *
- * A block wider than the stamp is clipped to it, so `inner_boxsize >= radius` zeros the whole stamp.
- *
- * \param stamp          [in,out] `[2 * radius + 1, 2 * radius + 1]` values, row major
- * \param radius         stamp half-width
- * \param inner_boxsize  half-width of the block to zero
- */
-void stamp_zero_inner_box(std::span<float> stamp, std::int32_t radius, std::int32_t inner_boxsize);
-
-/**
- * \brief `max(|min|, |max|)` over the stamp.
- *
- * The minimum is a running minimum starting at `FLT_MAX` and the maximum a running maximum starting at `lowest()`. NaN
- * pixels are ignored, and a stamp without any other value gives `FLT_MAX`.
- *
- * \param stamp  the stamp values
- * \return `max(|min|, |max|)` of the stamp
- */
-float stamp_abs_extreme(std::span<const float> stamp);
-
-/**
- * \brief Spread of the nonzero pixels of a stamp, see stamp_donut_stats().
+ * \brief Spread of the nonzero pixels of a donut, see window_donut_stats().
  */
 struct DonutStats
 {
@@ -60,26 +38,11 @@ struct DonutStats
 };
 
 /**
- * \brief Standard deviation and median absolute value of the nonzero pixels of a stamp.
+ * \brief Standard deviation and median absolute value of the nonzero pixels of the donut around `(centre_y, centre_x)`.
  *
- * The nonzero pixels are the donut around an island once its inner box is zeroed. Gives the floats of the xtensor
- * expressions the detection loop used (xt::stddev, xt::median), in one pass over the stamp and a radix median.
- *
- * \param stamp      `[2 * radius + 1, 2 * radius + 1]` values, row major
- * \param radius     stamp half-width
- * \param donut      [out] workspace, resized to the stamp size and overwritten with the nonzero pixels
- * \param histogram  [out] workspace of the radix median
- * \return the spread of the nonzero pixels
- */
-DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
-                             std::vector<std::uint32_t> &histogram);
-
-/**
- * \brief stamp_donut_stats() of the donut around `(centre_y, centre_x)`, read from the plane.
- *
- * The same values as stamp_extract(), stamp_zero_inner_box() and stamp_donut_stats() on the
- * `(2 * radius + 1)^2` window, without the stamp: the window's rows are read from the plane, minus the pixels of the
- * inner box and those outside the plane, in the stamp's raster order.
+ * The donut is the `(2 * radius + 1)^2` window minus its `(2 * inner_boxsize + 1)^2` inner box, with the pixels outside
+ * the plane left out. Its rows are read from the plane in raster order. Gives the floats of the xtensor expressions the
+ * detection loop used (xt::stddev, xt::median), in one pass and a radix median.
  *
  * \param plane          `[n_y, n_x]` values, row major
  * \param n_y            number of rows of `plane`

@@ -180,30 +180,6 @@ template void band_mean<float>(std::span<const float>, size_t, std::span<const b
 template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
                                 std::int32_t, std::span<float>);
 
-void band_average(std::span<const float> band_array, const size_t n_pixels, const std::int32_t band_start,
-                  const std::int32_t band_stop, const float inv_band_size, std::span<float> out)
-{
-  BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
-  BREIFAST_CHECK(band_array.size() >= static_cast<size_t>(band_stop) * n_pixels,
-                 "the band array holds every channel of the band");
-  BREIFAST_CHECK(out.size() == n_pixels, "the output holds one value per pixel");
-
-  float *const __restrict out_ptr = out.data();
-  std::fill_n(out_ptr, n_pixels, 0.F);
-  for (std::int32_t i_channel = band_start; i_channel < band_stop; ++i_channel)
-  {
-    const float *const __restrict channel = band_array.data() + static_cast<size_t>(i_channel) * n_pixels;
-    for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
-    {
-      out_ptr[i_pixel] += channel[i_pixel];
-    }
-  }
-  for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
-  {
-    out_ptr[i_pixel] *= inv_band_size;
-  }
-}
-
 float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
                       std::int32_t band_stop)
 {

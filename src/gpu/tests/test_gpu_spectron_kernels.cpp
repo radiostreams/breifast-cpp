@@ -362,7 +362,7 @@ TEST_CASE("gpu_subtract_band_mean gives the CPU's mean subtraction", "[gpu][spec
   }
 }
 
-TEST_CASE("gpu_nanmedian and gpu_nanmedian_abs give the CPU's NaN-skipping medians", "[gpu][spectron][nanmedian]")
+TEST_CASE("gpu_nanmedian_abs gives the CPU's NaN-skipping median", "[gpu][spectron][nanmedian]")
 {
   const Stream stream;
   breifast::gpu::MedianScratch scratch;
@@ -410,17 +410,14 @@ TEST_CASE("gpu_nanmedian and gpu_nanmedian_abs give the CPU's NaN-skipping media
   {
     const auto &values = cases[i_case];
     INFO("case " << i_case << ", " << values.size() << " values");
-    const float expected = breifast::detail::median::radix_nanmedian_of(values, histogram);
-    const float expected_abs = breifast::detail::median::radix_nanmedian_of_abs(values, histogram) * scale;
+    const float expected = breifast::detail::median::radix_nanmedian_of_abs(values, histogram) * scale;
 
     const auto device_values = upload(values);
-    DeviceVector<float> device_out(2);
-    breifast::gpu::gpu_nanmedian(device_values, values.size(), device_out.data(), scratch, stream);
-    breifast::gpu::gpu_nanmedian_abs(device_values, values.size(), device_out.data() + 1, scale, scratch, stream);
+    DeviceVector<float> device_out(1);
+    breifast::gpu::gpu_nanmedian_abs(device_values, values.size(), device_out.data(), scale, scratch, stream);
     const auto out = download(device_out, stream);
-    INFO("gpu " << out[0] << " " << out[1] << ", cpu " << expected << " " << expected_abs);
+    INFO("gpu " << out[0] << ", cpu " << expected);
     CHECK(same_float(out[0], expected));
-    CHECK(same_float(out[1], expected_abs));
   }
 }
 
