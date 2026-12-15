@@ -53,9 +53,11 @@ def load(path):
 
 
 def run_plane(config, inputs, use_gpu=False):
-    """process_plane_spectron on a saved plane, in a run with its one group."""
+    """process_plane_spectron on a saved plane, in a run with its one group; its pb_ivar copied back after it."""
     run = breifast_helpers.SpectronRun(config, [inputs["group"]], use_gpu=use_gpu, **inputs["run"])
-    return breifast_helpers.process_plane_spectron(run, group=0, **inputs["plane"])
+    result = breifast_helpers.process_plane_spectron(run, group=0, **inputs["plane"])
+    run.finish()
+    return result
 
 
 def close(a, b, rtol, atol=0.0):

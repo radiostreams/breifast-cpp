@@ -147,25 +147,36 @@ struct SpectronPlaneInputs
 
   std::vector<double> slice_threshold; ///< detection threshold in force per band slice (forward order)
 
-  // accumulator for the per-band inverse thermal variance (pb_ivar_sum[stokes]), shared between planes
+  /**
+   * \brief procres' pb_ivar_sum[stokes], (nfreq, ny, nx): a running total over the planes of the Stokes.
+   *
+   * For each single-band slice of a multi-band cube, a plane adds iv, the inverse variance of the slice's noise map
+   * (1 / base^2, see InverseVarianceSums), into the slice's channel.
+   */
   double *pb_ivar = nullptr;
   std::span<std::mutex> pb_ivar_locks; ///< one lock per chunk of the pixels of pb_ivar
 
   /**
-   * \brief procres' spectral-variance accumulators, folded here so that procres' main thread does not have to.
+   * \brief procres' spectral-variance accumulators, added into here so that procres' main thread does not have to.
    *
-   * This is what process_plane_result does with variance_stats: per-Stokes slices except the maxima, which take every
-   * slot.
+   * This is what process_plane_result does with variance_stats, under its names. Each is a running total over the
+   * planes of one Stokes, pixel by pixel, but the maxima, which every plane of every Stokes takes the max into, in
+   * every slot. v is a pixel's value in one channel once the band slices have run (a single-band slice leaves its SNR
+   * there), and only the plane's usable channels count.
    */
   struct Accumulators
   {
-    double *spvar_sum = nullptr, *spskew_sum = nullptr, *spkurt_sum = nullptr; ///< (ny, nx)
-    double *spinvvar_sum = nullptr, *spmodel_sum = nullptr;                    ///< (ny, nx)
-    int64_t *spvar_counts = nullptr;                                           ///< (ny, nx)
-    double *spvar_max = nullptr, *spkurt_max = nullptr;                        ///< (nslots, ny, nx)
-    std::int32_t nslots = 0;
-    double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx)
-    int64_t *pb_var_counts = nullptr; ///< (nfreq)
+    double *spvar_sum = nullptr;      ///< (ny, nx) += the plane's sum over channels of v^2
+    double *spskew_sum = nullptr;     ///< (ny, nx) += the plane's sum over channels of v^3
+    double *spkurt_sum = nullptr;     ///< (ny, nx) += the plane's sum over channels of v^4
+    double *spinvvar_sum = nullptr;   ///< (ny, nx) += the plane's inv_var: iv summed over its single-band slices
+    double *spmodel_sum = nullptr;    ///< (ny, nx) += the plane's model_excess (see InverseVarianceSums)
+    int64_t *spvar_counts = nullptr;  ///< (ny, nx) += the plane's number of usable channels
+    double *spvar_max = nullptr;      ///< (nslots, ny, nx) the largest sum over channels of v^2 of any plane
+    double *spkurt_max = nullptr;     ///< (nslots, ny, nx) the largest sum over channels of v^4 of any plane
+    std::int32_t nslots = 0;          ///< number of slots of spvar_max and spkurt_max
+    double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx) += v^2, in each usable channel
+    int64_t *pb_var_counts = nullptr; ///< (nfreq) += 1, for each usable channel
     std::span<std::mutex> locks;      ///< one lock per chunk of the pixels; chunk 0's also guards pb_var_counts
   };
   std::optional<Accumulators> accumulate;
@@ -181,7 +192,8 @@ struct SpectronPlaneInputs
  */
 struct SpectronGroup
 {
-  /// reads the arrays below and the run's baseline_flux; the per-plane fields and slice_threshold are left empty
+  /// reads the arrays below and the run's baseline_flux and maxima; the per-plane fields and slice_threshold are left
+  /// empty
   SpectronPlaneInputs inputs;
 
   HostVector<std::uint8_t> accept_mask;
@@ -195,6 +207,22 @@ struct SpectronGroup
   HostVector<float> noise_scale_sqrt;
   HostVector<float> selfnoise;
 
+  // what the planes add into, as defined at SpectronPlaneInputs::pb_ivar and SpectronPlaneInputs::Accumulators, or
+  // empty: copies of the caller's arrays, which finish copies them back into
+  HostVector<double> pb_ivar;
+  HostVector<double> spvar_sum;
+  HostVector<double> spskew_sum;
+  HostVector<double> spkurt_sum;
+  HostVector<double> spinvvar_sum;
+  HostVector<double> spmodel_sum;
+  HostVector<std::int64_t> spvar_counts;
+  HostVector<double> pb_var_sum;
+  HostVector<std::int64_t> pb_var_counts;
+
+  // the caller's arrays the buffers above were copied from, which finish copies them back into
+  double *caller_pb_ivar = nullptr;
+  std::optional<SpectronPlaneInputs::Accumulators> caller_sums; ///< its maxima and locks are left empty
+
   SpectronGroup() = default;
   SpectronGroup(const SpectronGroup &) = delete;
   SpectronGroup &operator=(const SpectronGroup &) = delete;
@@ -203,12 +231,17 @@ struct SpectronGroup
 };
 
 /**
- * \brief One run of the spectron pipeline, built once: its settings, the baseline image and one group per Stokes slot.
+ * \brief One run of the spectron pipeline, built once: its settings, the baseline image, the maxima and one group per
+ *        Stokes slot.
  */
 struct SpectronRun
 {
   SpectronConfig config;
   HostVector<float> baseline_flux; ///< (ny, nx), or empty without a baseline image
+  HostVector<double> spvar_max;    ///< see SpectronPlaneInputs::Accumulators, or empty
+  HostVector<double> spkurt_max;   ///< see SpectronPlaneInputs::Accumulators, or empty
+  double *caller_spvar_max = nullptr;  ///< the caller's array spvar_max was copied from, which finish copies it into
+  double *caller_spkurt_max = nullptr; ///< the same for spkurt_max
   std::vector<SpectronGroup> groups;
   bool use_gpu = false;
 

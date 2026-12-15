@@ -122,8 +122,7 @@ def make_lot(args):
 
 
 def make_accumulators(args, n_groups, n_slices):
-    shared_max = dict(spvar_max=np.zeros((n_groups, args.ny, args.nx)),
-                      spkurt_max=np.zeros((n_groups, args.ny, args.nx)))
+    maxima = dict(spvar_max=np.zeros((n_groups, args.ny, args.nx)), spkurt_max=np.zeros((n_groups, args.ny, args.nx)))
     accumulators = []
     for _ in range(n_groups):
         d = {name: np.zeros((args.ny, args.nx)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum",
@@ -131,10 +130,9 @@ def make_accumulators(args, n_groups, n_slices):
         d["spvar_counts"] = np.zeros((args.ny, args.nx), np.int64)
         d["pb_var_sum"] = np.zeros((args.nfreq, args.ny, args.nx))
         d["pb_var_counts"] = np.zeros(args.nfreq, np.int64)
-        d.update(shared_max)
         accumulators.append(d)
     pb_ivar = [np.zeros((args.nfreq, args.ny, args.nx)) for _ in range(n_groups)]
-    return accumulators, pb_ivar
+    return accumulators, pb_ivar, maxima
 
 
 def reset(arrays):
@@ -166,7 +164,7 @@ def main():
     cube, groups, planes, baseline_flux = make_lot(args)
     slices = band_slices(args.nfreq, args.slices)
     n_groups = len(groups)
-    accumulators, pb_ivar = make_accumulators(args, n_groups, len(slices))
+    accumulators, pb_ivar, maxima = make_accumulators(args, n_groups, len(slices))
     group_dicts = []
     for g, images in enumerate(groups):
         d = dict(images)
@@ -176,22 +174,27 @@ def main():
     chanwidth = np.ones(args.nfreq, np.float32)
     print(f">> {socket.gethostname()} {platform.machine()}, {len(planes)} planes of {args.nfreq} x {args.ny} x "
           f"{args.nx}, {len(slices)} slices, lot built in {time.perf_counter() - t0:.1f}s", flush=True)
-    t0 = time.perf_counter()
-    spectron_run = breifast_helpers.SpectronRun(make_config(args, slices), group_dicts, chanwidth, baseline_flux,
-                                                use_gpu=args.gpu)
     slice_threshold = [[6.0] * len(slices)] * n_groups
-    print(f">> run built in {time.perf_counter() - t0:.1f}s", flush=True)
 
+    # each repeat is a run of one lot: the run built, the lot, finish; the lot alone is what `times` holds
     times = []
+    build_times = []
+    finish_times = []
     detections = None
     for i in range(args.warmup + args.repeat):
         np.copyto(work, cube)
         reset(accumulators)
         reset(pb_ivar)
+        reset([maxima])
         start = time.perf_counter()
+        spectron_run = breifast_helpers.SpectronRun(make_config(args, slices), group_dicts, chanwidth, baseline_flux,
+                                                    use_gpu=args.gpu, **maxima)
+        built = time.perf_counter()
         results = breifast_helpers.process_lot_spectron(spectron_run, work, planes, slice_threshold,
                                                         num_threads=args.threads)
-        elapsed = time.perf_counter() - start
+        ran = time.perf_counter()
+        spectron_run.finish()
+        finished = time.perf_counter()
         errors = [r["error"] for r in results if "error" in r]
         if errors:
             raise RuntimeError(errors[0])
@@ -200,16 +203,19 @@ def main():
             raise RuntimeError(f"detections changed from {detections} to {count}")
         detections = count
         if i >= args.warmup:
-            times.append(elapsed)
+            build_times.append(built - start)
+            times.append(ran - built)
+            finish_times.append(finished - ran)
 
     median = float(np.median(times))
     print(f"median {median:.4f}s over {len(times)} runs (min {min(times):.4f}s), {median / len(planes) * 1e3:.1f} "
-          f"ms per plane, detections={detections}", flush=True)
+          f"ms per plane, detections={detections}; run built in {np.median(build_times):.4f}s, finish "
+          f"{np.median(finish_times):.4f}s", flush=True)
     if args.json:
         with open(args.json, "w") as f:
             json.dump(dict(vars(args), host=socket.gethostname(), planes=len(planes), slices=len(slices),
-                           times=times, median=median, detections=detections, threads_env=os.cpu_count()), f,
-                      indent=1)
+                           times=times, median=median, build_times=build_times, finish_times=finish_times,
+                           detections=detections, threads_env=os.cpu_count()), f, indent=1)
 
 
 if __name__ == "__main__":

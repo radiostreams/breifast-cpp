@@ -315,33 +315,76 @@ py::object get(const py::dict &d, const char *key)
 }
 
 /**
- * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
+ * \brief Checks that every key of `d` is one of `keys`.
  *
- * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam), slice_threshold and the two locks to the
- * caller. pb_ivar and the accumulators stay the caller's arrays: the planes add into them.
- *
- * \param config         the run's settings
- * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
- *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
- *                       accumulators
- * \param chanwidth      the run's nfreq channel widths
- * \param baseline_flux  the run's copy of the baseline image, or nullptr
- * \return the group
+ * \param d     the dict
+ * \param keys  the keys it may have
+ * \param name  the dict's name, for the error message
  */
-SpectronGroup make_group(const SpectronConfig &config, const py::dict &d, const std::vector<float> &chanwidth,
-                         const float *baseline_flux)
+void check_keys(const py::dict &d, const std::vector<std::string> &keys, const char *name)
 {
-  static const std::vector<std::string> keys = {
-      "accept_mask", "mean_image", "nm_noise_band", "snr_cutoff", "flux_cutoff", "selfnoise_offset",
-      "dde_noise",   "nm_noise",   "noise_scale_sqrt", "selfnoise", "pb_ivar", "accumulators"};
   for (const auto &item : d)
   {
     const auto key = item.first.cast<std::string>();
     if (std::find(keys.begin(), keys.end(), key) == keys.end())
     {
-      throw std::invalid_argument(where("groups") + ": unknown key " + key);
+      throw std::invalid_argument(where(name) + ": unknown key " + key);
     }
   }
+}
+
+/**
+ * \brief Checks an array the planes add into: a writeable, C-contiguous float64 numpy array, (ny, nx) or
+ *        (lead, ny, nx).
+ *
+ * finish copies into the array after the run is built: anything else, such as a list, would be turned into a numpy
+ * copy that is gone by then.
+ *
+ * \param o     the array
+ * \param lead  the size of the first axis of a 3D array, or 0 for a 2D one
+ * \param ny    rows per plane
+ * \param nx    columns per plane
+ * \param name  the array's name, for the error message
+ * \return the array
+ */
+py::array checked_sum(const py::object &o, py::ssize_t lead, py::ssize_t ny, py::ssize_t nx, const char *name)
+{
+  if (!py::isinstance<py::array>(o))
+  {
+    throw std::invalid_argument(where(name) + ": expected a numpy array");
+  }
+  py::array a = o;
+  if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
+      a.strides(0) != (lead ? ny * nx : nx) * 8)
+  {
+    throw std::invalid_argument(where(name) + ": expected a writeable contiguous float64 array");
+  }
+  check_planes(a, ny, nx, name);
+  return a;
+}
+
+/**
+ * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
+ *
+ * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam), slice_threshold and the two locks to the
+ * caller. pb_ivar and the accumulators are copied too; the group keeps where they came from, for finish.
+ *
+ * \param run            [in,out] the run: its settings, and the maxima the group points into
+ * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
+ *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
+ *                       accumulators (the names of SpectronPlaneInputs::Accumulators, which defines them)
+ * \param chanwidth      the run's nfreq channel widths
+ * \param baseline_flux  the run's copy of the baseline image, or nullptr
+ * \return the group
+ */
+SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<float> &chanwidth,
+                         const float *baseline_flux)
+{
+  check_keys(d,
+             {"accept_mask", "mean_image", "nm_noise_band", "snr_cutoff", "flux_cutoff", "selfnoise_offset",
+              "dde_noise", "nm_noise", "noise_scale_sqrt", "selfnoise", "pb_ivar", "accumulators"},
+             "groups");
+  const SpectronConfig &config = run.config;
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
@@ -373,42 +416,32 @@ SpectronGroup make_group(const SpectronConfig &config, const py::dict &d, const 
   const py::object pb_ivar = get(d, "pb_ivar");
   if (!pb_ivar.is_none())
   {
-    py::array a = pb_ivar;
-    if (!is_dtype<double>(a) || a.ndim() != 3 || a.shape(0) != nfreq || !a.writeable() || a.strides(0) != ny * nx * 8)
-    {
-      throw std::invalid_argument(where("pb_ivar") + ": expected a writeable contiguous float64 (nfreq, ny, nx)");
-    }
-    check_planes(a, ny, nx, "pb_ivar");
-    in.pb_ivar = static_cast<double *>(a.mutable_data());
+    py::array pb_ivar_array = checked_sum(pb_ivar, nfreq, ny, nx, "pb_ivar");
+    group.caller_pb_ivar = static_cast<double *>(pb_ivar_array.mutable_data());
+    group.pb_ivar = HostVector<double>(group.caller_pb_ivar, group.caller_pb_ivar + pb_ivar_array.size());
+    in.pb_ivar = group.pb_ivar.data();
   }
 
   const py::object accumulators = get(d, "accumulators");
   if (!accumulators.is_none())
   {
-    // procres' variance accumulators, as a dict of the arrays process_plane_result folds into
+    // procres' variance accumulators, as a dict of the arrays process_plane_result adds into
     const py::dict acc = accumulators;
-    const auto f64 = [&](const char *key, py::ssize_t lead) -> py::array
+    check_keys(acc,
+               {"spvar_sum", "spskew_sum", "spkurt_sum", "spinvvar_sum", "spmodel_sum", "spvar_counts", "pb_var_sum",
+                "pb_var_counts"},
+               "accumulators");
+    if (run.spvar_max.empty())
     {
-      py::array a = acc[key];
-      if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
-          a.strides(0) != (lead ? ny * nx : nx) * 8)
+      throw std::invalid_argument(where("accumulators") + ": need the run's spvar_max and spkurt_max");
+    }
+    for (const char *key : {"spvar_counts", "pb_var_counts"})
+    {
+      if (!py::isinstance<py::array>(py::object(acc[key])))
       {
-        throw std::invalid_argument(where(key) + ": expected a writeable contiguous float64 array");
+        throw std::invalid_argument(where(key) + ": expected a numpy array"); // as in checked_sum
       }
-      check_planes(a, ny, nx, key);
-      return a;
-    };
-    SpectronPlaneInputs::Accumulators A;
-    A.spvar_sum = static_cast<double *>(f64("spvar_sum", 0).mutable_data());
-    A.spskew_sum = static_cast<double *>(f64("spskew_sum", 0).mutable_data());
-    A.spkurt_sum = static_cast<double *>(f64("spkurt_sum", 0).mutable_data());
-    A.spinvvar_sum = static_cast<double *>(f64("spinvvar_sum", 0).mutable_data());
-    A.spmodel_sum = static_cast<double *>(f64("spmodel_sum", 0).mutable_data());
-    py::array vmax = acc["spvar_max"];
-    A.nslots = vmax.ndim() == 3 ? static_cast<std::int32_t>(vmax.shape(0)) : 0;
-    A.spvar_max = static_cast<double *>(f64("spvar_max", A.nslots).mutable_data());
-    A.spkurt_max = static_cast<double *>(f64("spkurt_max", A.nslots).mutable_data());
-    A.pb_var_sum = static_cast<double *>(f64("pb_var_sum", nfreq).mutable_data());
+    }
     py::array cnt = acc["spvar_counts"];
     py::array pbc = acc["pb_var_counts"];
     if (!is_dtype<int64_t>(cnt) || cnt.ndim() != 2 || !cnt.writeable() || !is_dtype<int64_t>(pbc) ||
@@ -417,9 +450,51 @@ SpectronGroup make_group(const SpectronConfig &config, const py::dict &d, const 
       throw std::invalid_argument(where("counts") + ": expected writeable int64 spvar_counts (ny, nx), pb_var_counts (nfreq)");
     }
     check_planes(cnt, ny, nx, "spvar_counts");
-    A.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
-    A.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
-    in.accumulate = A;
+    SpectronPlaneInputs::Accumulators &sums = in.accumulate.emplace();
+    SpectronPlaneInputs::Accumulators &caller_sums = group.caller_sums.emplace();
+
+    py::array spvar_sum = checked_sum(acc["spvar_sum"], 0, ny, nx, "spvar_sum");
+    caller_sums.spvar_sum = static_cast<double *>(spvar_sum.mutable_data());
+    group.spvar_sum = HostVector<double>(caller_sums.spvar_sum, caller_sums.spvar_sum + spvar_sum.size());
+    sums.spvar_sum = group.spvar_sum.data();
+
+    py::array spskew_sum = checked_sum(acc["spskew_sum"], 0, ny, nx, "spskew_sum");
+    caller_sums.spskew_sum = static_cast<double *>(spskew_sum.mutable_data());
+    group.spskew_sum = HostVector<double>(caller_sums.spskew_sum, caller_sums.spskew_sum + spskew_sum.size());
+    sums.spskew_sum = group.spskew_sum.data();
+
+    py::array spkurt_sum = checked_sum(acc["spkurt_sum"], 0, ny, nx, "spkurt_sum");
+    caller_sums.spkurt_sum = static_cast<double *>(spkurt_sum.mutable_data());
+    group.spkurt_sum = HostVector<double>(caller_sums.spkurt_sum, caller_sums.spkurt_sum + spkurt_sum.size());
+    sums.spkurt_sum = group.spkurt_sum.data();
+
+    py::array spinvvar_sum = checked_sum(acc["spinvvar_sum"], 0, ny, nx, "spinvvar_sum");
+    caller_sums.spinvvar_sum = static_cast<double *>(spinvvar_sum.mutable_data());
+    group.spinvvar_sum =
+        HostVector<double>(caller_sums.spinvvar_sum, caller_sums.spinvvar_sum + spinvvar_sum.size());
+    sums.spinvvar_sum = group.spinvvar_sum.data();
+
+    py::array spmodel_sum = checked_sum(acc["spmodel_sum"], 0, ny, nx, "spmodel_sum");
+    caller_sums.spmodel_sum = static_cast<double *>(spmodel_sum.mutable_data());
+    group.spmodel_sum = HostVector<double>(caller_sums.spmodel_sum, caller_sums.spmodel_sum + spmodel_sum.size());
+    sums.spmodel_sum = group.spmodel_sum.data();
+
+    caller_sums.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
+    group.spvar_counts = HostVector<int64_t>(caller_sums.spvar_counts, caller_sums.spvar_counts + cnt.size());
+    sums.spvar_counts = group.spvar_counts.data();
+
+    py::array pb_var_sum = checked_sum(acc["pb_var_sum"], nfreq, ny, nx, "pb_var_sum");
+    caller_sums.pb_var_sum = static_cast<double *>(pb_var_sum.mutable_data());
+    group.pb_var_sum = HostVector<double>(caller_sums.pb_var_sum, caller_sums.pb_var_sum + pb_var_sum.size());
+    sums.pb_var_sum = group.pb_var_sum.data();
+
+    caller_sums.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
+    group.pb_var_counts = HostVector<int64_t>(caller_sums.pb_var_counts, caller_sums.pb_var_counts + pbc.size());
+    sums.pb_var_counts = group.pb_var_counts.data();
+
+    sums.spvar_max = run.spvar_max.data();
+    sums.spkurt_max = run.spkurt_max.data();
+    sums.nslots = static_cast<std::int32_t>(run.spvar_max.size() / static_cast<size_t>(ny * nx));
   }
 
   return group;
@@ -445,16 +520,21 @@ std::vector<double> checked_thresholds(const SpectronConfig &config, std::vector
  * \brief Builds a run: checks its settings and copies the baseline image and every group's arrays into memory the run
  *        owns.
  *
+ * The arrays the planes add into (pb_ivar, the accumulators and the maxima) are copied too; finish copies them back.
+ *
  * \param config         the run's settings, copied
- * \param groups         one dict per Stokes slot, as make_group takes; pb_ivar and the accumulators stay the caller's
- *                       arrays, which the planes add into
+ * \param groups         one dict per Stokes slot, as make_group takes
  * \param chanwidth      nfreq channel widths
  * \param baseline_flux  (ny, nx) float32 baseline image, or None
+ * \param spvar_max      (nslots, ny, nx) float64 maxima every plane of a group with accumulators takes the max into,
+ *                       or None
+ * \param spkurt_max     the same for the fourth powers, or None
  * \param use_gpu        run the planes on the GPU instead of the CPU
  * \return the run
  */
 std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::list &groups, py::object chanwidth,
-                                      py::object baseline_flux, bool use_gpu)
+                                      py::object baseline_flux, py::object spvar_max, py::object spkurt_max,
+                                      bool use_gpu)
 {
   check_config(config);
 #ifndef BREIFAST_HAVE_GPU
@@ -468,11 +548,60 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::li
   run->use_gpu = use_gpu;
   const std::vector<float> widths = required_vec1<float>(chanwidth, config.nfreq, "chanwidth");
   const float *baseline = copy_plane<float>(baseline_flux, run->baseline_flux, config.ny, config.nx, "baseline_flux");
+  if (spvar_max.is_none() != spkurt_max.is_none())
+  {
+    throw std::invalid_argument(where("spvar_max") + ": spvar_max and spkurt_max go together");
+  }
+  if (!spvar_max.is_none())
+  {
+    const py::array spvar_max_dims = spvar_max;
+    if (spvar_max_dims.ndim() != 3)
+    {
+      throw std::invalid_argument(where("spvar_max") + ": expected a (nslots, ny, nx) array");
+    }
+    const py::ssize_t n_slots = spvar_max_dims.shape(0);
+
+    py::array spvar_max_array = checked_sum(spvar_max, n_slots, config.ny, config.nx, "spvar_max");
+    run->caller_spvar_max = static_cast<double *>(spvar_max_array.mutable_data());
+    run->spvar_max = HostVector<double>(run->caller_spvar_max, run->caller_spvar_max + spvar_max_array.size());
+
+    py::array spkurt_max_array = checked_sum(spkurt_max, n_slots, config.ny, config.nx, "spkurt_max");
+    run->caller_spkurt_max = static_cast<double *>(spkurt_max_array.mutable_data());
+    run->spkurt_max = HostVector<double>(run->caller_spkurt_max, run->caller_spkurt_max + spkurt_max_array.size());
+  }
   for (const auto &item : groups)
   {
-    run->groups.push_back(make_group(config, py::reinterpret_borrow<py::dict>(item), widths, baseline));
+    run->groups.push_back(make_group(*run, py::reinterpret_borrow<py::dict>(item), widths, baseline));
   }
   return run;
+}
+
+/**
+ * \brief Copies the run's pb_ivar, accumulators and maxima back into the caller's arrays, once the planes are done.
+ *
+ * \param run  the run
+ */
+void finish_run(const SpectronRun &run)
+{
+  py::gil_scoped_release release;
+  std::copy(run.spvar_max.begin(), run.spvar_max.end(), run.caller_spvar_max);
+  std::copy(run.spkurt_max.begin(), run.spkurt_max.end(), run.caller_spkurt_max);
+  for (const SpectronGroup &group : run.groups)
+  {
+    std::copy(group.pb_ivar.begin(), group.pb_ivar.end(), group.caller_pb_ivar);
+    if (group.caller_sums)
+    {
+      const SpectronPlaneInputs::Accumulators &caller_sums = *group.caller_sums;
+      std::copy(group.spvar_sum.begin(), group.spvar_sum.end(), caller_sums.spvar_sum);
+      std::copy(group.spskew_sum.begin(), group.spskew_sum.end(), caller_sums.spskew_sum);
+      std::copy(group.spkurt_sum.begin(), group.spkurt_sum.end(), caller_sums.spkurt_sum);
+      std::copy(group.spinvvar_sum.begin(), group.spinvvar_sum.end(), caller_sums.spinvvar_sum);
+      std::copy(group.spmodel_sum.begin(), group.spmodel_sum.end(), caller_sums.spmodel_sum);
+      std::copy(group.spvar_counts.begin(), group.spvar_counts.end(), caller_sums.spvar_counts);
+      std::copy(group.pb_var_sum.begin(), group.pb_var_sum.end(), caller_sums.pb_var_sum);
+      std::copy(group.pb_var_counts.begin(), group.pb_var_counts.end(), caller_sums.pb_var_counts);
+    }
+  }
 }
 
 /**
@@ -830,11 +959,14 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("dip_flux", &SpectronConfig::dip_flux)
       .def_readwrite("dipole_radius", &SpectronConfig::dipole_radius);
 
-  // the run keeps `groups` alive: the planes add into its pb_ivar and accumulator arrays
+  // the run keeps `groups`, `spvar_max` and `spkurt_max` alive: finish copies into their arrays
   py::class_<SpectronRun>(m, "SpectronRun",
-                          "One run of the spectron path: its settings and a copy of the arrays every plane reads")
+                          "One run of the spectron path: its settings and a copy of the arrays the planes read and add "
+                          "into")
       .def(py::init(&make_run), py::arg("config"), py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"),
-           py::arg("use_gpu") = false, py::keep_alive<1, 3>());
+           py::arg("spvar_max") = py::none(), py::arg("spkurt_max") = py::none(), py::arg("use_gpu") = false,
+           py::keep_alive<1, 3>(), py::keep_alive<1, 6>(), py::keep_alive<1, 7>())
+      .def("finish", &finish_run, "Copies what the planes added back into the caller's arrays");
 
   m.def("process_plane_spectron", &process_plane_spectron, py::arg("run"), py::arg("cube"), py::arg("group"),
         py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"), py::arg("bmaj"),

@@ -59,7 +59,9 @@ statically and uses the system driver at runtime.
 
 `SpectronRun` accepts `use_gpu=False` (default) to run its planes on the CPU
 or the GPU, and the module exposes `has_gpu` to report whether the build
-contains GPU support.
+contains GPU support. The planes add into the run's own copies of `pb_ivar`, the
+accumulators and the maxima; `finish()` copies them back into the caller's
+arrays.
 
 - A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
   raises `ImportError` when no device is available.

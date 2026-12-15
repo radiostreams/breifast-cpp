@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs, make_run
-from test_spectron_lot import make_lot, run_lot
+from test_spectron_lot import make_accumulators, make_lot, run_lot
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
@@ -55,6 +55,38 @@ def test_unknown_group_key():
         make_run(make_config("mad"), [images])
 
 
+def test_accumulators_need_the_maxima():
+    _, groups, _ = make_lot()
+    acc, pb_ivar, _ = make_accumulators()
+    with pytest.raises(ValueError, match="need the run's spvar_max and spkurt_max"):
+        make_run(make_config("mad"), groups, pb_ivar, acc)
+
+
+def test_maxima_in_the_accumulators_are_refused():
+    # the maxima are the run's: a group's accumulators that still hold them would be ignored
+    _, groups, _ = make_lot()
+    acc, pb_ivar, maxima = make_accumulators()
+    acc[0]["spvar_max"] = maxima["spvar_max"]
+    with pytest.raises(ValueError, match="unknown key spvar_max"):
+        make_run(make_config("mad"), groups, pb_ivar, acc, maxima)
+
+
+@pytest.mark.parametrize("name", ["pb_ivar", "spvar_sum", "spvar_counts", "pb_var_sum", "pb_var_counts",
+                                  "spvar_max"])
+def test_arrays_the_planes_add_into_must_be_numpy_arrays(name):
+    # finish copies into them after the run is built: a list would become a numpy copy that is gone by then
+    _, groups, _ = make_lot()
+    acc, pb_ivar, maxima = make_accumulators()
+    if name == "pb_ivar":
+        pb_ivar[0] = pb_ivar[0].tolist()
+    elif name == "spvar_max":
+        maxima[name] = maxima[name].tolist()
+    else:
+        acc[0][name] = acc[0][name].tolist()
+    with pytest.raises(ValueError, match=f"{name}: expected a numpy array"):
+        make_run(make_config("mad"), groups, pb_ivar, acc, maxima)
+
+
 @pytest.mark.parametrize("name", ["nonzero_gate", "weights", "chanwidth"])
 def test_per_channel_input_is_required(name):
     with pytest.raises(ValueError, match=f"{name}: required, got None"):
@@ -66,7 +98,7 @@ def test_per_channel_plane_input_is_required_in_a_lot(name):
     cube, groups, planes = make_lot()
     planes[3][name] = None
     with pytest.raises(ValueError, match=f"{name}: required, got None"):
-        run_lot(make_config("mad"), cube, groups, planes, None, None)
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)
 
 
 @pytest.mark.parametrize("field", ["dip_y", "dip_flux"])

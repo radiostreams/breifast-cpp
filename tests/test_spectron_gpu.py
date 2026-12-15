@@ -23,7 +23,8 @@ CASES = ["base", "polarized", "band_noise_models", "fixed_beam", "no_accumulator
 
 
 def make_case(case, estimator):
-    """The config, cube, group dicts and planes of one case; slot 0 is a Stokes plane, slot 1 a U, slot 2 a Q."""
+    """The config, cube, group dicts, maxima and planes of one case; slot 0 is a Stokes plane, slot 1 a U, slot 2 a
+    Q."""
     cfg = make_config(estimator)
     if case == "fixed_beam":
         halfsize = 3
@@ -54,8 +55,7 @@ def make_case(case, estimator):
             d["accumulators"] = {name: np.zeros((NY, NX)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum",
                                                                        "spinvvar_sum", "spmodel_sum")}
             d["accumulators"].update(spvar_counts=np.zeros((NY, NX), np.int64), pb_var_sum=np.zeros((NFREQ, NY, NX)),
-                                     pb_var_counts=np.zeros(NFREQ, np.int64),
-                                     spvar_max=np.zeros((N_SLOTS, NY, NX)), spkurt_max=np.zeros((N_SLOTS, NY, NX)))
+                                     pb_var_counts=np.zeros(NFREQ, np.int64))
         else:
             d["accumulators"] = None
         groups.append(d)
@@ -71,17 +71,21 @@ def make_case(case, estimator):
         planes.append(dict(common, stokes_index=0, u_index=None, group=0))
         if case == "polarized":
             planes.append(dict(common, stokes_index=2, u_index=1, group=1))   # P from slot 2 (Q) and slot 1 (U)
-    return cfg, cube, groups, planes
+    maxima = None
+    if case != "no_accumulators":
+        maxima = dict(spvar_max=np.zeros((N_SLOTS, NY, NX)), spkurt_max=np.zeros((N_SLOTS, NY, NX)))
+    return cfg, cube, groups, maxima, planes
 
 
 def run(case, estimator, use_gpu):
-    cfg, cube, groups, planes = make_case(case, estimator)
+    cfg, cube, groups, maxima, planes = make_case(case, estimator)
     baseline_flux = make_inputs(seed=100)[1]["baseline_flux"]
     spectron_run = breifast_helpers.SpectronRun(cfg, groups, np.ones(NFREQ, np.float32), baseline_flux,
-                                                use_gpu=use_gpu)
+                                                use_gpu=use_gpu, **(maxima or {}))
     results = breifast_helpers.process_lot_spectron(spectron_run, cube, planes, [[5.0] * len(SLICES)] * len(groups),
                                                     num_threads=4)
-    return cube, groups, results
+    spectron_run.finish()
+    return cube, groups, maxima, results
 
 
 def assert_close(cpu, gpu, what):
@@ -108,8 +112,8 @@ def assert_close(cpu, gpu, what):
 @pytest.mark.parametrize("estimator", ["rms", "mad"])
 @pytest.mark.parametrize("case", CASES)
 def test_gpu_lot_matches_cpu(case, estimator):
-    cpu_cube, cpu_groups, cpu = run(case, estimator, use_gpu=False)
-    gpu_cube, gpu_groups, gpu = run(case, estimator, use_gpu=True)
+    cpu_cube, cpu_groups, cpu_maxima, cpu = run(case, estimator, use_gpu=False)
+    gpu_cube, gpu_groups, gpu_maxima, gpu = run(case, estimator, use_gpu=True)
     if case != "skip_detection":
         assert sum(len(r["detections"]["x"]) for r in cpu) > 0, "the case must produce detections"
 
@@ -122,6 +126,8 @@ def test_gpu_lot_matches_cpu(case, estimator):
         assert_close(a["pb_ivar"], b["pb_ivar"], f"group {g} pb_ivar")
         if a["accumulators"] is not None:
             assert_close(a["accumulators"], b["accumulators"], f"group {g} accumulators")
+    if cpu_maxima is not None:
+        assert_close(cpu_maxima, gpu_maxima, "maxima")
 
 
 @pytest.mark.skipif(not PATHS, reason=f"no reference planes under {REFERENCE_DIR}")

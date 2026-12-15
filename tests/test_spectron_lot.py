@@ -3,7 +3,7 @@
 procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; process_lot_spectron runs all its
 (interval, Stokes) planes in parallel on the C++ side. Each plane must come out exactly as a process_plane_spectron
 call on the same plane, the cube must be changed in place the same way, and the shared accumulators must hold the same
-sums (to rounding: the planes fold into them in another order).
+sums (to rounding: the planes add into them in another order) once the run's finish has copied them back.
 """
 import numpy as np
 import pytest
@@ -50,26 +50,28 @@ def make_accumulators():
         d["spvar_counts"] = np.zeros((NY, NX), np.int64)
         d["pb_var_sum"] = np.zeros((NFREQ, NY, NX))
         d["pb_var_counts"] = np.zeros(NFREQ, np.int64)
-        d.update(shared_max)                                             # the same arrays in every slot's dict
         per_stokes.append(d)
     pb_ivar = [np.zeros((NFREQ, NY, NX)) for _ in range(N_STOKES)]
     return per_stokes, pb_ivar, shared_max
 
 
-def run_plane_by_plane(cfg, cube, groups, planes, accumulators, pb_ivar):
-    run = make_run(cfg, groups, pb_ivar, accumulators)
+def run_plane_by_plane(cfg, cube, groups, planes, accumulators, pb_ivar, maxima):
+    run = make_run(cfg, groups, pb_ivar, accumulators, maxima)
     results = []
     for p in planes:
         results.append(breifast_helpers.process_plane_spectron(
             run, cube[:, :, p["time_index"]], p["group"], p["stokes_index"], None, p["nonzero_gate"], p["weights"],
             p["bmaj"], p["bmin"], p["bpa"], [5.0] * len(SLICES)))
+    run.finish()
     return results
 
 
-def run_lot(cfg, cube, groups, planes, accumulators, pb_ivar):
-    run = make_run(cfg, groups, pb_ivar, accumulators)
-    return breifast_helpers.process_lot_spectron(run, cube, planes, [[5.0] * len(SLICES)] * len(groups),
-                                                 num_threads=4)
+def run_lot(cfg, cube, groups, planes, accumulators, pb_ivar, maxima):
+    run = make_run(cfg, groups, pb_ivar, accumulators, maxima)
+    results = breifast_helpers.process_lot_spectron(run, cube, planes, [[5.0] * len(SLICES)] * len(groups),
+                                                    num_threads=4)
+    run.finish()
+    return results
 
 
 @pytest.mark.parametrize("layout", ["contiguous", "transposed"])
@@ -78,7 +80,7 @@ def test_lot_matches_plane_by_plane(layout):
 
     ref_cube = cube.copy()
     ref_acc, ref_pb_ivar, ref_max = make_accumulators()
-    ref = run_plane_by_plane(make_config("rms"), ref_cube, groups, planes, ref_acc, ref_pb_ivar)
+    ref = run_plane_by_plane(make_config("rms"), ref_cube, groups, planes, ref_acc, ref_pb_ivar, ref_max)
     assert sum(len(r["detections"]["x"]) for r in ref) > 0, "the test field must produce detections"
     assert all(ref_acc[s]["spvar_sum"].any() and ref_pb_ivar[s].any() for s in range(N_STOKES)), \
         "every slot's accumulators must receive something"
@@ -92,7 +94,7 @@ def test_lot_matches_plane_by_plane(layout):
         for images in lot_groups:
             images["snr_cutoff"] = np.broadcast_to(images["snr_cutoff"][:1], images["snr_cutoff"].shape)
     lot_acc, lot_pb_ivar, lot_max = make_accumulators()
-    res = run_lot(make_config("rms"), lot_cube, lot_groups, planes, lot_acc, lot_pb_ivar)
+    res = run_lot(make_config("rms"), lot_cube, lot_groups, planes, lot_acc, lot_pb_ivar, lot_max)
 
     assert len(res) == len(planes)
     for i, (a, b) in enumerate(zip(ref, res)):
@@ -108,3 +110,15 @@ def test_lot_matches_plane_by_plane(layout):
         np.testing.assert_allclose(lot_pb_ivar[s], ref_pb_ivar[s], rtol=1e-12, atol=0, err_msg="pb_ivar")
     for name in ("spvar_max", "spkurt_max"):
         np.testing.assert_array_equal(lot_max[name], ref_max[name], err_msg=name)
+
+
+def test_accumulators_reach_the_caller_at_finish():
+    """The planes add into the run's copies; the caller's arrays change only when finish copies them back."""
+    cube, groups, planes = make_lot()
+    acc, pb_ivar, maxima = make_accumulators()
+    run = make_run(make_config("rms"), groups, pb_ivar, acc, maxima)
+    breifast_helpers.process_lot_spectron(run, cube, planes, [[5.0] * len(SLICES)] * len(groups), num_threads=4)
+    caller_arrays = [*pb_ivar, *maxima.values(), *(a for d in acc for a in d.values())]
+    assert not any(a.any() for a in caller_arrays)
+    run.finish()
+    assert all(a.any() for a in caller_arrays)

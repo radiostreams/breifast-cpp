@@ -63,15 +63,18 @@ def make_inputs(seed=1):
     return cube, images
 
 
-def make_run(cfg, groups, pb_ivar=None, accumulators=None, chanwidth=np.ones(NFREQ, np.float32), use_gpu=False):
-    """A run with one group per dict of images in `groups`; the first dict's baseline_flux is the run's."""
+def make_run(cfg, groups, pb_ivar=None, accumulators=None, maxima=None, chanwidth=np.ones(NFREQ, np.float32),
+             use_gpu=False):
+    """A run with one group per dict of images in `groups`; the first dict's baseline_flux is the run's. `maxima` is a
+    dict with spvar_max and spkurt_max, or None."""
     group_dicts = []
     for s, images in enumerate(groups):
         d = {k: v for k, v in images.items() if k != "baseline_flux"}
         d["pb_ivar"] = None if pb_ivar is None else pb_ivar[s]
         d["accumulators"] = None if accumulators is None else accumulators[s]
         group_dicts.append(d)
-    return breifast_helpers.SpectronRun(cfg, group_dicts, chanwidth, groups[0]["baseline_flux"], use_gpu=use_gpu)
+    return breifast_helpers.SpectronRun(cfg, group_dicts, chanwidth, groups[0]["baseline_flux"], use_gpu=use_gpu,
+                                        **(maxima or {}))
 
 
 def run_plane(run, cube):
