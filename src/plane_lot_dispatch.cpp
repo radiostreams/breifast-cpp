@@ -900,10 +900,6 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
 {
   std::vector<SpectronPlaneResult> results(lot.planes.size());
   errors.assign(lot.planes.size(), nullptr);
-  // one lock per chunk of the pixels of the accumulators
-  constexpr size_t n_chunks = 256;
-  std::vector<std::mutex> pb_ivar_locks(n_chunks);
-  std::vector<std::mutex> accumulate_locks(n_chunks);
 
   const auto process_one = [&](size_t index)
   {
@@ -914,14 +910,6 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
     in.bmaj = std::move(plane.bmaj);
     in.bmin = std::move(plane.bmin);
     in.bpa = std::move(plane.bpa);
-    if (in.pb_ivar)
-    {
-      in.pb_ivar_locks = pb_ivar_locks;
-    }
-    if (in.accumulate)
-    {
-      in.accumulate->locks = accumulate_locks;
-    }
     in.cube = plane.cube;
     in.cube_band_stride = plane.cube_band_stride;
     in.cube_u = plane.cube_u;

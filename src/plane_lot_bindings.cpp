@@ -5,7 +5,6 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -27,9 +26,6 @@ namespace py = pybind11;
 
 namespace
 {
-std::mutex pb_ivar_mutex;
-std::mutex accumulate_mutex;
-
 template <typename T> bool is_dtype(const py::array &a)
 {
   return a.dtype().equal(py::dtype::of<T>());
@@ -366,10 +362,10 @@ py::array checked_sum(const py::object &o, py::ssize_t lead, py::ssize_t ny, py:
 /**
  * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
  *
- * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam), slice_threshold and the two locks to the
- * caller. pb_ivar and the accumulators are copied too; the group keeps where they came from, for finish.
+ * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam) and slice_threshold to the caller. pb_ivar and
+ * the accumulators are copied too; the group keeps where they came from, for finish.
  *
- * \param run            [in,out] the run: its settings, and the maxima the group points into
+ * \param run            [in,out] the run: its settings, and the maxima and locks the group points to
  * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
  *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
  *                       accumulators (the names of SpectronPlaneInputs::Accumulators, which defines them)
@@ -420,6 +416,7 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
     group.caller_pb_ivar = static_cast<double *>(pb_ivar_array.mutable_data());
     group.pb_ivar = HostVector<double>(group.caller_pb_ivar, group.caller_pb_ivar + pb_ivar_array.size());
     in.pb_ivar = group.pb_ivar.data();
+    in.pb_ivar_locks = run.pb_ivar_locks;
   }
 
   const py::object accumulators = get(d, "accumulators");
@@ -495,6 +492,7 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
     sums.spvar_max = run.spvar_max.data();
     sums.spkurt_max = run.spkurt_max.data();
     sums.nslots = static_cast<std::int32_t>(run.spvar_max.size() / static_cast<size_t>(ny * nx));
+    sums.locks = run.sum_locks;
   }
 
   return group;
@@ -661,11 +659,6 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
   const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
   SpectronPlaneInputs in = run.groups[group].inputs;
   in.slice_threshold = checked_thresholds(config, std::move(slice_threshold));
-  // a single chunk: each accumulator is added to under one lock
-  if (in.pb_ivar)
-    in.pb_ivar_locks = {&pb_ivar_mutex, 1};
-  if (in.accumulate)
-    in.accumulate->locks = {&accumulate_mutex, 1};
   auto *base = static_cast<char *>(cube.mutable_data());
   char *slot = base + stokes_index * cube.strides(0);
   char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<std::int32_t>() * cube.strides(0);

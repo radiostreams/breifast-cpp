@@ -245,6 +245,12 @@ struct SpectronRun
   std::vector<SpectronGroup> groups;
   bool use_gpu = false;
 
+  static constexpr std::size_t lock_chunks = 256; ///< chunks of the pixels the planes add into, each with its lock
+  /// one lock per chunk of the pixels of every group's pb_ivar
+  std::vector<std::mutex> pb_ivar_locks = std::vector<std::mutex>(lock_chunks);
+  /// one lock per chunk of the pixels of every group's accumulators and of the maxima, which every group shares
+  std::vector<std::mutex> sum_locks = std::vector<std::mutex>(lock_chunks);
+
   SpectronRun() = default;
   SpectronRun(const SpectronRun &) = delete;
   SpectronRun &operator=(const SpectronRun &) = delete;
@@ -504,7 +510,7 @@ struct SpectronLotPlane
  * procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; with the windowed tail
  * calibration on, a lot never straddles a calibration window, so the thresholds stay the same for all its planes. A
  * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: run_spectron_lot fills
- * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane, and the two locks itself.
+ * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane.
  */
 struct SpectronLot
 {
