@@ -8,7 +8,8 @@ sums (to rounding: the planes fold into them in another order).
 import numpy as np
 import pytest
 
-from test_spectron_layout import NFREQ, NX, NY, SLICES, assert_same, make_config, make_inputs, transposed_memory
+from test_spectron_layout import (NFREQ, NX, NY, SLICES, assert_same, make_config, make_inputs, make_run,
+                                  transposed_memory)
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
@@ -56,27 +57,19 @@ def make_accumulators():
 
 
 def run_plane_by_plane(cfg, cube, groups, planes, accumulators, pb_ivar):
+    run = make_run(cfg, groups, pb_ivar, accumulators)
     results = []
     for p in planes:
-        images = groups[p["group"]]
         results.append(breifast_helpers.process_plane_spectron(
-            cfg, cube[:, :, p["time_index"]], p["stokes_index"], None, p["nonzero_gate"], p["weights"],
-            np.ones(NFREQ, np.float32), images["accept_mask"], images["mean_image"], images["snr_cutoff"],
-            images["flux_cutoff"], images["selfnoise_offset"], images["dde_noise"], images["nm_noise"], None,
-            images["noise_scale_sqrt"], images["selfnoise"], groups[0]["baseline_flux"], p["bmaj"], p["bmin"],
-            p["bpa"], [5.0] * len(SLICES), pb_ivar[p["group"]], accumulators[p["group"]]))
+            run, cube[:, :, p["time_index"]], p["group"], p["stokes_index"], None, p["nonzero_gate"], p["weights"],
+            p["bmaj"], p["bmin"], p["bpa"], [5.0] * len(SLICES)))
     return results
 
 
 def run_lot(cfg, cube, groups, planes, accumulators, pb_ivar):
-    group_dicts = []
-    for s, images in enumerate(groups):
-        d = {k: v for k, v in images.items() if k != "baseline_flux"}
-        d.update(nm_noise_band=None, slice_threshold=[5.0] * len(SLICES), pb_ivar=pb_ivar[s],
-                 accumulators=accumulators[s])
-        group_dicts.append(d)
-    return breifast_helpers.process_lot_spectron(cfg, cube, planes, group_dicts, np.ones(NFREQ, np.float32),
-                                                 groups[0]["baseline_flux"], num_threads=4)
+    run = make_run(cfg, groups, pb_ivar, accumulators)
+    return breifast_helpers.process_lot_spectron(run, cube, planes, [[5.0] * len(SLICES)] * len(groups),
+                                                 num_threads=4)
 
 
 @pytest.mark.parametrize("layout", ["contiguous", "transposed"])
@@ -91,10 +84,15 @@ def test_lot_matches_plane_by_plane(layout):
         "every slot's accumulators must receive something"
 
     lot_cube = cube.copy() if layout == "contiguous" else transposed_memory(cube)
+    lot_groups = groups
     if layout == "transposed":
         assert not lot_cube[0, 0, 0].flags.c_contiguous
+        # the group images too, as procres' (l, m) stores read as (m, l), and a band axis of stride 0
+        lot_groups = [{k: transposed_memory(v) for k, v in images.items()} for images in groups]
+        for images in lot_groups:
+            images["snr_cutoff"] = np.broadcast_to(images["snr_cutoff"][:1], images["snr_cutoff"].shape)
     lot_acc, lot_pb_ivar, lot_max = make_accumulators()
-    res = run_lot(make_config("rms"), lot_cube, groups, planes, lot_acc, lot_pb_ivar)
+    res = run_lot(make_config("rms"), lot_cube, lot_groups, planes, lot_acc, lot_pb_ivar)
 
     assert len(res) == len(planes)
     for i, (a, b) in enumerate(zip(ref, res)):

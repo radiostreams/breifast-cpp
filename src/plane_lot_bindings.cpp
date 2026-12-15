@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -24,24 +25,6 @@ namespace breifast
 {
 namespace py = pybind11;
 
-/**
- * \brief C-contiguous copies of per-run input images that came with planes in another memory order.
- *
- * The current forward-difference and convolution stores keep (l, m) last; procres reads them by name as (m, l), which
- * gives a transposed view. Keyed by buffer address, shape and strides; each entry holds a reference to its source
- * array, so the address cannot be reused by another array while the run lasts.
- */
-struct InputCache
-{
-  struct Entry
-  {
-    py::object source;
-    std::vector<char> data;
-  };
-  std::mutex lock;
-  std::map<std::string, std::shared_ptr<Entry>> entries;
-};
-
 namespace
 {
 std::mutex pb_ivar_mutex;
@@ -54,7 +37,7 @@ template <typename T> bool is_dtype(const py::array &a)
 
 std::string where(const char *name)
 {
-  return std::string("process_plane_spectron: ") + name;
+  return std::string("spectron: ") + name;
 }
 
 /**
@@ -142,73 +125,56 @@ void check_config(const SpectronConfig &config)
 }
 
 /**
- * \brief The C-contiguous data of a per-run (nb, ny, nx) or (ny, nx) image.
+ * \brief Copies a per-run (ny, nx) image into `out` as a C-contiguous plane.
  *
- * Its own buffer when its planes are C-contiguous, else a copy made once per run and kept on the config.
- *
- * \param config       the run's settings, which hold the copies
- * \param a            the image
- * \param band_stride  [out] stride between bands in elements; 0 for a single or broadcast band
- * \return the C-contiguous data
+ * \return the copy's data, or nullptr for None
  */
-template <typename T> const T *run_image(const SpectronConfig &config, const py::array &a, std::ptrdiff_t &band_stride)
-{
-  const py::ssize_t nd = a.ndim();
-  const py::ssize_t nb = nd == 3 ? a.shape(0) : 1;
-  const bool broadcast = nd == 3 && (nb == 1 || a.strides(0) == 0);
-  if (contiguous_planes(a))
-  {
-    band_stride = broadcast || nd == 2 ? 0 : a.strides(0) / a.itemsize();
-    return static_cast<const T *>(a.data());
-  }
-  std::string key = std::to_string(reinterpret_cast<uintptr_t>(a.data())) + ":" + std::string(1, a.dtype().kind()) + std::to_string(a.itemsize());
-  for (py::ssize_t i = 0; i < nd; ++i)
-    key += ":" + std::to_string(a.shape(i)) + "/" + std::to_string(a.strides(i));
-  if (!config.input_cache)
-    config.input_cache = std::make_shared<InputCache>();
-  auto &cache = *config.input_cache;
-  std::lock_guard<std::mutex> guard(cache.lock);
-  auto &entry = cache.entries[key];
-  const py::ssize_t ny = a.shape(nd - 2);
-  const py::ssize_t nx = a.shape(nd - 1);
-  const py::ssize_t ncopy = broadcast ? 1 : nb;
-  if (!entry)
-  {
-    entry = std::make_shared<InputCache::Entry>();
-    entry->source = a;
-    entry->data.resize(static_cast<size_t>(ncopy) * ny * nx * sizeof(T));
-    gather_planes<T>(static_cast<const char *>(a.data()), ncopy, nd == 3 ? a.strides(0) : 0, a.strides(nd - 2),
-                     a.strides(nd - 1), ny, nx, reinterpret_cast<T *>(entry->data.data()));
-  }
-  band_stride = ncopy > 1 ? ny * nx : 0;
-  return reinterpret_cast<const T *>(entry->data.data());
-}
-
 template <typename T>
-const T *plane2(const SpectronConfig &config, const py::object &o, py::ssize_t ny, py::ssize_t nx, const char *name)
+const T *copy_plane(const py::object &o, HostVector<T> &out, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   if (o.is_none())
+  {
     return nullptr;
+  }
   py::array a = o;
   if (a.ndim() != 2 || !is_dtype<T>(a))
+  {
     throw std::invalid_argument(where(name) + ": expected a 2D array of the right dtype");
+  }
   check_shape(a, ny, nx, name);
-  std::ptrdiff_t unused;
-  return run_image<T>(config, a, unused);
+  out.resize(static_cast<size_t>(ny * nx));
+  gather_planes<T>(static_cast<const char *>(a.data()), 1, 0, a.strides(0), a.strides(1), ny, nx, out.data());
+  return out.data();
 }
 
+/**
+ * \brief Copies a per-run (nfreq, ny, nx) image into `out` as C-contiguous planes.
+ *
+ * An image with one band, or with a band axis of stride 0, is copied as one plane that every band reads.
+ *
+ * \return the copy, or an empty BandArray for None
+ */
 template <typename T>
-BandArray<T> band3(const SpectronConfig &config, const py::object &o, py::ssize_t nfreq, py::ssize_t ny, py::ssize_t nx,
-                   const char *name)
+BandArray<T> copy_bands(const py::object &o, HostVector<T> &out, py::ssize_t nfreq, py::ssize_t ny, py::ssize_t nx,
+                        const char *name)
 {
   BandArray<T> b;
   if (o.is_none())
+  {
     return b;
+  }
   py::array a = o;
   if (a.ndim() != 3 || !is_dtype<T>(a) || (a.shape(0) != nfreq && a.shape(0) != 1))
+  {
     throw std::invalid_argument(where(name) + ": expected a (nfreq, ny, nx) array of the right dtype");
+  }
   check_shape(a, ny, nx, name);
-  b.data = run_image<T>(config, a, b.band_stride);
+  const py::ssize_t nb = a.shape(0) == 1 || a.strides(0) == 0 ? 1 : nfreq;
+  out.resize(static_cast<size_t>(nb * ny * nx));
+  gather_planes<T>(static_cast<const char *>(a.data()), nb, a.strides(0), a.strides(1), a.strides(2), ny, nx,
+                   out.data());
+  b.data = out.data();
+  b.band_stride = nb == 1 ? 0 : ny * nx;
   return b;
 }
 
@@ -341,59 +307,94 @@ py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
 }
 
 /**
- * \brief The inputs every plane of a Stokes slot shares, checked and viewed without copies.
- *
- * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam) and the two locks to the caller.
+ * \brief `d[key]`, or None when the dict has no such key.
  */
-SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanwidth, py::object accept_mask,
-                                  py::object mean_image, py::object snr_cutoff, py::object flux_cutoff,
-                                  py::object selfnoise_offset, py::object dde_noise, py::object nm_noise,
-                                  py::object nm_noise_band, py::object noise_scale_sqrt, py::object selfnoise,
-                                  py::object baseline_flux, std::vector<double> slice_threshold, py::object pb_ivar,
-                                  py::object accumulators)
+py::object get(const py::dict &d, const char *key)
 {
+  return d.contains(key) ? py::object(d[key]) : py::object(py::none());
+}
+
+/**
+ * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
+ *
+ * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam), slice_threshold and the two locks to the
+ * caller. pb_ivar and the accumulators stay the caller's arrays: the planes add into them.
+ *
+ * \param config         the run's settings
+ * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
+ *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
+ *                       accumulators
+ * \param chanwidth      the run's nfreq channel widths
+ * \param baseline_flux  the run's copy of the baseline image, or nullptr
+ * \return the group
+ */
+SpectronGroup make_group(const SpectronConfig &config, const py::dict &d, const std::vector<float> &chanwidth,
+                         const float *baseline_flux)
+{
+  static const std::vector<std::string> keys = {
+      "accept_mask", "mean_image", "nm_noise_band", "snr_cutoff", "flux_cutoff", "selfnoise_offset",
+      "dde_noise",   "nm_noise",   "noise_scale_sqrt", "selfnoise", "pb_ivar", "accumulators"};
+  for (const auto &item : d)
+  {
+    const auto key = item.first.cast<std::string>();
+    if (std::find(keys.begin(), keys.end(), key) == keys.end())
+    {
+      throw std::invalid_argument(where("groups") + ": unknown key " + key);
+    }
+  }
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
-  if (slice_threshold.size() != config.band_slices.size())
-    throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
-  SpectronPlaneInputs in;
-  in.chanwidth = required_vec1<float>(chanwidth, nfreq, "chanwidth");
-  in.accept_mask = band3<uint8_t>(config, py::array(accept_mask).view("uint8"), nfreq, ny, nx, "accept_mask");
-  in.mean_image = band3<float>(config, mean_image, nfreq, ny, nx, "mean_image");
+  SpectronGroup group;
+  SpectronPlaneInputs &in = group.inputs;
+  in.chanwidth = chanwidth;
+  in.accept_mask = copy_bands<uint8_t>(py::array(get(d, "accept_mask")).view("uint8"), group.accept_mask, nfreq, ny,
+                                       nx, "accept_mask");
+  in.mean_image = copy_bands<float>(get(d, "mean_image"), group.mean_image, nfreq, ny, nx, "mean_image");
   if (config.subtract_mean && !in.mean_image)
+  {
     throw std::invalid_argument(where("mean_image") + ": needed with subtract_mean");
-  in.snr_cutoff = band3<float>(config, snr_cutoff, nfreq, ny, nx, "snr_cutoff");
-  in.flux_cutoff = band3<float>(config, flux_cutoff, nfreq, ny, nx, "flux_cutoff");
-  in.selfnoise_offset = plane2<float>(config, selfnoise_offset, ny, nx, "selfnoise_offset");
-  in.dde_noise = plane2<float>(config, dde_noise, ny, nx, "dde_noise");
-  in.nm_noise = plane2<float>(config, nm_noise, ny, nx, "nm_noise");
-  in.selfnoise = plane2<float>(config, selfnoise, ny, nx, "selfnoise");
+  }
+  in.snr_cutoff = copy_bands<float>(get(d, "snr_cutoff"), group.snr_cutoff, nfreq, ny, nx, "snr_cutoff");
+  in.flux_cutoff = copy_bands<float>(get(d, "flux_cutoff"), group.flux_cutoff, nfreq, ny, nx, "flux_cutoff");
+  in.selfnoise_offset =
+      copy_plane<float>(get(d, "selfnoise_offset"), group.selfnoise_offset, ny, nx, "selfnoise_offset");
+  in.dde_noise = copy_plane<float>(get(d, "dde_noise"), group.dde_noise, ny, nx, "dde_noise");
+  in.nm_noise = copy_plane<float>(get(d, "nm_noise"), group.nm_noise, ny, nx, "nm_noise");
+  in.selfnoise = copy_plane<float>(get(d, "selfnoise"), group.selfnoise, ny, nx, "selfnoise");
   if (!in.selfnoise_offset || !in.dde_noise || !in.nm_noise || !in.selfnoise)
+  {
     throw std::invalid_argument(where("noise terms") + ": selfnoise_offset, dde_noise, nm_noise and selfnoise are required");
-  in.nm_noise_band = band3<float>(config, nm_noise_band, nfreq, ny, nx, "nm_noise_band");
-  in.noise_scale_sqrt = plane2<float>(config, noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
-  in.baseline_flux = plane2<float>(config, baseline_flux, ny, nx, "baseline_flux");
-  in.slice_threshold = std::move(slice_threshold);
+  }
+  in.nm_noise_band = copy_bands<float>(get(d, "nm_noise_band"), group.nm_noise_band, nfreq, ny, nx, "nm_noise_band");
+  in.noise_scale_sqrt =
+      copy_plane<float>(get(d, "noise_scale_sqrt"), group.noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
+  in.baseline_flux = baseline_flux;
+  const py::object pb_ivar = get(d, "pb_ivar");
   if (!pb_ivar.is_none())
   {
     py::array a = pb_ivar;
     if (!is_dtype<double>(a) || a.ndim() != 3 || a.shape(0) != nfreq || !a.writeable() || a.strides(0) != ny * nx * 8)
+    {
       throw std::invalid_argument(where("pb_ivar") + ": expected a writeable contiguous float64 (nfreq, ny, nx)");
+    }
     check_planes(a, ny, nx, "pb_ivar");
     in.pb_ivar = static_cast<double *>(a.mutable_data());
   }
 
+  const py::object accumulators = get(d, "accumulators");
   if (!accumulators.is_none())
   {
     // procres' variance accumulators, as a dict of the arrays process_plane_result folds into
-    const py::dict d = accumulators;
+    const py::dict acc = accumulators;
     const auto f64 = [&](const char *key, py::ssize_t lead) -> py::array
     {
-      py::array a = d[key];
+      py::array a = acc[key];
       if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
           a.strides(0) != (lead ? ny * nx : nx) * 8)
+      {
         throw std::invalid_argument(where(key) + ": expected a writeable contiguous float64 array");
+      }
       check_planes(a, ny, nx, key);
       return a;
     };
@@ -403,22 +404,75 @@ SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanw
     A.spkurt_sum = static_cast<double *>(f64("spkurt_sum", 0).mutable_data());
     A.spinvvar_sum = static_cast<double *>(f64("spinvvar_sum", 0).mutable_data());
     A.spmodel_sum = static_cast<double *>(f64("spmodel_sum", 0).mutable_data());
-    py::array vmax = d["spvar_max"];
+    py::array vmax = acc["spvar_max"];
     A.nslots = vmax.ndim() == 3 ? static_cast<std::int32_t>(vmax.shape(0)) : 0;
     A.spvar_max = static_cast<double *>(f64("spvar_max", A.nslots).mutable_data());
     A.spkurt_max = static_cast<double *>(f64("spkurt_max", A.nslots).mutable_data());
     A.pb_var_sum = static_cast<double *>(f64("pb_var_sum", nfreq).mutable_data());
-    py::array cnt = d["spvar_counts"], pbc = d["pb_var_counts"];
+    py::array cnt = acc["spvar_counts"];
+    py::array pbc = acc["pb_var_counts"];
     if (!is_dtype<int64_t>(cnt) || cnt.ndim() != 2 || !cnt.writeable() || !is_dtype<int64_t>(pbc) ||
         pbc.ndim() != 1 || pbc.shape(0) != nfreq || !pbc.writeable() || pbc.strides(0) != 8)
+    {
       throw std::invalid_argument(where("counts") + ": expected writeable int64 spvar_counts (ny, nx), pb_var_counts (nfreq)");
+    }
     check_planes(cnt, ny, nx, "spvar_counts");
     A.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
     A.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
     in.accumulate = A;
   }
 
-  return in;
+  return group;
+}
+
+/**
+ * \brief Checks that `slice_threshold` has one threshold per band slice.
+ *
+ * \param config           the run's settings
+ * \param slice_threshold  the thresholds
+ * \return `slice_threshold`
+ */
+std::vector<double> checked_thresholds(const SpectronConfig &config, std::vector<double> slice_threshold)
+{
+  if (slice_threshold.size() != config.band_slices.size())
+  {
+    throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
+  }
+  return slice_threshold;
+}
+
+/**
+ * \brief Builds a run: checks its settings and copies the baseline image and every group's arrays into memory the run
+ *        owns.
+ *
+ * \param config         the run's settings, copied
+ * \param groups         one dict per Stokes slot, as make_group takes; pb_ivar and the accumulators stay the caller's
+ *                       arrays, which the planes add into
+ * \param chanwidth      nfreq channel widths
+ * \param baseline_flux  (ny, nx) float32 baseline image, or None
+ * \param use_gpu        run the planes on the GPU instead of the CPU
+ * \return the run
+ */
+std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::list &groups, py::object chanwidth,
+                                      py::object baseline_flux, bool use_gpu)
+{
+  check_config(config);
+#ifndef BREIFAST_HAVE_GPU
+  if (use_gpu)
+  {
+    throw std::runtime_error("breifast_helpers built without GPU support");
+  }
+#endif
+  auto run = std::make_unique<SpectronRun>();
+  run->config = config;
+  run->use_gpu = use_gpu;
+  const std::vector<float> widths = required_vec1<float>(chanwidth, config.nfreq, "chanwidth");
+  const float *baseline = copy_plane<float>(baseline_flux, run->baseline_flux, config.ny, config.nx, "baseline_flux");
+  for (const auto &item : groups)
+  {
+    run->groups.push_back(make_group(config, py::reinterpret_borrow<py::dict>(item), widths, baseline));
+  }
+  return run;
 }
 
 /**
@@ -438,20 +492,31 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
   }
 }
 
-py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, std::int32_t stokes_index,
-                                py::object u_index, py::object nonzero_gate, py::object weights, py::object chanwidth,
-                                py::object accept_mask, py::object mean_image, py::object snr_cutoff,
-                                py::object flux_cutoff, py::object selfnoise_offset, py::object dde_noise,
-                                py::object nm_noise, py::object nm_noise_band, py::object noise_scale_sqrt,
-                                py::object selfnoise, py::object baseline_flux, py::object bmaj, py::object bmin,
-                                py::object bpa, std::vector<double> slice_threshold, py::object pb_ivar,
-                                py::object accumulators, bool use_gpu)
+/**
+ * \brief spectron's process_plane for one (interval, Stokes) plane.
+ *
+ * \param run              the run
+ * \param cube             writeable float32 (stokes, nfreq, ny, nx) array, modified in place as procres does
+ * \param group            the run's group of the plane's Stokes slot
+ * \param stokes_index     the plane's slot in `cube`
+ * \param u_index          U's slot in `cube` for P, else None
+ * \param nonzero_gate     nfreq flags of the channels with data
+ * \param weights          nfreq channel weights
+ * \param bmaj             nfreq beam major axes, or None without a per-plane beam
+ * \param bmin             nfreq beam minor axes, or None
+ * \param bpa              nfreq beam position angles, or None
+ * \param slice_threshold  one detection threshold per band slice
+ * \return the dict cpp_kernel.py reads
+ */
+py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::size_t group, std::int32_t stokes_index,
+                                py::object u_index, py::object nonzero_gate, py::object weights, py::object bmaj,
+                                py::object bmin, py::object bpa, std::vector<double> slice_threshold)
 {
-  check_config(config);
-#ifndef BREIFAST_HAVE_GPU
-  if (use_gpu)
-    throw std::runtime_error("breifast_helpers built without GPU support");
-#endif
+  const SpectronConfig &config = run.config;
+  if (group >= run.groups.size())
+  {
+    throw std::invalid_argument(where("group") + ": outside the run's groups");
+  }
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
@@ -464,10 +529,9 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
   // buffers for the plane, and the slot the kernel changes is written back after it; on the GPU always, as the
   // buffers are page-locked and the GPU copies from them at full speed
-  const bool copy_cube = use_gpu || !contiguous_planes(cube);
-  SpectronPlaneInputs in = shared_inputs(config, chanwidth, accept_mask, mean_image, snr_cutoff, flux_cutoff,
-                                         selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt,
-                                         selfnoise, baseline_flux, std::move(slice_threshold), pb_ivar, accumulators);
+  const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
+  SpectronPlaneInputs in = run.groups[group].inputs;
+  in.slice_threshold = checked_thresholds(config, std::move(slice_threshold));
   // a single chunk: each accumulator is added to under one lock
   if (in.pb_ivar)
     in.pb_ivar_locks = {&pb_ivar_mutex, 1};
@@ -514,10 +578,14 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
       }
     }
 #ifdef BREIFAST_HAVE_GPU
-    if (use_gpu)
+    if (run.use_gpu)
+    {
       out = gpu::run_spectron_plane_gpu(config, in);
+    }
     else
+    {
       process_spectron_plane(config, in, out);
+    }
 #else
     process_spectron_plane(config, in, out);
 #endif
@@ -529,38 +597,20 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
 }
 
 /**
- * \brief `d[key]`, or None when the dict has no such key.
- */
-py::object get(const py::dict &d, const char *key)
-{
-  return d.contains(key) ? py::object(d[key]) : py::object(py::none());
-}
-
-/**
  * \brief run_spectron_lot for one lot: every (interval, Stokes) plane of `cube`, in parallel, GIL released.
  *
- * \param config         the run's settings
- * \param cube           writeable float32 (polarization, nfreq, time, ny, nx) lot, modified in place as procres does
- * \param planes         one dict per plane: time_index, stokes_index, u_index (None but for P), nonzero_gate, weights,
- *                       bmaj, bmin, bpa (None without a per-plane beam), group
- * \param groups         one dict per Stokes slot with process_plane_spectron's shared arguments: accept_mask,
- *                       mean_image, snr_cutoff, flux_cutoff, selfnoise_offset, dde_noise, nm_noise, nm_noise_band,
- *                       noise_scale_sqrt, selfnoise, slice_threshold, pb_ivar, accumulators
- * \param chanwidth      nfreq channel widths
- * \param baseline_flux  (ny, nx) float32 baseline image, or None
- * \param num_threads    total number of threads; `<= 0` uses every core
- * \param use_gpu        run on the GPU instead of the CPU
+ * \param run              the run
+ * \param cube             writeable float32 (polarization, nfreq, time, ny, nx) lot, modified in place as procres does
+ * \param planes           one dict per plane: time_index, stokes_index, u_index (None but for P), nonzero_gate,
+ *                         weights, bmaj, bmin, bpa (None without a per-plane beam), group
+ * \param slice_threshold  one list per group of the run, with one detection threshold per band slice
+ * \param num_threads      total number of threads; `<= 0` uses every core
  * \return one dict per plane, as process_plane_spectron returns, or {"error": message} for a plane that failed
  */
-py::list process_lot_spectron(const SpectronConfig &config, py::array cube, const py::list &planes,
-                              const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads,
-                              bool use_gpu)
+py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::list &planes,
+                              std::vector<std::vector<double>> slice_threshold, int num_threads)
 {
-  check_config(config);
-#ifndef BREIFAST_HAVE_GPU
-  if (use_gpu)
-    throw std::runtime_error("breifast_helpers built without GPU support");
-#endif
+  const SpectronConfig &config = run.config;
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
@@ -568,18 +618,17 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     throw std::invalid_argument(where("cube") +
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
   check_shape(cube, ny, nx, "cube");
-  const bool copy_cube = use_gpu || !contiguous_planes(cube);
+  const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
+  if (slice_threshold.size() != run.groups.size())
+  {
+    throw std::invalid_argument(where("slice_threshold") + ": one list per group");
+  }
 
   SpectronLot lot;
-  for (const auto &item : groups)
+  for (size_t i = 0; i < run.groups.size(); ++i)
   {
-    const py::dict d = py::reinterpret_borrow<py::dict>(item);
-    lot.groups.push_back(shared_inputs(config, chanwidth, get(d, "accept_mask"), get(d, "mean_image"),
-                                       get(d, "snr_cutoff"), get(d, "flux_cutoff"), get(d, "selfnoise_offset"),
-                                       get(d, "dde_noise"), get(d, "nm_noise"), get(d, "nm_noise_band"),
-                                       get(d, "noise_scale_sqrt"), get(d, "selfnoise"), baseline_flux,
-                                       d["slice_threshold"].cast<std::vector<double>>(), get(d, "pb_ivar"),
-                                       get(d, "accumulators")));
+    lot.groups.push_back(run.groups[i].inputs);
+    lot.groups.back().slice_threshold = checked_thresholds(config, std::move(slice_threshold[i]));
   }
 
   // A cube whose (ny, nx) planes are not C-contiguous ((l, m) stores read as (m, l)) is run on a C-contiguous copy of
@@ -671,10 +720,14 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
                                                  copy.data() + i * slot_size);
                         });
 #ifdef BREIFAST_HAVE_GPU
-    if (use_gpu)
+    if (run.use_gpu)
+    {
       results = gpu::run_spectron_lot_gpu(config, lot, errors);
+    }
     else
+    {
       results = run_spectron_lot(config, lot, num_threads, errors);
+    }
 #else
     results = run_spectron_lot(config, lot, num_threads, errors);
 #endif
@@ -716,7 +769,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
 }
 
 /**
- * \brief Registers the spectron bindings (SpectronConfig, process_plane_spectron, process_lot_spectron,
+ * \brief Registers the spectron bindings (SpectronConfig, SpectronRun, process_plane_spectron, process_lot_spectron,
  *        max_to_std_ratio) on `m`.
  *
  * \param m  the extension module to add them to
@@ -777,20 +830,21 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("dip_flux", &SpectronConfig::dip_flux)
       .def_readwrite("dipole_radius", &SpectronConfig::dipole_radius);
 
-  m.def("process_plane_spectron", &process_plane_spectron, py::arg("config"), py::arg("cube"),
-        py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"),
-        py::arg("chanwidth"), py::arg("accept_mask"), py::arg("mean_image"), py::arg("snr_cutoff"),
-        py::arg("flux_cutoff"), py::arg("selfnoise_offset"), py::arg("dde_noise"), py::arg("nm_noise"),
-        py::arg("nm_noise_band"), py::arg("noise_scale_sqrt"), py::arg("selfnoise"), py::arg("baseline_flux"),
-        py::arg("bmaj"), py::arg("bmin"), py::arg("bpa"), py::arg("slice_threshold"), py::arg("pb_ivar"),
-        py::arg("accumulators") = py::none(), py::arg("use_gpu") = false,
+  // the run keeps `groups` alive: the planes add into its pb_ivar and accumulator arrays
+  py::class_<SpectronRun>(m, "SpectronRun",
+                          "One run of the spectron path: its settings and a copy of the arrays every plane reads")
+      .def(py::init(&make_run), py::arg("config"), py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"),
+           py::arg("use_gpu") = false, py::keep_alive<1, 3>());
+
+  m.def("process_plane_spectron", &process_plane_spectron, py::arg("run"), py::arg("cube"), py::arg("group"),
+        py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"), py::arg("bmaj"),
+        py::arg("bmin"), py::arg("bpa"), py::arg("slice_threshold"),
         "spectron's process_plane for one (interval, Stokes) plane; modifies `cube` in place as procres does");
-  m.def("process_lot_spectron", &process_lot_spectron, py::arg("config"), py::arg("cube"), py::arg("planes"),
-        py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"), py::arg("num_threads") = 0,
-        py::arg("use_gpu") = false,
+  m.def("process_lot_spectron", &process_lot_spectron, py::arg("run"), py::arg("cube"), py::arg("planes"),
+        py::arg("slice_threshold"), py::arg("num_threads") = 0,
         "spectron's process_plane for every (interval, Stokes) plane of one lot, in parallel; modifies `cube` in place");
   m.def("max_to_std_ratio", [](size_t n) { return plane_lot::detail::max_to_std_ratio(n); });
-  m.attr("SPECTRON_KERNEL_VERSION") = 7;
+  m.attr("SPECTRON_KERNEL_VERSION") = 8;
 }
 } // namespace
 } // namespace breifast

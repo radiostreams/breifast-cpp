@@ -1,8 +1,8 @@
 """process_plane_spectron gives identical results whatever the memory order of its input planes.
 
 The current forward-difference and convolution stores keep (l, m) last; procres reads them by name in (m, l)
-order, so the kernel receives transposed views: same values, other strides. The kernel must accept them and
-produce exactly what it produces from C-contiguous planes.
+order, so the kernel receives transposed views: same values, other strides. The run and the kernel must accept them
+and produce exactly what they produce from C-contiguous planes.
 """
 import numpy as np
 import pytest
@@ -63,14 +63,26 @@ def make_inputs(seed=1):
     return cube, images
 
 
-def run(cfg, cube, images):
+def make_run(cfg, groups, pb_ivar=None, accumulators=None, chanwidth=np.ones(NFREQ, np.float32), use_gpu=False):
+    """A run with one group per dict of images in `groups`; the first dict's baseline_flux is the run's."""
+    group_dicts = []
+    for s, images in enumerate(groups):
+        d = {k: v for k, v in images.items() if k != "baseline_flux"}
+        d["pb_ivar"] = None if pb_ivar is None else pb_ivar[s]
+        d["accumulators"] = None if accumulators is None else accumulators[s]
+        group_dicts.append(d)
+    return breifast_helpers.SpectronRun(cfg, group_dicts, chanwidth, groups[0]["baseline_flux"], use_gpu=use_gpu)
+
+
+def run_plane(run, cube):
     return breifast_helpers.process_plane_spectron(
-        cfg, cube, 0, None, np.ones(NFREQ, bool), np.ones(NFREQ, np.float32), np.ones(NFREQ, np.float32),
-        images["accept_mask"], images["mean_image"], images["snr_cutoff"], images["flux_cutoff"],
-        images["selfnoise_offset"], images["dde_noise"], images["nm_noise"], None, images["noise_scale_sqrt"],
-        images["selfnoise"], images["baseline_flux"],
+        run, cube, 0, 0, None, np.ones(NFREQ, bool), np.ones(NFREQ, np.float32),
         np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32),
-        [5.0] * len(SLICES), None, None)
+        [5.0] * len(SLICES))
+
+
+def run(cfg, cube, images):
+    return run_plane(make_run(cfg, [images]), cube)
 
 
 def assert_same(a, b, what=""):
@@ -99,27 +111,30 @@ def test_transposed_planes_give_identical_results(estimator):
     ref = run(make_config(estimator), ref_cube, images)
     assert len(ref["detections"]["x"]) > 0, "the test field must produce detections"
 
-    cfg = make_config(estimator)                      # one run: its cache is used by both calls below
-    t_images = {k: transposed_memory(v) for k, v in images.items()}
-    for call in range(2):                             # the second call takes the per-run images from the cache
+    t_run = make_run(make_config(estimator), [{k: transposed_memory(v) for k, v in images.items()}])
+    for call in range(2):                             # one run serves every plane
         t_cube = transposed_memory(cube)
         assert not t_cube[0, 0].flags.c_contiguous
-        res = run(cfg, t_cube, t_images)
+        res = run_plane(t_run, t_cube)
         assert_same(ref, res, f"call {call}")
         # the cube is changed in place as with C-contiguous planes (single-band slices replaced by SNR)
         np.testing.assert_array_equal(np.asarray(t_cube), ref_cube)
 
 
+def test_run_keeps_its_own_copies():
+    """The run copies its images when built: changing the caller's arrays afterwards changes nothing."""
+    cube, images = make_inputs()
+    ref_cube = cube.copy()
+    ref = run(make_config("mad"), ref_cube, images)
+    the_run = make_run(make_config("mad"), [images])
+    for v in images.values():
+        v[...] = 0
+    assert_same(ref, run_plane(the_run, cube))
+
+
 def test_outputs_must_be_contiguous():
     """Arrays the kernel writes into (the accumulators) are refused in any other memory order."""
-    cube, images = make_inputs()
-    cfg = make_config("mad")
+    _, images = make_inputs()
     pb = transposed_memory(np.zeros((NFREQ, NY, NX)))
     with pytest.raises(ValueError, match="contiguous"):
-        breifast_helpers.process_plane_spectron(
-            cfg, cube, 0, None, np.ones(NFREQ, bool), np.ones(NFREQ, np.float32), np.ones(NFREQ, np.float32),
-            images["accept_mask"], images["mean_image"], images["snr_cutoff"], images["flux_cutoff"],
-            images["selfnoise_offset"], images["dde_noise"], images["nm_noise"], None, images["noise_scale_sqrt"],
-            images["selfnoise"], images["baseline_flux"],
-            np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32),
-            [5.0] * len(SLICES), pb, None)
+        make_run(make_config("mad"), [images], pb_ivar=[pb])

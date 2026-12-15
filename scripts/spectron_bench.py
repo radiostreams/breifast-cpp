@@ -156,7 +156,7 @@ def main():
     parser.add_argument("--boxsize", type=int, default=400)
     parser.add_argument("--sources", type=int, default=300, help="sources per plane")
     parser.add_argument("--threads", type=int, default=0)
-    parser.add_argument("--gpu", action="store_true", help="run with use_gpu")
+    parser.add_argument("--gpu", action="store_true", help="a GPU run")
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--json", help="write the timings here")
@@ -170,12 +170,17 @@ def main():
     group_dicts = []
     for g, images in enumerate(groups):
         d = dict(images)
-        d.update(slice_threshold=[6.0] * len(slices), pb_ivar=pb_ivar[g], accumulators=accumulators[g])
+        d.update(pb_ivar=pb_ivar[g], accumulators=accumulators[g])
         group_dicts.append(d)
     work = np.empty_like(cube)
     chanwidth = np.ones(args.nfreq, np.float32)
     print(f">> {socket.gethostname()} {platform.machine()}, {len(planes)} planes of {args.nfreq} x {args.ny} x "
           f"{args.nx}, {len(slices)} slices, lot built in {time.perf_counter() - t0:.1f}s", flush=True)
+    t0 = time.perf_counter()
+    spectron_run = breifast_helpers.SpectronRun(make_config(args, slices), group_dicts, chanwidth, baseline_flux,
+                                                use_gpu=args.gpu)
+    slice_threshold = [[6.0] * len(slices)] * n_groups
+    print(f">> run built in {time.perf_counter() - t0:.1f}s", flush=True)
 
     times = []
     detections = None
@@ -183,10 +188,9 @@ def main():
         np.copyto(work, cube)
         reset(accumulators)
         reset(pb_ivar)
-        cfg = make_config(args, slices)
         start = time.perf_counter()
-        results = breifast_helpers.process_lot_spectron(cfg, work, planes, group_dicts, chanwidth, baseline_flux,
-                                                        num_threads=args.threads, use_gpu=args.gpu)
+        results = breifast_helpers.process_lot_spectron(spectron_run, work, planes, slice_threshold,
+                                                        num_threads=args.threads)
         elapsed = time.perf_counter() - start
         errors = [r["error"] for r in results if "error" in r]
         if errors:

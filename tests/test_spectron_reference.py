@@ -1,9 +1,10 @@
 """process_plane_spectron gives what breifast's Python process_plane gives, plane by plane.
 
 The references are planes breifast's cpp_kernel.py saves in its dump mode (cpp_kernel=dump, BREIFAST_CPP_DUMP_DIR):
-each plane.<interval>.<Stokes>.npz holds the SpectronConfig fields (config.*), the band slices (band_slices.*),
-process_plane_spectron's arguments without accumulators (arg.*) and the Python results (ref.*). The tolerances are
-those of cpp_kernel.py's verify mode.
+each plane.<interval>.<Stokes>.npz holds the SpectronConfig fields (config.*), the band slices (band_slices.*), the
+SpectronRun's other arguments (run.*), the arrays of the plane's group without accumulators (group.*),
+process_plane_spectron's arguments but the run and the group (plane.*) and the Python results (ref.*). The tolerances
+are those of cpp_kernel.py's verify mode.
 
 The files are under tests/fixtures/spectron, or $BREIFAST_SPECTRON_REFERENCE_DIR, searched recursively.
 """
@@ -19,10 +20,6 @@ REFERENCE_DIR = os.environ.get("BREIFAST_SPECTRON_REFERENCE_DIR",
                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "spectron"))
 PATHS = sorted(glob.glob(os.path.join(REFERENCE_DIR, "**", "plane.*.npz"), recursive=True))
 
-# process_plane_spectron's arguments that may be None
-OPTIONAL = ("u_index", "mean_image", "snr_cutoff", "flux_cutoff", "nm_noise_band", "noise_scale_sqrt", "baseline_flux",
-            "bmaj", "bmin", "bpa", "pb_ivar")
-
 DETECTION_COLUMNS = ("x", "y", "peak_flux", "sigma", "sigma_ext", "sigma_rms", "flooded", "sigma_lmad", "sigma_gmad",
                      "selfnoise", "enf", "beamchi2", "psf_iso", "psf_iso_x", "psf_corr", "dip_src", "dip_mirror",
                      "dip_sep", "boost", "size", "ln")
@@ -31,6 +28,7 @@ COUNTERS = ("flood_dropped_islands", "flood_dropped_cells", "edge_dropped", "rms
 
 
 def load(path):
+    """The config, the saved inputs by part (run, group, plane) and the Python results of a saved plane."""
     with np.load(path) as f:
         data = {key: f[key] for key in f.files}
     config = breifast_helpers.SpectronConfig()
@@ -39,20 +37,25 @@ def load(path):
             setattr(config, key.removeprefix("config."), value.tolist())
     config.set_band_slices(list(zip(data["band_slices.start"].tolist(), data["band_slices.stop"].tolist(),
                                     data["band_slices.label"].tolist())))
-    args = dict.fromkeys(OPTIONAL)
+    # the arguments a plane without them saves none of
+    inputs = dict(run=dict(baseline_flux=None), group={}, plane=dict(u_index=None, bmaj=None, bmin=None, bpa=None))
     for key, value in data.items():
-        if key.startswith("arg."):
-            name = key.removeprefix("arg.")
-            # the library takes float32 inputs: the caller casts (pb_ivar is a float64 sum)
-            if value.dtype == np.float64 and name != "pb_ivar":
-                value = value.astype(np.float32)
-            args[name] = value
-    args["stokes_index"] = int(args["stokes_index"])
-    if args["u_index"] is not None:
-        args["u_index"] = int(args["u_index"])
-    args["slice_threshold"] = args["slice_threshold"].tolist()
+        part, _, name = key.partition(".")
+        if part in inputs:
+            inputs[part][name] = value
+    plane = inputs["plane"]
+    plane["stokes_index"] = int(plane["stokes_index"])
+    if plane["u_index"] is not None:
+        plane["u_index"] = int(plane["u_index"])
+    plane["slice_threshold"] = plane["slice_threshold"].tolist()
     ref = {key.removeprefix("ref."): value for key, value in data.items() if key.startswith("ref.")}
-    return config, args, ref
+    return config, inputs, ref
+
+
+def run_plane(config, inputs, use_gpu=False):
+    """process_plane_spectron on a saved plane, in a run with its one group."""
+    run = breifast_helpers.SpectronRun(config, [inputs["group"]], use_gpu=use_gpu, **inputs["run"])
+    return breifast_helpers.process_plane_spectron(run, group=0, **inputs["plane"])
 
 
 def close(a, b, rtol, atol=0.0):
@@ -69,7 +72,7 @@ def close(a, b, rtol, atol=0.0):
     return f"{len(bad)}/{a.size} differ, worst at {k}: {a.ravel()[k]!r} vs {b.ravel()[k]!r}"
 
 
-def differences(result, cube, args, ref):
+def differences(result, inputs, ref):
     diffs = {}
 
     def check(name, a, b, rtol, atol=0.0):
@@ -80,9 +83,9 @@ def differences(result, cube, args, ref):
     check("usable", ref["usable"], result["usable"], 0)
     check("live_without_finite", ref["live_without_finite"], result["live_without_finite"], 0)
     check("counters", ref["counters"], [result[name] for name in COUNTERS], 0)
-    check("cube after", ref["cube_after"], cube[args["stokes_index"]], 1e-5)
+    check("cube after", ref["cube_after"], inputs["plane"]["cube"][inputs["plane"]["stokes_index"]], 1e-5)
     if "pb_ivar" in ref:
-        check("pb_ivar", ref["pb_ivar"], args["pb_ivar"], 1e-5)
+        check("pb_ivar", ref["pb_ivar"], inputs["group"]["pb_ivar"], 1e-5)
 
     if result["returned_early"]:
         if "minsig" in ref:
@@ -141,9 +144,8 @@ def differences(result, cube, args, ref):
 @pytest.mark.skipif(not PATHS, reason=f"no reference planes under {REFERENCE_DIR}")
 @pytest.mark.parametrize("path", PATHS, ids=lambda p: os.path.relpath(p, REFERENCE_DIR))
 def test_plane_matches_python(path):
-    config, args, ref = load(path)
-    result = breifast_helpers.process_plane_spectron(config, **args)
-    diffs = differences(result, args["cube"], args, ref)
+    config, inputs, ref = load(path)
+    diffs = differences(run_plane(config, inputs), inputs, ref)
     assert not diffs, "; ".join(f"{name}: {d}" for name, d in diffs.items())
 
 
@@ -153,9 +155,8 @@ def test_planes_after_other_planes():
     shapes, channels and options), and must still match."""
     failed = {}
     for path in reversed(PATHS):
-        config, args, ref = load(path)
-        result = breifast_helpers.process_plane_spectron(config, **args)
-        diffs = differences(result, args["cube"], args, ref)
+        config, inputs, ref = load(path)
+        diffs = differences(run_plane(config, inputs), inputs, ref)
         if diffs:
             failed[os.path.relpath(path, REFERENCE_DIR)] = diffs
     assert not failed, failed

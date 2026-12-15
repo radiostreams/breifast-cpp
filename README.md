@@ -1,9 +1,10 @@
 # breifast-helpers-cpp
 
 C++ (pybind11/xtensor) implementation of breifast's plane processing, exposed
-to Python as `breifast_helpers`: `process_plane_spectron` runs one (interval,
-Stokes) plane, `process_lot_spectron` every plane of a lot in parallel, on the
-CPU or, in a CUDA build, on the GPU.
+to Python as `breifast_helpers`: a `SpectronRun`, built once per run, copies
+the settings and the arrays every plane reads; `process_plane_spectron` runs one
+(interval, Stokes) plane of it, `process_lot_spectron` every plane of a lot in
+parallel, on the CPU or, in a CUDA build, on the GPU.
 
 ## Prerequisites
 
@@ -56,16 +57,16 @@ statically and uses the system driver at runtime.
 
 ## Python API
 
-`process_plane_spectron` and `process_lot_spectron` accept `use_gpu=False`
-(default) to run on the CPU or the GPU, and the module exposes `has_gpu` to
-report whether the build contains GPU support.
+`SpectronRun` accepts `use_gpu=False` (default) to run its planes on the CPU
+or the GPU, and the module exposes `has_gpu` to report whether the build
+contains GPU support.
 
 - A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
   raises `ImportError` when no device is available.
 - A CPU-only build leaves `has_gpu` false and raises `RuntimeError` when
   `use_gpu=True` is passed.
 - An invalid config or input raises `ValueError` naming it, e.g.
-  `process_plane_spectron: config: max_sigma_bin must be positive`. In
+  `spectron: config: max_sigma_bin must be positive`. In
   `process_lot_spectron`, a plane that fails while running gives
   `{"error": message}` in its place; the other planes' results are returned.
 - The CUDA driver library is looked up through the normal loader first, then

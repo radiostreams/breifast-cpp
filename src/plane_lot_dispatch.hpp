@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
-#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -60,23 +59,11 @@ template <typename T> struct BandArray
 };
 
 /**
- * \brief Opaque per-run store the spectron binding keeps its C-contiguous copies of non-contiguous input images in.
- */
-struct InputCache;
-
-/**
  * \brief Per-run settings of the spectron pipeline: the closure variables of procres' process_plane that do not
  * change from plane to plane.
  */
 struct SpectronConfig
 {
-  /**
-   * \brief C-contiguous copies of per-run input images that arrived with other memory layouts, made once per run.
-   *
-   * See plane_lot_bindings.cpp. Lives and dies with the run's Config.
-   */
-  mutable std::shared_ptr<InputCache> input_cache;
-
   std::int32_t ny = 0;
   std::int32_t nx = 0;
   std::int32_t nfreq = 0;
@@ -182,6 +169,52 @@ struct SpectronPlaneInputs
     std::span<std::mutex> locks;      ///< one lock per chunk of the pixels; chunk 0's also guards pb_var_counts
   };
   std::optional<Accumulators> accumulate;
+};
+
+/**
+ * \brief The arrays every plane of a Stokes slot shares, copied into memory the group owns, and the inputs that read
+ *        them.
+ *
+ * The memory comes from HostMemoryPool: page-locked once the GPU module has set the pool up, so that the GPU uploads
+ * from it at full speed. A band array holds (nfreq, ny, nx) values, or one (ny, nx) plane with `band_stride` 0 when
+ * the caller's band axis has one band or a zero stride. Moving a group keeps `inputs` valid; copying would not.
+ */
+struct SpectronGroup
+{
+  /// reads the arrays below and the run's baseline_flux; the per-plane fields and slice_threshold are left empty
+  SpectronPlaneInputs inputs;
+
+  HostVector<std::uint8_t> accept_mask;
+  HostVector<float> mean_image;
+  HostVector<float> snr_cutoff;
+  HostVector<float> flux_cutoff;
+  HostVector<float> nm_noise_band;
+  HostVector<float> selfnoise_offset;
+  HostVector<float> dde_noise;
+  HostVector<float> nm_noise;
+  HostVector<float> noise_scale_sqrt;
+  HostVector<float> selfnoise;
+
+  SpectronGroup() = default;
+  SpectronGroup(const SpectronGroup &) = delete;
+  SpectronGroup &operator=(const SpectronGroup &) = delete;
+  SpectronGroup(SpectronGroup &&) = default;
+  SpectronGroup &operator=(SpectronGroup &&) = default;
+};
+
+/**
+ * \brief One run of the spectron pipeline, built once: its settings, the baseline image and one group per Stokes slot.
+ */
+struct SpectronRun
+{
+  SpectronConfig config;
+  HostVector<float> baseline_flux; ///< (ny, nx), or empty without a baseline image
+  std::vector<SpectronGroup> groups;
+  bool use_gpu = false;
+
+  SpectronRun() = default;
+  SpectronRun(const SpectronRun &) = delete;
+  SpectronRun &operator=(const SpectronRun &) = delete;
 };
 
 /**

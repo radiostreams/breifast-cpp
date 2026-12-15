@@ -1,4 +1,4 @@
-"""process_lot_spectron with use_gpu gives what it gives on the CPU, to a tolerance.
+"""process_lot_spectron on a GPU run gives what it gives on a CPU run, to a tolerance.
 
 The GPU sums in other orders and in other precisions in places (the donut std in float, the cutoff means), so the floats
 are compared with a relative tolerance and a floor at a small fraction of each array's largest value (the sums of
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from test_spectron_layout import NFREQ, NX, NY, SLICES, make_config, make_inputs
-from test_spectron_reference import PATHS, REFERENCE_DIR, load
+from test_spectron_reference import PATHS, REFERENCE_DIR, load, run_plane
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 pytestmark = pytest.mark.skipif(not getattr(breifast_helpers, "has_gpu", False), reason="GPU build required")
@@ -49,7 +49,6 @@ def make_case(case, estimator):
         d["nm_noise_band"] = None
         if case == "band_noise_models":
             d["nm_noise_band"] = np.abs(rng.normal(0, 1e-7, (NFREQ, NY, NX))).astype(np.float32)
-        d["slice_threshold"] = [5.0] * len(SLICES)
         d["pb_ivar"] = np.zeros((NFREQ, NY, NX))
         if case != "no_accumulators":
             d["accumulators"] = {name: np.zeros((NY, NX)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum",
@@ -78,8 +77,10 @@ def make_case(case, estimator):
 def run(case, estimator, use_gpu):
     cfg, cube, groups, planes = make_case(case, estimator)
     baseline_flux = make_inputs(seed=100)[1]["baseline_flux"]
-    results = breifast_helpers.process_lot_spectron(cfg, cube, planes, groups, np.ones(NFREQ, np.float32),
-                                                    baseline_flux, num_threads=4, use_gpu=use_gpu)
+    spectron_run = breifast_helpers.SpectronRun(cfg, groups, np.ones(NFREQ, np.float32), baseline_flux,
+                                                use_gpu=use_gpu)
+    results = breifast_helpers.process_lot_spectron(spectron_run, cube, planes, [[5.0] * len(SLICES)] * len(groups),
+                                                    num_threads=4)
     return cube, groups, results
 
 
@@ -127,11 +128,11 @@ def test_gpu_lot_matches_cpu(case, estimator):
 @pytest.mark.parametrize("path", PATHS, ids=lambda p: os.path.relpath(p, REFERENCE_DIR))
 def test_gpu_reference_plane_matches_cpu(path):
     """The reference planes (test_spectron_reference.py) on the GPU give what they give on the CPU."""
-    config, cpu_args, _ = load(path)
-    _, gpu_args, _ = load(path)
-    cpu = breifast_helpers.process_plane_spectron(config, **cpu_args)
-    gpu = breifast_helpers.process_plane_spectron(config, **gpu_args, use_gpu=True)
+    config, cpu_inputs, _ = load(path)
+    _, gpu_inputs, _ = load(path)
+    cpu = run_plane(config, cpu_inputs)
+    gpu = run_plane(config, gpu_inputs, use_gpu=True)
     assert_close(cpu, gpu, "plane")
-    assert_close(cpu_args["cube"], gpu_args["cube"], "cube")
-    if cpu_args["pb_ivar"] is not None:
-        assert_close(cpu_args["pb_ivar"], gpu_args["pb_ivar"], "pb_ivar")
+    assert_close(cpu_inputs["plane"]["cube"], gpu_inputs["plane"]["cube"], "cube")
+    if "pb_ivar" in cpu_inputs["group"]:
+        assert_close(cpu_inputs["group"]["pb_ivar"], gpu_inputs["group"]["pb_ivar"], "pb_ivar")

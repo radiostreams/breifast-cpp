@@ -1,8 +1,8 @@
 """Make the reference planes of tests/test_spectron_reference.py with breifast's Python process_plane.
 
 Each case builds a small synthetic cube with breifast's test helpers and runs process_residual_cube on it in
-cpp_kernel dump mode: every searched plane's process_plane_spectron arguments and Python results go to
-<out>/<case>/plane.<interval>.<Stokes>.npz.
+cpp_kernel dump mode: every searched plane's SpectronRun and process_plane_spectron arguments and Python results go
+to <out>/<case>/plane.<interval>.<Stokes>.npz.
 
 Run it in breifast's environment (breifast installed with its test group, on the spectron-reference-dump branch):
 
