@@ -48,7 +48,9 @@ void check_shape(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char 
 {
   const auto nd = a.ndim();
   if (nd < 2 || a.shape(nd - 2) != ny || a.shape(nd - 1) != nx)
+  {
     throw std::invalid_argument(where(name) + ": planes must be (ny, nx)");
+  }
 }
 
 /**
@@ -77,7 +79,9 @@ void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char
 {
   check_shape(a, ny, nx, name);
   if (!contiguous_planes(a))
+  {
     throw std::invalid_argument(where(name) + ": planes must be C-contiguous");
+  }
 }
 
 /**
@@ -179,13 +183,19 @@ BandArray<T> copy_bands(const py::object &o, HostVector<T> &out, py::ssize_t nfr
 template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, const char *name)
 {
   if (o.is_none())
+  {
     return {};
+  }
   auto a = py::array_t<T, py::array::forcecast>::ensure(o);
   if (!a || a.ndim() != 1 || a.shape(0) != n)
+  {
     throw std::invalid_argument(where(name) + ": expected a 1D array of length nfreq");
+  }
   std::vector<T> v(static_cast<size_t>(n));
   for (py::ssize_t i = 0; i < n; ++i)
+  {
     v[i] = a.at(i);
+  }
   return v;
 }
 
@@ -195,7 +205,9 @@ template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, co
 template <typename T> std::vector<T> required_vec1(const py::object &o, py::ssize_t n, const char *name)
 {
   if (o.is_none())
+  {
     throw std::invalid_argument(where(name) + ": required, got None");
+  }
   return vec1<T>(o, n, name);
 }
 
@@ -233,8 +245,10 @@ py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
   r["maxsig"] = out.any_minsig ? py::object(py::float_(out.maxsig)) : py::none();
   py::list hists;
   for (auto &h : out.hist)
+  {
     hists.append(h ? py::object(to_numpy(std::move(*h), {static_cast<py::ssize_t>(2 * config.max_sigma_bin)}))
                    : py::none());
+  }
   r["hist"] = py::tuple(hists);
   r["mednoises"] = to_numpy(std::move(out.mednoises), {static_cast<py::ssize_t>(config.band_slices.size())});
   r["last_mednoise"] = out.last_mednoise;
@@ -300,7 +314,9 @@ py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
     r["variance"] = v;
   }
   else
+  {
     r["variance"] = py::none();
+  }
   return r;
 }
 
@@ -630,7 +646,9 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
     out_bmin = vec1<float>(bmin, nfreq, "bmin");
     out_bpa = vec1<float>(bpa, nfreq, "bpa");
     if (out_bmaj.empty() || out_bmin.empty() || out_bpa.empty())
+    {
       throw std::invalid_argument(where("beam") + ": per-band bmaj/bmin/bpa needed for the per-plane beam");
+    }
   }
 }
 
@@ -663,11 +681,15 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 4 || cube.shape(1) != nfreq || !cube.writeable())
+  {
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
+  }
   check_shape(cube, ny, nx, "cube");
   const auto in_cube = [&](const std::int32_t index) { return index >= 0 && index < cube.shape(0); };
   if (!in_cube(stokes_index) || (!u_index.is_none() && !in_cube(u_index.cast<std::int32_t>())))
+  {
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
+  }
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
   // buffers for the plane, and the slot the kernel changes is written back after it; on the GPU always, as the
   // buffers are page-locked and the GPU copies from them at full speed
@@ -727,7 +749,9 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
     process_spectron_plane(config, in, out);
 #endif
     if (copy_cube) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
+    {
       scatter_planes<float>(slot_buf.data(), nfreq, slot, sb, sy, sx, ny, nx);
+    }
   }
 
   return result_dict(config, std::move(out));
@@ -752,8 +776,10 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 5 || cube.shape(1) != nfreq || !cube.writeable())
+  {
     throw std::invalid_argument(where("cube") +
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
+  }
   check_shape(cube, ny, nx, "cube");
   const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
   if (slice_threshold.size() != run.groups.size())
@@ -782,14 +808,18 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   const auto slot_of = [&](std::int32_t stokes_index, std::int32_t time_index) -> char *
   {
     if (time_index < 0 || time_index >= cube.shape(2) || stokes_index < 0 || stokes_index >= cube.shape(0))
+    {
       throw std::invalid_argument(where("planes") + ": time_index, stokes_index or u_index outside the cube");
+    }
     return base + stokes_index * cube.strides(0) + time_index * cube.strides(2);
   };
   const auto copy_of = [&](char *slot)
   {
     const auto [it, inserted] = copy_index.emplace(slot, copied_slots.size());
     if (inserted)
+    {
       copied_slots.push_back(slot);
+    }
     return it->second;
   };
 
@@ -820,7 +850,9 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
     plane_beam(config, get(d, "bmaj"), get(d, "bmin"), get(d, "bpa"), plane.bmaj, plane.bmin, plane.bpa);
     plane.group_index = d["group"].cast<size_t>();
     if (plane.group_index >= lot.groups.size())
+    {
       throw std::invalid_argument(where("planes") + ": group outside the groups");
+    }
     lot.planes.push_back(std::move(plane));
   }
 
@@ -849,13 +881,17 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   {
     py::gil_scoped_release release;
     if (copy_cube)
+    {
       numa_parallel_for(copied_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
                           for (size_t i = begin; i < end; ++i)
+                          {
                             gather_planes<float>(copied_slots[i], nfreq, sb, sy, sx, ny, nx,
                                                  copy.data() + i * slot_size);
+                          }
                         });
+    }
 #ifdef BREIFAST_HAVE_GPU
     if (run.use_gpu)
     {
@@ -870,13 +906,17 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
 #endif
     // the kernel changes only the detection slots (P formed in them, single-band SNR planes)
     if (copy_cube)
+    {
       numa_parallel_for(detection_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
                           for (size_t i = begin; i < end; ++i)
+                          {
                             scatter_planes<float>(copy.data() + detection_slots[i] * slot_size, nfreq,
                                                   copied_slots[detection_slots[i]], sb, sy, sx, ny, nx);
+                          }
                         });
+    }
   }
 
   py::list out;
@@ -900,7 +940,9 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
       out.append(failed);
     }
     else
+    {
       out.append(result_dict(config, std::move(results[i])));
+    }
   }
   return out;
 }
@@ -924,7 +966,9 @@ void init_spectron_bindings(py::module_ &m)
           {
             c.band_slices.clear();
             for (const auto &[a, b, l] : slices)
+            {
               c.band_slices.push_back({a, b, l});
+            }
           },
           "Band slices as (start, stop, label), in procres' (forward) order")
       .def_readwrite("subtract_mean", &SpectronConfig::subtract_mean)
@@ -934,11 +978,17 @@ void init_spectron_bindings(py::module_ &m)
           [](SpectronConfig &c, const std::string &s)
           {
             if (s == "rms")
+            {
               c.noise_estimator = SpectronConfig::NoiseEstimator::rms;
+            }
             else if (s == "thermal")
+            {
               throw std::invalid_argument("the thermal noise estimator is not supported");
+            }
             else
+            {
               c.noise_estimator = SpectronConfig::NoiseEstimator::mad;
+            }
           })
       .def_readwrite("boxsize", &SpectronConfig::boxsize)
       .def_readwrite("inner_boxsize", &SpectronConfig::inner_boxsize)
