@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -84,95 +84,81 @@ void upload_plane(DeviceVector<float> &device, const float *host, std::size_t n_
 }
 
 /**
- * \brief The device copy of the host accumulator `host`, made on its first use.
- *
- * \param copies  [in,out] the device copies, by host pointer
- * \param host    the host accumulator, or null
- * \param n       its number of elements
- * \return the device copy, or null when `host` is null
+ * \brief Resizes `host` to `n` elements and enqueues their copy from `device` on the local stream.
  */
-template <typename T> T *device_copy(std::map<T *, DeviceVector<T>> &copies, T *host, std::size_t n)
+template <typename Host, typename T> void download_into(Host &host, const DeviceVector<T> &device, std::size_t n)
 {
-  if (host == nullptr)
-  {
-    return nullptr;
-  }
-  const auto [entry, added] = copies.try_emplace(host);
-  if (added)
-  {
-    entry->second.assign(host, n);
-  }
-  BREIFAST_CHECK(entry->second.size() == n, "groups that share an accumulator give it the same size");
-  return entry->second.data();
-}
-
-/**
- * \brief Copies every device copy back into its host array.
- *
- * \param copies  the device copies, by host pointer
- */
-template <typename T> void download(const std::map<T *, DeviceVector<T>> &copies)
-{
-  for (const auto &[host, device] : copies)
-  {
-    CHECK_GPU(cudaMemcpyAsync(host, device.data(), device.size() * sizeof(T), cudaMemcpyDeviceToHost,
-                              Stream::local_stream()));
-  }
+  host.resize(n);
+  CHECK_GPU(cudaMemcpyAsync(host.data(), device.data(), n * sizeof(T), cudaMemcpyDeviceToHost, Stream::local_stream()));
 }
 } // namespace
 
-void GpuSpectronShared::assign(const SpectronConfig &config, const SpectronLot &lot)
+std::shared_ptr<GpuSpectronRun> upload_run(const SpectronRun &run)
 {
+  const SpectronConfig &config = run.config;
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
-  const std::size_t n_band_pixels = static_cast<std::size_t>(config.nfreq) * n_pixels;
-  groups.clear();
-  groups.resize(lot.groups.size());
-  accumulators.clear();
-  counts.clear();
-  for (std::size_t i = 0; i < lot.groups.size(); ++i)
+  auto gpu_run = std::make_shared<GpuSpectronRun>();
+  gpu_run->spvar_max.assign(run.spvar_max.data(), run.spvar_max.size());
+  gpu_run->spkurt_max.assign(run.spkurt_max.data(), run.spkurt_max.size());
+  gpu_run->groups.resize(run.groups.size());
+  for (std::size_t i = 0; i < run.groups.size(); ++i)
   {
-    const SpectronPlaneInputs &host = lot.groups[i];
-    GpuSpectronGroup &device = groups[i];
-    upload_bands(device.accept_mask, host.accept_mask, config.nfreq, n_pixels);
-    upload_bands(device.mean_image, config.subtract_mean ? host.mean_image : BandArray<float>{}, config.nfreq,
+    const SpectronGroup &host = run.groups[i];
+    const SpectronPlaneInputs &inputs = host.inputs;
+    GpuSpectronGroup &device = gpu_run->groups[i];
+    upload_bands(device.accept_mask, inputs.accept_mask, config.nfreq, n_pixels);
+    upload_bands(device.mean_image, config.subtract_mean ? inputs.mean_image : BandArray<float>{}, config.nfreq,
                  n_pixels);
-    upload_bands(device.snr_cutoff, host.snr_cutoff, config.nfreq, n_pixels);
-    upload_bands(device.flux_cutoff, host.flux_cutoff, config.nfreq, n_pixels);
-    upload_bands(device.nm_noise_band, host.nm_noise_band, config.nfreq, n_pixels);
-    upload_plane(device.selfnoise_offset, host.selfnoise_offset, n_pixels);
-    upload_plane(device.dde_noise, host.dde_noise, n_pixels);
-    upload_plane(device.nm_noise, host.nm_noise, n_pixels);
-    upload_plane(device.noise_scale_sqrt, host.noise_scale_sqrt, n_pixels);
-    upload_plane(device.selfnoise, host.selfnoise, n_pixels);
-    upload_plane(device.baseline_flux, host.baseline_flux, n_pixels);
+    upload_bands(device.snr_cutoff, inputs.snr_cutoff, config.nfreq, n_pixels);
+    upload_bands(device.flux_cutoff, inputs.flux_cutoff, config.nfreq, n_pixels);
+    upload_bands(device.nm_noise_band, inputs.nm_noise_band, config.nfreq, n_pixels);
+    upload_plane(device.selfnoise_offset, inputs.selfnoise_offset, n_pixels);
+    upload_plane(device.dde_noise, inputs.dde_noise, n_pixels);
+    upload_plane(device.nm_noise, inputs.nm_noise, n_pixels);
+    upload_plane(device.noise_scale_sqrt, inputs.noise_scale_sqrt, n_pixels);
+    upload_plane(device.selfnoise, inputs.selfnoise, n_pixels);
+    upload_plane(device.baseline_flux, inputs.baseline_flux, n_pixels);
 
-    device.pb_ivar = device_copy(accumulators, host.pb_ivar, n_band_pixels);
-    if (host.accumulate)
+    device.pb_ivar.assign(host.pb_ivar.data(), host.pb_ivar.size());
+    device.spvar_sum.assign(host.spvar_sum.data(), host.spvar_sum.size());
+    device.spskew_sum.assign(host.spskew_sum.data(), host.spskew_sum.size());
+    device.spkurt_sum.assign(host.spkurt_sum.data(), host.spkurt_sum.size());
+    device.spinvvar_sum.assign(host.spinvvar_sum.data(), host.spinvvar_sum.size());
+    device.spmodel_sum.assign(host.spmodel_sum.data(), host.spmodel_sum.size());
+    device.spvar_counts.assign(host.spvar_counts.data(), host.spvar_counts.size());
+    device.pb_var_sum.assign(host.pb_var_sum.data(), host.pb_var_sum.size());
+    if (inputs.accumulate)
     {
-      const SpectronPlaneInputs::Accumulators &sums = *host.accumulate;
-      const std::size_t n_slot_pixels = static_cast<std::size_t>(sums.nslots) * n_pixels;
-      device.spvar_sum = device_copy(accumulators, sums.spvar_sum, n_pixels);
-      device.spskew_sum = device_copy(accumulators, sums.spskew_sum, n_pixels);
-      device.spkurt_sum = device_copy(accumulators, sums.spkurt_sum, n_pixels);
-      device.spinvvar_sum = device_copy(accumulators, sums.spinvvar_sum, n_pixels);
-      device.spmodel_sum = device_copy(accumulators, sums.spmodel_sum, n_pixels);
-      device.spvar_counts = device_copy(counts, sums.spvar_counts, n_pixels);
-      device.spvar_max = device_copy(accumulators, sums.spvar_max, n_slot_pixels);
-      device.spkurt_max = device_copy(accumulators, sums.spkurt_max, n_slot_pixels);
-      device.n_slots = sums.nslots;
-      device.pb_var_sum = device_copy(accumulators, sums.pb_var_sum, n_band_pixels);
+      device.spvar_max = gpu_run->spvar_max.data();
+      device.spkurt_max = gpu_run->spkurt_max.data();
+      device.n_slots = inputs.accumulate->nslots;
     }
   }
-  dip_x.assign(config.dip_x.data(), config.dip_x.size());
-  dip_y.assign(config.dip_y.data(), config.dip_y.size());
-  dip_flux.assign(config.dip_flux.data(), config.dip_flux.size());
+  gpu_run->dip_x.assign(config.dip_x.data(), config.dip_x.size());
+  gpu_run->dip_y.assign(config.dip_y.data(), config.dip_y.size());
+  gpu_run->dip_flux.assign(config.dip_flux.data(), config.dip_flux.size());
   Stream::local_stream().synchronize();
+  return gpu_run;
 }
 
-void GpuSpectronShared::copy_back()
+void download_run(GpuSpectronRun &gpu_run, SpectronRun &run)
 {
-  download(accumulators);
-  download(counts);
+  const std::lock_guard lock{gpu_run.mutex};
+  download_into(run.spvar_max, gpu_run.spvar_max, run.spvar_max.size());
+  download_into(run.spkurt_max, gpu_run.spkurt_max, run.spkurt_max.size());
+  for (std::size_t i = 0; i < run.groups.size(); ++i)
+  {
+    SpectronGroup &host = run.groups[i];
+    const GpuSpectronGroup &device = gpu_run.groups[i];
+    download_into(host.pb_ivar, device.pb_ivar, host.pb_ivar.size());
+    download_into(host.spvar_sum, device.spvar_sum, host.spvar_sum.size());
+    download_into(host.spskew_sum, device.spskew_sum, host.spskew_sum.size());
+    download_into(host.spkurt_sum, device.spkurt_sum, host.spkurt_sum.size());
+    download_into(host.spinvvar_sum, device.spinvvar_sum, host.spinvvar_sum.size());
+    download_into(host.spmodel_sum, device.spmodel_sum, host.spmodel_sum.size());
+    download_into(host.spvar_counts, device.spvar_counts, host.spvar_counts.size());
+    download_into(host.pb_var_sum, device.pb_var_sum, host.pb_var_sum.size());
+  }
   Stream::local_stream().synchronize();
 }
 
@@ -240,14 +226,6 @@ struct GpuSpectronNoise
   float median = 0.F;     ///< nanmedian of the noise map
 };
 
-/**
- * \brief Resizes `host` to `n` elements and enqueues their copy from `device` on the local stream.
- */
-template <typename T> void download_into(std::vector<T> &host, const DeviceVector<T> &device, std::size_t n)
-{
-  host.resize(n);
-  CHECK_GPU(cudaMemcpyAsync(host.data(), device.data(), n * sizeof(T), cudaMemcpyDeviceToHost, Stream::local_stream()));
-}
 
 /**
  * \brief Step a: the slice's image into slot.workspace.plane, its accept mask into slot.accept_mask: the CPU
@@ -302,7 +280,7 @@ bool gpu_spectron_slice_image(GpuSpectronSlot &slot, const GpuSpectronGroup &gro
  *        into slot.result: the CPU spectron_noise_stage. Enqueued only; step c reads the values back.
  *
  * \param slot         the plane's buffers and stream
- * \param group        the plane's group on the device
+ * \param group        the plane's group on the device; [in,out] its pb_ivar
  * \param config       the run's settings
  * \param in           the plane's host inputs (chanwidth, weights)
  * \param slice        the band slice
@@ -310,7 +288,7 @@ bool gpu_spectron_slice_image(GpuSpectronSlot &slot, const GpuSpectronGroup &gro
  * \param add_inv_var  whether the slice adds into slot.inv_var, model_excess and group.pb_ivar
  * \param state        [in,out] holds the host copy of the band-model coefficients
  */
-void gpu_spectron_noise_stage(GpuSpectronSlot &slot, const GpuSpectronGroup &group, const SpectronConfig &config,
+void gpu_spectron_noise_stage(GpuSpectronSlot &slot, GpuSpectronGroup &group, const SpectronConfig &config,
                               const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
                               std::span<const bool> usable, bool add_inv_var, GpuSpectronPlaneState &state)
 {
@@ -357,9 +335,9 @@ void gpu_spectron_noise_stage(GpuSpectronSlot &slot, const GpuSpectronGroup &gro
   {
     sums.inverse_variance = slot.inv_var.data();
     sums.model_excess = slot.model_excess.data();
-    if (group.pb_ivar != nullptr)
+    if (!group.pb_ivar.empty())
     {
-      sums.channel_ivar = group.pb_ivar + static_cast<std::size_t>(slice.start) * n_pixels;
+      sums.channel_ivar = group.pb_ivar.data() + static_cast<std::size_t>(slice.start) * n_pixels;
     }
   }
   gpu_spectron_noise_map(rms_estimator ? workspace.rms_map.data() : nullptr,
@@ -620,7 +598,7 @@ void gpu_spectron_detection_islands(GpuSpectronSlot &slot, const GpuSpectronGrou
  * \brief Steps e and f: the detections of the slice, kept and measured: the CPU spectron_detections.
  *
  * \param slot        the plane's buffers and stream
- * \param shared      what the planes of the lot share (the dipole sources)
+ * \param gpu_run     the run on the device, for its dipole sources
  * \param group       the plane's group on the device
  * \param config      the run's settings
  * \param in          the plane's host inputs (beam axes, weights)
@@ -634,7 +612,7 @@ void gpu_spectron_detection_islands(GpuSpectronSlot &slot, const GpuSpectronGrou
  * \param max_to_std  max_to_std_ratio() of the donut box
  * \param out         [in,out] the plane's result; the detections and drop counters are added
  */
-void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronShared &shared, const GpuSpectronGroup &group,
+void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_run, const GpuSpectronGroup &group,
                              const SpectronConfig &config, const SpectronPlaneInputs &in,
                              const SpectronConfig::Slice &slice, std::span<const bool> usable, std::int32_t n_used,
                              float sumww, const GpuSpectronNoise &noise, float threshold, bool relabel,
@@ -769,7 +747,8 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronShared &sha
   if (dipole_radius > 0.)
   {
     const GpuDipoleSources sources{
-        .x = shared.dip_x.data(), .y = shared.dip_y.data(), .flux = shared.dip_flux.data(), .n = config.dip_x.size()};
+        .x = gpu_run.dip_x.data(), .y = gpu_run.dip_y.data(), .flux = gpu_run.dip_flux.data(),
+        .n = config.dip_x.size()};
     gpu_island_dipole(workspace.plane.data(), config.ny, config.nx, result.islands.peak_y.data(),
                       result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, dipole_radius,
                       slot.islands.source_flux.data(), slot.islands.mirror_ratio.data(), slot.islands.separation.data(),
@@ -862,8 +841,8 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronShared &sha
  * \brief One band slice of the plane on the GPU: the CPU spectron_slice, steps a to f of the plan.
  *
  * \param slot        the plane's buffers and stream, the cube and usable flags uploaded
- * \param shared      what the planes of the lot share
- * \param group       the plane's group on the device
+ * \param gpu_run     the run on the device, for its dipole sources
+ * \param group       the plane's group on the device; [in,out] its pb_ivar
  * \param config      the run's settings
  * \param in          the plane's host inputs
  * \param i_slice     index of the slice in config.band_slices, forward order
@@ -872,7 +851,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronShared &sha
  * \param state       [in,out] the channels the slice writes, and whether it adds into inv_var
  * \param out         [in,out] the plane's result
  */
-void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronShared &shared, const GpuSpectronGroup &group,
+void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_run, GpuSpectronGroup &group,
                         const SpectronConfig &config, const SpectronPlaneInputs &in, std::size_t i_slice,
                         std::span<const bool> usable, float max_to_std, GpuSpectronPlaneState &state,
                         SpectronPlaneResult &out)
@@ -912,7 +891,7 @@ void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronShared &shared, 
     {
       gpu_spectron_nominal_peaks(slot, config, slice, threshold, out);
     }
-    gpu_spectron_detections(slot, shared, group, config, in, slice, usable, n_used, sumww, noise, slice_threshold,
+    gpu_spectron_detections(slot, gpu_run, group, config, in, slice, usable, n_used, sumww, noise, slice_threshold,
                             config.nominal_peaks || slice_threshold > threshold, max_to_std, out);
   }
   if (single)
@@ -930,15 +909,15 @@ void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronShared &shared, 
  * \brief The spectral variance of the plane on the GPU (stage 27): the CPU spectron_variance.
  *
  * \param slot             the plane's buffers and stream
- * \param group            the plane's group on the device, with its accumulators
+ * \param group            the plane's group on the device; [in,out] its sums
  * \param config           the run's settings
  * \param in               the plane's host inputs; [in,out] pb_var_counts
  * \param usable           [nfreq] host copy of the usable flags
  * \param state            what the slices left: whether inv_var was added into
- * \param accumulate_lock  held while the plane adds into the run's accumulators
+ * \param accumulate_lock  held while the plane adds into the run's sums
  * \param out              [in,out] the plane's result
  */
-void gpu_spectron_variance(GpuSpectronSlot &slot, const GpuSpectronGroup &group, const SpectronConfig &config,
+void gpu_spectron_variance(GpuSpectronSlot &slot, GpuSpectronGroup &group, const SpectronConfig &config,
                            const SpectronPlaneInputs &in, std::span<const bool> usable,
                            const GpuSpectronPlaneState &state, std::mutex &accumulate_lock, SpectronPlaneResult &out)
 {
@@ -964,19 +943,19 @@ void gpu_spectron_variance(GpuSpectronSlot &slot, const GpuSpectronGroup &group,
   }
 
   const GpuVarianceAccumulators accumulators{
-      .sum2 = group.spvar_sum,
-      .sum3 = group.spskew_sum,
-      .sum4 = group.spkurt_sum,
-      .counts = group.spvar_counts,
+      .sum2 = group.spvar_sum.data(),
+      .sum3 = group.spskew_sum.data(),
+      .sum4 = group.spkurt_sum.data(),
+      .counts = group.spvar_counts.data(),
       .max2 = group.spvar_max,
       .max4 = group.spkurt_max,
       .n_slots = static_cast<std::size_t>(group.n_slots),
-      .band_squares = group.pb_var_sum,
+      .band_squares = group.pb_var_sum.data(),
       .n_usable = out.counts,
       .inv_var = state.inv_var_added ? slot.inv_var.data() : nullptr,
       .model_excess = slot.model_excess.data(),
-      .inv_var_sum = group.spinvvar_sum,
-      .model_excess_sum = group.spmodel_sum,
+      .inv_var_sum = group.spinvvar_sum.data(),
+      .model_excess_sum = group.spmodel_sum.data(),
   };
   const std::lock_guard lock(accumulate_lock);
   gpu_spectral_variance_moments(slot.cube.data(), slot.usable.data(), nullptr, nullptr, nullptr, n_pixels, config.nfreq,
@@ -1018,18 +997,18 @@ void download_cube(const GpuSpectronSlot &slot, SpectronPlaneInputs &in, const S
  * \brief One plane on the GPU: the CPU process_spectron_plane.
  *
  * \param slot             buffers and stream to use
- * \param shared           what the planes of the lot share
- * \param group_index      the plane's group, in shared.groups
+ * \param gpu_run          the run on the device; [in,out] its sums
+ * \param group_index      the plane's group, in gpu_run.groups
  * \param config           the run's settings
  * \param in               the plane's host inputs; [in,out] its cube and pb_var_counts
- * \param accumulate_lock  held while the plane adds into the run's accumulators
+ * \param accumulate_lock  held while the plane adds into the run's sums
  * \param out              [out] the plane's result
  */
-void gpu_spectron_plane(GpuSpectronSlot &slot, const GpuSpectronShared &shared, std::size_t group_index,
+void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::size_t group_index,
                         const SpectronConfig &config, SpectronPlaneInputs &in, std::mutex &accumulate_lock,
                         SpectronPlaneResult &out)
 {
-  const GpuSpectronGroup &group = shared.groups.at(group_index);
+  GpuSpectronGroup &group = gpu_run.groups.at(group_index);
   const StreamScope scope(slot.stream);
 
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
@@ -1086,7 +1065,7 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, const GpuSpectronShared &shared, 
   // procres runs the slices in reverse
   for (std::size_t i_slice = config.band_slices.size(); i_slice-- > 0;)
   {
-    gpu_spectron_slice(slot, shared, group, config, in, i_slice, usable, max_to_std, state, out);
+    gpu_spectron_slice(slot, gpu_run, group, config, in, i_slice, usable, max_to_std, state, out);
   }
 
   if (config.nfreq > 1)

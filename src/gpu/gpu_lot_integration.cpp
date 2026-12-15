@@ -82,8 +82,8 @@ std::size_t spectron_slot_bytes(const SpectronConfig &config, const SpectronLot 
   const auto n_channels = static_cast<std::size_t>(config.nfreq);
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
   const bool polarized = std::ranges::any_of(lot.planes, [](const SpectronLotPlane &plane) { return plane.cube_u; });
-  const bool keeps_moments =
-      std::ranges::any_of(lot.groups, [](const SpectronPlaneInputs &group) { return !group.accumulate; });
+  const bool keeps_moments = std::ranges::any_of(
+      lot.planes, [&](const SpectronLotPlane &plane) { return !lot.groups[plane.group_index].accumulate; });
   // the cube, the U cube of a P plane and the band squares of a plane that keeps its moments
   const std::size_t cubes = (1 + (polarized ? 1 : 0) + (keeps_moments ? 1 : 0)) * n_channels * n_pixels * sizeof(float);
   // the weights, any_finite_flags, usable and band_coefficients
@@ -103,8 +103,8 @@ std::size_t spectron_slot_bytes(const SpectronConfig &config, const SpectronLot 
 }
 } // namespace
 
-std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig &config, SpectronLot &lot,
-                                                      std::vector<std::exception_ptr> &errors)
+std::vector<SpectronPlaneResult> run_spectron_lot_gpu(GpuSpectronRun &gpu_run, const SpectronConfig &config,
+                                                      SpectronLot &lot, std::vector<std::exception_ptr> &errors)
 {
   const NvtxRange range{"spectron lot"};
   std::vector<SpectronPlaneResult> results(lot.planes.size());
@@ -119,27 +119,20 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig &conf
     check_gpu_rms_box(config.ny, config.nx, config.boxsize);
   }
 
-  // The device buffers are kept from call to call, so that a call allocates only what the earlier ones did not. One
-  // call at a time: concurrent calls would only compete for the GPU, and each would need buffers of its own.
-  static std::mutex mutex;
-  static GpuSpectronShared shared;
-  static std::vector<GpuSpectronSlot> slots;
-  static std::size_t bytes_per_kept_slot = 0;
-  const std::lock_guard lock{mutex};
-
-  shared.assign(config, lot);
+  const std::lock_guard lock{gpu_run.mutex};
+  std::vector<GpuSpectronSlot> &slots = gpu_run.slots;
 
   // At most slot_count planes are on the GPU at once: as many as the device memory takes, with 10% left for what
   // spectron_slot_bytes() leaves out and for other processes, at least one and at most max_slots(). The kept slots
   // count with the memory they hold, and the ones past the limit give it back to the pool.
   const std::size_t slot_bytes = spectron_slot_bytes(config, lot);
-  const std::size_t budget = available_device_bytes() + slots.size() * bytes_per_kept_slot;
+  const std::size_t budget = available_device_bytes() + slots.size() * gpu_run.bytes_per_kept_slot;
   const std::size_t slot_limit = std::min(max_slots(), std::max<std::size_t>(1, budget / 10 * 9 / slot_bytes));
   if (slots.size() > slot_limit)
   {
     slots.resize(slot_limit);
   }
-  bytes_per_kept_slot = std::max(bytes_per_kept_slot, slot_bytes);
+  gpu_run.bytes_per_kept_slot = std::max(gpu_run.bytes_per_kept_slot, slot_bytes);
   const std::size_t slot_count = std::min(slot_limit, lot.planes.size());
   if (slots.size() < slot_count)
   {
@@ -172,7 +165,7 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig &conf
             in.cube_u_band_stride = plane.cube_u_band_stride;
             try
             {
-              gpu_spectron_plane(slot, shared, plane.group_index, config, in, accumulate_lock, results[index]);
+              gpu_spectron_plane(slot, gpu_run, plane.group_index, config, in, accumulate_lock, results[index]);
             }
             catch (...)
             {
@@ -190,14 +183,16 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(const SpectronConfig &conf
         });
   }
   tasks.wait();
-  shared.copy_back();
   return results;
 }
 
-SpectronPlaneResult run_spectron_plane_gpu(const SpectronConfig &config, SpectronPlaneInputs &in)
+SpectronPlaneResult run_spectron_plane_gpu(GpuSpectronRun &gpu_run, const SpectronConfig &config,
+                                           SpectronPlaneInputs &in, std::size_t group_index)
 {
+  // the lot's groups are indexed like the run's; only the plane's is read
   SpectronLot lot;
-  lot.groups.push_back(in);
+  lot.groups.resize(group_index + 1);
+  lot.groups[group_index] = in;
   lot.planes.push_back(SpectronLotPlane{.cube = in.cube,
                                         .cube_band_stride = in.cube_band_stride,
                                         .cube_u = in.cube_u,
@@ -207,9 +202,9 @@ SpectronPlaneResult run_spectron_plane_gpu(const SpectronConfig &config, Spectro
                                         .bmaj = in.bmaj,
                                         .bmin = in.bmin,
                                         .bpa = in.bpa,
-                                        .group_index = 0});
+                                        .group_index = group_index});
   std::vector<std::exception_ptr> errors;
-  std::vector<SpectronPlaneResult> results = run_spectron_lot_gpu(config, lot, errors);
+  std::vector<SpectronPlaneResult> results = run_spectron_lot_gpu(gpu_run, config, lot, errors);
   if (errors.front())
   {
     std::rethrow_exception(errors.front());

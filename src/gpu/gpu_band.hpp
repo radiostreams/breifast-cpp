@@ -2,7 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
+#include <mutex>
 #include <tuple>
 #include <vector>
 
@@ -12,7 +12,6 @@
 namespace breifast
 {
 struct SpectronConfig;
-struct SpectronLot;
 } // namespace breifast
 
 /**
@@ -199,7 +198,7 @@ template <typename T> struct DeviceBandArray
 };
 
 /**
- * \brief One group of the lot on the device: its inputs, and pointers to its accumulators.
+ * \brief One group of the run on the device: its inputs and its sums.
  */
 struct GpuSpectronGroup
 {
@@ -215,48 +214,20 @@ struct GpuSpectronGroup
   DeviceVector<float> selfnoise;
   DeviceVector<float> baseline_flux;
 
-  // pointers into GpuSpectronShared's copies, null when the group has none
-  double *pb_ivar = nullptr; ///< (nfreq, ny, nx)
-  double *spvar_sum = nullptr;
-  double *spskew_sum = nullptr;
-  double *spkurt_sum = nullptr;
-  double *spinvvar_sum = nullptr;
-  double *spmodel_sum = nullptr;
-  std::int64_t *spvar_counts = nullptr;
+  // copies of the group's sums (SpectronGroup's buffers), empty when the group has none
+  DeviceVector<double> pb_ivar; ///< (nfreq, ny, nx)
+  DeviceVector<double> spvar_sum;
+  DeviceVector<double> spskew_sum;
+  DeviceVector<double> spkurt_sum;
+  DeviceVector<double> spinvvar_sum;
+  DeviceVector<double> spmodel_sum;
+  DeviceVector<std::int64_t> spvar_counts;
+  DeviceVector<double> pb_var_sum; ///< (nfreq, ny, nx)
+
+  // the run's copies of the maxima, which every group shares, or null when the group has no sums
   double *spvar_max = nullptr;  ///< (nslots, ny, nx)
   double *spkurt_max = nullptr; ///< (nslots, ny, nx)
   std::int32_t n_slots = 0;
-  double *pb_var_sum = nullptr; ///< (nfreq, ny, nx)
-};
-
-/**
- * \brief What the planes of a lot share on the device: the groups, the dipole sources and the accumulators.
- *
- * Each distinct host accumulator has one device copy, so that groups given the same array (the maxima) add into the
- * same buffer. pb_var_counts stays on the host.
- */
-struct GpuSpectronShared
-{
-  /**
-   * \brief Replaces the contents with the lot's groups and accumulators and the config's dipole sources, and waits for
-   * the copies.
-   *
-   * \param config  the run's settings
-   * \param lot     the lot
-   */
-  void assign(const breifast::SpectronConfig &config, const breifast::SpectronLot &lot);
-
-  /**
-   * \brief Copies every accumulator back into its host array, and waits for the copies.
-   */
-  void copy_back();
-
-  std::vector<GpuSpectronGroup> groups; ///< indexed like lot.groups
-  DeviceVector<double> dip_x;
-  DeviceVector<double> dip_y;
-  DeviceVector<double> dip_flux;
-  std::map<double *, DeviceVector<double>> accumulators;       ///< by host pointer
-  std::map<std::int64_t *, DeviceVector<std::int64_t>> counts; ///< by host pointer
 };
 
 /**
@@ -336,5 +307,25 @@ struct GpuSpectronSlot
   GpuSpectronSlot(GpuSpectronSlot &&) = default;
   GpuSpectronSlot &operator=(const GpuSpectronSlot &) = delete;
   GpuSpectronSlot &operator=(GpuSpectronSlot &&) = default;
+};
+
+/**
+ * \brief A run on the device: copies of its groups, maxima and dipole sources, made once when the run is built
+ *        (upload_run), and the slots its planes use. pb_var_counts stays on the host.
+ */
+struct GpuSpectronRun
+{
+  std::vector<GpuSpectronGroup> groups; ///< indexed like SpectronRun::groups
+  DeviceVector<double> spvar_max;       ///< (nslots, ny, nx), or empty
+  DeviceVector<double> spkurt_max;      ///< (nslots, ny, nx), or empty
+  DeviceVector<double> dip_x;
+  DeviceVector<double> dip_y;
+  DeviceVector<double> dip_flux;
+
+  /// one call at a time: concurrent calls would only compete for the GPU, and share the slots
+  std::mutex mutex;
+  /// one plane in flight per slot; kept from call to call, so that a call allocates only what the earlier ones did not
+  std::vector<GpuSpectronSlot> slots;
+  std::size_t bytes_per_kept_slot = 0; ///< the most device bytes a kept slot was sized for
 };
 } // namespace breifast::gpu

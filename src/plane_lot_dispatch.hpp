@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -230,6 +231,11 @@ struct SpectronGroup
   SpectronGroup &operator=(SpectronGroup &&) = default;
 };
 
+namespace gpu
+{
+struct GpuSpectronRun; // gpu/gpu_band.hpp, which needs the CUDA headers
+} // namespace gpu
+
 /**
  * \brief One run of the spectron pipeline, built once: its settings, the baseline image, the maxima and one group per
  *        Stokes slot.
@@ -244,6 +250,8 @@ struct SpectronRun
   double *caller_spkurt_max = nullptr; ///< the same for spkurt_max
   std::vector<SpectronGroup> groups;
   bool use_gpu = false;
+  /// the run on the device with use_gpu, else null; a shared_ptr, which code without the CUDA headers can destroy
+  std::shared_ptr<gpu::GpuSpectronRun> gpu_run;
 
   static constexpr std::size_t lock_chunks = 256; ///< chunks of the pixels the planes add into, each with its lock
   /// one lock per chunk of the pixels of every group's pb_ivar

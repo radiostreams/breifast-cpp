@@ -571,17 +571,30 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::li
   {
     run->groups.push_back(make_group(*run, py::reinterpret_borrow<py::dict>(item), widths, baseline));
   }
+#ifdef BREIFAST_HAVE_GPU
+  if (use_gpu)
+  {
+    run->gpu_run = gpu::upload_run(*run);
+  }
+#endif
   return run;
 }
 
 /**
- * \brief Copies the run's pb_ivar, accumulators and maxima back into the caller's arrays, once the planes are done.
+ * \brief Copies the run's pb_ivar, accumulators and maxima back into the caller's arrays, once the planes are done;
+ *        on the GPU, from the device into the run's buffers first.
  *
- * \param run  the run
+ * \param run  [in,out] the run
  */
-void finish_run(const SpectronRun &run)
+void finish_run(SpectronRun &run)
 {
   py::gil_scoped_release release;
+#ifdef BREIFAST_HAVE_GPU
+  if (run.gpu_run)
+  {
+    gpu::download_run(*run.gpu_run, run);
+  }
+#endif
   std::copy(run.spvar_max.begin(), run.spvar_max.end(), run.caller_spvar_max);
   std::copy(run.spkurt_max.begin(), run.spkurt_max.end(), run.caller_spkurt_max);
   for (const SpectronGroup &group : run.groups)
@@ -702,7 +715,7 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
 #ifdef BREIFAST_HAVE_GPU
     if (run.use_gpu)
     {
-      out = gpu::run_spectron_plane_gpu(config, in);
+      out = gpu::run_spectron_plane_gpu(*run.gpu_run, config, in, group);
     }
     else
     {
@@ -844,7 +857,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
 #ifdef BREIFAST_HAVE_GPU
     if (run.use_gpu)
     {
-      results = gpu::run_spectron_lot_gpu(config, lot, errors);
+      results = gpu::run_spectron_lot_gpu(*run.gpu_run, config, lot, errors);
     }
     else
     {
