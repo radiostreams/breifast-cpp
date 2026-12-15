@@ -134,9 +134,9 @@ std::shared_ptr<GpuSpectronRun> upload_run(const SpectronRun &run)
       device.n_slots = inputs.accumulate->nslots;
     }
   }
-  gpu_run->dip_x.assign(config.dip_x.data(), config.dip_x.size());
-  gpu_run->dip_y.assign(config.dip_y.data(), config.dip_y.size());
-  gpu_run->dip_flux.assign(config.dip_flux.data(), config.dip_flux.size());
+  gpu_run->dipole_source_x.assign(config.dipole_source_x.data(), config.dipole_source_x.size());
+  gpu_run->dipole_source_y.assign(config.dipole_source_y.data(), config.dipole_source_y.size());
+  gpu_run->dipole_source_flux.assign(config.dipole_source_flux.data(), config.dipole_source_flux.size());
   Stream::local_stream().synchronize();
   return gpu_run;
 }
@@ -712,7 +712,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
            .dilation_steps = geometry->dilation_steps,
            .core_template_sum2 = geometry->core_template_sum2,
            .n_core = static_cast<std::uint32_t>(geometry->n_core)};
-    if (!config.dip_x.empty())
+    if (!config.dipole_source_x.empty())
     {
       dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
     }
@@ -747,8 +747,10 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   if (dipole_radius > 0.)
   {
     const GpuDipoleSources sources{
-        .x = gpu_run.dip_x.data(), .y = gpu_run.dip_y.data(), .flux = gpu_run.dip_flux.data(),
-        .n = config.dip_x.size()};
+        .x = gpu_run.dipole_source_x.data(),
+        .y = gpu_run.dipole_source_y.data(),
+        .flux = gpu_run.dipole_source_flux.data(),
+        .n = config.dipole_source_x.size()};
     gpu_island_dipole(workspace.plane.data(), config.ny, config.nx, result.islands.peak_y.data(),
                       result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, dipole_radius,
                       slot.islands.source_flux.data(), slot.islands.mirror_ratio.data(), slot.islands.separation.data(),

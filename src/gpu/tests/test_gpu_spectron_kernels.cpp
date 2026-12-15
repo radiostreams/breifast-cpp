@@ -1479,9 +1479,9 @@ TEST_CASE("upload_run copies the run's groups and download_run gives the sums ba
   run.config.nx = n_x;
   run.config.nfreq = n_bands;
   run.config.subtract_mean = false;
-  run.config.dip_x = {1.5, 2.5};
-  run.config.dip_y = {0.5, 3.5};
-  run.config.dip_flux = {10., 20.};
+  run.config.dipole_source_x = {1.5, 2.5};
+  run.config.dipole_source_y = {0.5, 3.5};
+  run.config.dipole_source_flux = {10., 20.};
 
   // bands with a padded stride, a broadcast band, and 2D images
   std::vector<std::uint8_t> accept_mask(static_cast<std::size_t>(padded_stride) * n_bands, 7);
@@ -1542,7 +1542,7 @@ TEST_CASE("upload_run copies the run's groups and download_run gives the sums ba
   CHECK(group.flux_cutoff.plane(0) == nullptr);
   CHECK(download(group.selfnoise_offset, stream) == selfnoise_offset);
   CHECK(group.dde_noise.data() == nullptr);
-  CHECK(download(gpu_run->dip_flux, stream) == run.config.dip_flux);
+  CHECK(download(gpu_run->dipole_source_flux, stream) == run.config.dipole_source_flux);
 
   CHECK(gpu_run->groups[0].spvar_max == gpu_run->spvar_max.data());
   CHECK(gpu_run->groups[1].spvar_max == gpu_run->spvar_max.data());

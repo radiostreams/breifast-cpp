@@ -36,7 +36,7 @@ def make_config(estimator):
     cfg.edge_margin = 4
     cfg.min_sigma_rms = 3.0
     cfg.beam_size = True
-    cfg.dip_x, cfg.dip_y, cfg.dip_flux = [30.0], [40.0], [0.01]
+    cfg.dipole_source_x, cfg.dipole_source_y, cfg.dipole_source_flux = [30.0], [40.0], [0.01]
     cfg.dipole_radius = 2.5
     return cfg
 

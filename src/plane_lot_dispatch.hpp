@@ -107,9 +107,10 @@ struct SpectronConfig
   std::int32_t fixed_halfsize = 0;
   double fixed_bmaj = 0.; ///< the scalar bmaj of a fixed beam (dipole radius)
 
-  std::vector<double> dip_x;
-  std::vector<double> dip_y;
-  std::vector<double> dip_flux;
+  // the continuum sources of the dipole test, from the source catalog, or empty without the test
+  std::vector<double> dipole_source_x;    ///< pixel x (column) of each source
+  std::vector<double> dipole_source_y;    ///< pixel y (row) of each source
+  std::vector<double> dipole_source_flux; ///< |peak flux| of each source
   double dipole_radius = 0.;
 };
 

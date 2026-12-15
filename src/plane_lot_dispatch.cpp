@@ -524,7 +524,7 @@ SpectronSliceBeam spectron_slice_beam(ProcessBandScratch &scratch, const Spectro
   }
   const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
   beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
-  if (!config.dip_x.empty())
+  if (!config.dipole_source_x.empty())
   {
     beam.dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
   }
@@ -619,7 +619,8 @@ void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &
   if (beam.dipole_radius > 0.)
   {
     dipole = islands::island_dipole({plane.data(), plane.size()}, n_y, n_x, static_cast<std::int32_t>(y),
-                                    static_cast<std::int32_t>(x), flux, {config.dip_x, config.dip_y, config.dip_flux},
+                                    static_cast<std::int32_t>(x), flux,
+                                    {config.dipole_source_x, config.dipole_source_y, config.dipole_source_flux},
                                     beam.dipole_radius);
   }
   float boost = 0.F;

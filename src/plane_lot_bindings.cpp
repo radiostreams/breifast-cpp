@@ -114,9 +114,11 @@ void check_config(const SpectronConfig &config)
                                   "), empty or outside the " + std::to_string(config.nfreq) + " channels");
     }
   }
-  if (config.dip_y.size() != config.dip_x.size() || config.dip_flux.size() != config.dip_x.size())
+  if (config.dipole_source_y.size() != config.dipole_source_x.size() ||
+      config.dipole_source_flux.size() != config.dipole_source_x.size())
   {
-    throw std::invalid_argument(where("config") + ": dip_x, dip_y and dip_flux must have the same length");
+    throw std::invalid_argument(where("config") +
+                                ": dipole_source_x, dipole_source_y and dipole_source_flux must have the same length");
   }
 }
 
@@ -960,9 +962,9 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("fixed_kernel", &SpectronConfig::fixed_kernel)
       .def_readwrite("fixed_halfsize", &SpectronConfig::fixed_halfsize)
       .def_readwrite("fixed_bmaj", &SpectronConfig::fixed_bmaj)
-      .def_readwrite("dip_x", &SpectronConfig::dip_x)
-      .def_readwrite("dip_y", &SpectronConfig::dip_y)
-      .def_readwrite("dip_flux", &SpectronConfig::dip_flux)
+      .def_readwrite("dipole_source_x", &SpectronConfig::dipole_source_x)
+      .def_readwrite("dipole_source_y", &SpectronConfig::dipole_source_y)
+      .def_readwrite("dipole_source_flux", &SpectronConfig::dipole_source_flux)
       .def_readwrite("dipole_radius", &SpectronConfig::dipole_radius);
 
   // the run keeps `groups`, `spvar_max` and `spkurt_max` alive: finish copies into their arrays

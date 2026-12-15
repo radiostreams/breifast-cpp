@@ -51,9 +51,9 @@ def make_config(args, slices):
     cfg.min_sigma_rms = 3.0
     cfg.beam_size = True
     rng = np.random.default_rng(7)
-    cfg.dip_x = list(rng.uniform(0, args.nx, 20))
-    cfg.dip_y = list(rng.uniform(0, args.ny, 20))
-    cfg.dip_flux = list(rng.uniform(0.01, 0.1, 20))
+    cfg.dipole_source_x = list(rng.uniform(0, args.nx, 20))
+    cfg.dipole_source_y = list(rng.uniform(0, args.ny, 20))
+    cfg.dipole_source_flux = list(rng.uniform(0.01, 0.1, 20))
     cfg.dipole_radius = 2.5
     return cfg
 

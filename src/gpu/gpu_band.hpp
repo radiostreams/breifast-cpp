@@ -318,9 +318,9 @@ struct GpuSpectronRun
   std::vector<GpuSpectronGroup> groups; ///< indexed like SpectronRun::groups
   DeviceVector<double> spvar_max;       ///< (nslots, ny, nx), or empty
   DeviceVector<double> spkurt_max;      ///< (nslots, ny, nx), or empty
-  DeviceVector<double> dip_x;
-  DeviceVector<double> dip_y;
-  DeviceVector<double> dip_flux;
+  DeviceVector<double> dipole_source_x;
+  DeviceVector<double> dipole_source_y;
+  DeviceVector<double> dipole_source_flux;
 
   /// one call at a time: concurrent calls would only compete for the GPU, and share the slots
   std::mutex mutex;
