@@ -691,9 +691,8 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
   }
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
-  // buffers for the plane, and the slot the kernel changes is written back after it; on the GPU always, as the
-  // buffers are page-locked and the GPU copies from them at full speed
-  const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
+  // buffers for the plane, and the slot the kernel changes is written back after it
+  const bool copy_cube = !contiguous_planes(cube);
   SpectronPlaneInputs in = run.groups[group].inputs;
   in.slice_threshold = checked_thresholds(config, std::move(slice_threshold));
   auto *base = static_cast<char *>(cube.mutable_data());
@@ -781,7 +780,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
   }
   check_shape(cube, ny, nx, "cube");
-  const bool copy_cube = run.use_gpu || !contiguous_planes(cube);
+  const bool copy_cube = !contiguous_planes(cube);
   if (slice_threshold.size() != run.groups.size())
   {
     throw std::invalid_argument(where("slice_threshold") + ": one list per group");
@@ -795,8 +794,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   }
 
   // A cube whose (ny, nx) planes are not C-contiguous ((l, m) stores read as (m, l)) is run on a C-contiguous copy of
-  // the (stokes, time) slots its planes use; the detection slots are written back after the lot. On the GPU the cube
-  // is always copied: the copy is page-locked and the GPU copies from it at full speed.
+  // the (stokes, time) slots its planes use; the detection slots are written back after the lot.
   auto *base = static_cast<char *>(cube.mutable_data());
   const py::ssize_t sb = cube.strides(1);
   const py::ssize_t sy = cube.strides(3);
