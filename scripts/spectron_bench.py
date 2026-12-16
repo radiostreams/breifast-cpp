@@ -14,7 +14,7 @@ has them.
 
 With --dump, the lot is the planes of DIR/plane.<interval>.<Stokes>.npz (cpp_kernel=dump, BREIFAST_CPP_DUMP_DIR), or
 the first N of them by interval: their cubes stacked along time, one group per Stokes, the config and the run's
-arguments of the first plane. The planes add into zeroed accumulators, as procres' lot does. The first run's results
+arguments of DIR/shared.npz. The planes add into zeroed accumulators, as procres' lot does. The first run's results
 are compared with the Python results the files hold, with the tolerances of tests/test_spectron_reference.py, but the
 variance, which goes into the sums; the groups' pb_ivar after the run is compared with the sum of the planes' own.
 
@@ -152,7 +152,7 @@ def load_dump(directory, n_planes):
     arrays, the planes, the slice thresholds by group, the config, the run's arguments and the planes' Python results.
     """
     sys.path.insert(0, TESTS)
-    from test_spectron_reference import load
+    from test_spectron_reference import load_plane, load_shared
 
     entries = []
     for path in glob.glob(os.path.join(directory, "plane.*.npz")):
@@ -165,28 +165,24 @@ def load_dump(directory, n_planes):
         raise ValueError(f"no plane.<interval>.<Stokes>.npz under {directory}")
     intervals = sorted({interval for interval, _, _ in entries})
 
+    config, run_arguments, shared_groups = load_shared(directory)
     cube = None
-    config = None
-    run_arguments = None
     groups = []
     group_index = {}
     slice_threshold = []
     planes = []
     references = []
     for interval, label, path in entries:
-        plane_config, inputs, ref = load(path)
-        plane = inputs["plane"]
+        _, plane, ref = load_plane(path)
         time_index = intervals.index(interval)
         if cube is None:
-            config = plane_config
-            run_arguments = inputs["run"]
             n_slots, nfreq, ny, nx = plane["cube"].shape
             cube = np.empty((n_slots, nfreq, len(intervals), ny, nx), np.float32)
         # every Stokes of an interval saves the same cube
         cube[:, :, time_index] = plane["cube"]
         if label not in group_index:
             group_index[label] = len(groups)
-            groups.append(inputs["group"])
+            groups.append(shared_groups[label])
             slice_threshold.append(plane["slice_threshold"])
         elif plane["slice_threshold"] != slice_threshold[group_index[label]]:
             raise ValueError(f"{path}: slice_threshold differs from the group's first plane; a lot has one per group")

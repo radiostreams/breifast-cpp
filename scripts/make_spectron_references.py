@@ -1,8 +1,8 @@
 """Make the reference planes of tests/test_spectron_reference.py with breifast's Python process_plane.
 
 Each case builds a small synthetic cube with breifast's test helpers and runs process_residual_cube on it in
-cpp_kernel dump mode: every searched plane's SpectronRun and process_plane_spectron arguments and Python results go
-to <out>/<case>/plane.<interval>.<Stokes>.npz.
+cpp_kernel dump mode: the SpectronRun's arguments go to <out>/<case>/shared.npz, and every searched plane's
+process_plane_spectron arguments and Python results to <out>/<case>/plane.<interval>.<Stokes>.npz.
 
 Run it in breifast's environment (breifast installed with its test group, on the spectron-reference-dump branch):
 
@@ -201,7 +201,7 @@ def summary(name, directory):
             counters += f["ref.counters"]
             variance += "ref.variance.spvar" in f.files
             peaks += sum(len(f[k]) for k in f.files if k.startswith("ref.nominal_peaks."))
-    size = sum(os.path.getsize(p) for p in paths)
+    size = sum(os.path.getsize(p) for p in paths + [os.path.join(directory, "shared.npz")])
     print(f"{name:16s} planes {len(paths):2d}  rows {rows:3d}  counters {counters.tolist()}  "
           f"variance {variance}  nominal peaks {peaks:3d}  {size / 1e3:.0f} kB")
 

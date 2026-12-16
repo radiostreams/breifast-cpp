@@ -1,10 +1,10 @@
 """process_plane_spectron gives what breifast's Python process_plane gives, plane by plane.
 
-The references are planes breifast's cpp_kernel.py saves in its dump mode (cpp_kernel=dump, BREIFAST_CPP_DUMP_DIR):
-each plane.<interval>.<Stokes>.npz holds the SpectronConfig fields (config.*), the band slices (band_slices.*), the
-SpectronRun's other arguments (run.*), the arrays of the plane's group without accumulators (group.*),
-process_plane_spectron's arguments but the run and the group (plane.*) and the Python results (ref.*). The tolerances
-are those of cpp_kernel.py's verify mode.
+The references are planes breifast's cpp_kernel.py saves in its dump mode (cpp_kernel=dump, BREIFAST_CPP_DUMP_DIR).
+A directory's shared.npz holds the SpectronConfig fields (config.*), the band slices (band_slices.*), the SpectronRun's
+other arguments (run.*) and the arrays of each Stokes' group without accumulators (group.<Stokes>.*); each
+plane.<interval>.<Stokes>.npz holds process_plane_spectron's arguments but the run and the group (plane.*) and the
+Python results (ref.*). The tolerances are those of cpp_kernel.py's verify mode.
 
 The files are under tests/fixtures/spectron, or $BREIFAST_SPECTRON_REFERENCE_DIR, searched recursively.
 """
@@ -27,9 +27,9 @@ DETECTION_COLUMNS = ("x", "y", "peak_flux", "sigma", "sigma_ext", "sigma_rms", "
 COUNTERS = ("flood_dropped_islands", "flood_dropped_cells", "edge_dropped", "rms_dropped", "flood_tagged")
 
 
-def load(path):
-    """The config, the saved inputs by part (run, group, plane) and the Python results of a saved plane."""
-    with np.load(path) as f:
+def load_shared(directory):
+    """The config, the SpectronRun's other arguments and the groups' arrays by Stokes of a dump directory."""
+    with np.load(os.path.join(directory, "shared.npz")) as f:
         data = {key: f[key] for key in f.files}
     config = breifast_helpers.SpectronConfig()
     for key, value in data.items():
@@ -37,19 +37,39 @@ def load(path):
             setattr(config, key.removeprefix("config."), value.tolist())
     config.set_band_slices(list(zip(data["band_slices.start"].tolist(), data["band_slices.stop"].tolist(),
                                     data["band_slices.label"].tolist())))
-    # the arguments a plane without them saves none of
-    inputs = dict(run=dict(baseline_flux=None), group={}, plane=dict(u_index=None, bmaj=None, bmin=None, bpa=None))
+    run = dict(baseline_flux=None)  # the argument a run without it saves none of
+    groups = {}
     for key, value in data.items():
         part, _, name = key.partition(".")
-        if part in inputs:
-            inputs[part][name] = value
-    plane = inputs["plane"]
+        if part == "run":
+            run[name] = value
+        elif part == "group":
+            label, _, name = name.partition(".")
+            groups.setdefault(label, {})[name] = value
+    return config, run, groups
+
+
+def load_plane(path):
+    """The Stokes, the process_plane_spectron arguments but the run and the group, and the Python results of a saved
+    plane."""
+    with np.load(path) as f:
+        data = {key: f[key] for key in f.files}
+    plane = dict(u_index=None, bmaj=None, bmin=None, bpa=None)  # the arguments a plane without them saves none of
+    plane.update({key.removeprefix("plane."): value for key, value in data.items() if key.startswith("plane.")})
     plane["stokes_index"] = int(plane["stokes_index"])
     if plane["u_index"] is not None:
         plane["u_index"] = int(plane["u_index"])
     plane["slice_threshold"] = plane["slice_threshold"].tolist()
     ref = {key.removeprefix("ref."): value for key, value in data.items() if key.startswith("ref.")}
-    return config, inputs, ref
+    _, _, label, _ = os.path.basename(path).split(".")
+    return label, plane, ref
+
+
+def load(path):
+    """The config, the saved inputs by part (run, group, plane) and the Python results of a saved plane."""
+    config, run, groups = load_shared(os.path.dirname(path))
+    label, plane, ref = load_plane(path)
+    return config, dict(run=run, group=groups[label], plane=plane), ref
 
 
 def run_plane(config, inputs, use_gpu=False):
