@@ -123,7 +123,9 @@ def differences(result, inputs, ref):
             if (f"hist{j}" in ref) != (result["hist"][j] is not None):
                 diffs[f"hist{j}"] = "present in one only"
             elif f"hist{j}" in ref:
-                check(f"hist{j}", ref[f"hist{j}"], result["hist"][j], 0)
+                # the float32 SNR against Python's float64 one moves a few pixels across bin edges: a bin may differ
+                # by 3e-7 of the histogram's total (21 counts in a GX339 plane's 69 M; none below 3.3 M)
+                check(f"hist{j}", ref[f"hist{j}"], result["hist"][j], 0, 3e-7 * np.sum(ref[f"hist{j}"]))
 
     det = result["detections"]
     n_ref = len(ref.get("det.x", []))
