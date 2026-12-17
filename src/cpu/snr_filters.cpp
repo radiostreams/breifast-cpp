@@ -80,7 +80,8 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     mask3.store_unaligned(image_mask_ptr + i_pixel);
 
-    auto bin_index = xsimd::floor(snr + xsimd::batch<float>(static_cast<float>(params.max_sigma_bin)));
+    // floor before the offset: snr + max_sigma_bin rounds up to the next bin within an ulp below an edge
+    auto bin_index = xsimd::floor(snr) + xsimd::batch<float>(static_cast<float>(params.max_sigma_bin));
     bin_index -= xsimd::select(bin_index == xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin)),
                                xsimd::batch<float>(1.F), xsimd::batch<float>(0.F));
 
@@ -136,7 +137,7 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
 
     image_mask_ptr[i_pixel] = mask3;
 
-    float bin_value = std::floor(snr_ptr[i_pixel] + static_cast<float>(params.max_sigma_bin));
+    float bin_value = std::floor(snr_ptr[i_pixel]) + static_cast<float>(params.max_sigma_bin);
     if (bin_value == static_cast<float>(2 * params.max_sigma_bin))
     {
       bin_value -= 1.F;

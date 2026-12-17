@@ -103,7 +103,7 @@ __global__ void __launch_bounds__(block_size, 4)
     const bool mask2 = mask1 && (!flux_cutoff_enabled || fabsf(plane_val) >= flux_threshold);
     const bool mask3 = mask2 && (noise_rejection_disabled || noise <= noise_rejection_threshold);
 
-    float bin_index = floorf(snr + sigma_offset);
+    float bin_index = floorf(snr) + sigma_offset;
     bin_index -= (bin_index == 2.F * sigma_offset ? 1.F : 0.F);
     if (0 <= bin_index && bin_index < n_bins)
     {
