@@ -25,6 +25,7 @@
           pkgs.xtensor
           pkgs.xtl
           pkgs.xsimd
+          pkgs.nlohmann_json
           cuda.cuda_nvcc
           cuda.cuda_cudart
           cuda.cuda_cccl

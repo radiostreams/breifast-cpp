@@ -34,6 +34,7 @@ xtl_dep = dependency('xtl').as_system('system')
 xtensor_dep = dependency('xtensor').as_system('system')
 xsimd_dep = dependency('xsimd').as_system('system')
 numpy_dep = dependency('numpy').as_system('system')
+json_dep = dependency('nlohmann_json').as_system('system')
 
 tbb_version = '2022.3.0'
 tbb_tarball_sha256 = '01598a46c1162c27253a0de0236f520fd8ee8166e9ebb84a4243574f88e6e50a'
@@ -198,6 +199,16 @@ if pytest.found()
     depends : [ext_module],
   )
 endif
+
+# bench.cpp replays a spectron lot written by scripts/convert_spectron_dump.py, without Python, for timing and
+# profiling; bench_gpu (src/gpu) adds its GPU path. Built on request: ninja bench, ninja src/gpu/bench_gpu.
+bench = executable('bench',
+  ['src/bench.cpp'] + cpu_sources + [tbb_build],
+  include_directories : include_directories('src'),
+  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, json_dep],
+  link_args : ['-static-libstdc++', '-static-libgcc'],
+  build_by_default : false,
+)
 
 test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_add_into.cpp',
