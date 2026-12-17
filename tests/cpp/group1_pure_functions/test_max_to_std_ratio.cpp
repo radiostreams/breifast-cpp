@@ -40,6 +40,12 @@ TEST_CASE("max_to_std_ratio matches an independent Python reference of the same 
   }
 }
 
+TEST_CASE("max_to_std_ratio gives breifast.py's float64 value for a 401 x 401 box", "[max_to_std_ratio]")
+{
+  // numpy's value for n = 401^2 (boxsize 400); the search run in float was 1.6e-4 lower
+  CHECK_THAT(ratio_for_boxsize(400), Catch::Matchers::WithinRel(4.449193666, 1e-6));
+}
+
 TEST_CASE("max_to_std_ratio is 0 for a single-sample box (boxsize 0 or 1)", "[max_to_std_ratio]")
 {
   // radius = boxsize/2 = 0 for both, giving n = 1: the median of a single standard normal sample is exactly 0.

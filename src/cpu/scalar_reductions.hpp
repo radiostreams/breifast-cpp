@@ -31,9 +31,10 @@ bool any_finite(std::span<const float> values);
  * \brief Median of the max of `n` iid standard-normal samples (breifast.py:67-74's `max_to_std_ratio`).
  *
  * Finds where the CDF of "max of n samples" crosses 0.5 via a 1000-point search over `[-10, 10]`, linearly
- * interpolating between the two straddling samples. Result is cached in a process-wide map, keyed by `n`, so it's
- * computed at most once per distinct `n`. Defined here so that the GPU host code, which does not link the CPU
- * kernels, can use it.
+ * interpolating between the two straddling samples, in double as breifast.py's numpy (in float, 1 - f keeps few digits
+ * near the crossing: the ratio of a 401 x 401 box was 1.6e-4 low). Result is cached in a process-wide map, keyed by
+ * `n`, so it's computed at most once per distinct `n`. Defined here so that the GPU host code, which does not link the
+ * CPU kernels, can use it.
  *
  * \param n  sample count (typically a postage-stamp box's pixel count)
  * \return the ratio, always non-negative
@@ -43,24 +44,24 @@ inline float max_to_std_ratio(const size_t n)
   const auto compute = [](const size_t n)
   {
     constexpr size_t n_samples = 1'000;
-    constexpr float x_ampl = 10.F;
-    float x_prev = -10.F;
-    float f_prev = 0.5F * (1.F + std::erf(x_prev / std::sqrt(2.F)));
-    float F_prev = 1.F - std::pow(1.f - f_prev, static_cast<float>(n));
+    constexpr double x_ampl = 10.;
+    double x_prev = -10.;
+    double f_prev = 0.5 * (1. + std::erf(x_prev / std::sqrt(2.)));
+    double F_prev = 1. - std::pow(1. - f_prev, static_cast<double>(n));
     for (size_t i = 1; i < n_samples; ++i)
     {
-      const auto x_val = -x_ampl + static_cast<float>(i) * 2.F * x_ampl / static_cast<float>(n_samples - 1);
-      const auto f_val = 0.5F * (1.F + std::erf(x_val / std::sqrt(2.F)));
-      const auto F_val = 1.F - std::pow(1.f - f_val, static_cast<float>(n));
-      if (F_val >= 0.5F)
+      const auto x_val = -x_ampl + static_cast<double>(i) * 2. * x_ampl / static_cast<double>(n_samples - 1);
+      const auto f_val = 0.5 * (1. + std::erf(x_val / std::sqrt(2.)));
+      const auto F_val = 1. - std::pow(1. - f_val, static_cast<double>(n));
+      if (F_val >= 0.5)
       {
-        return std::abs(x_prev + (x_val - x_prev) * (0.5f - F_prev) / (F_val - F_prev));
+        return static_cast<float>(std::abs(x_prev + (x_val - x_prev) * (0.5 - F_prev) / (F_val - F_prev)));
       }
       x_prev = x_val;
       f_prev = f_val;
       F_prev = F_val;
     }
-    return std::abs(x_prev);
+    return static_cast<float>(std::abs(x_prev));
   };
 
   static std::unordered_map<size_t, float> cache;
