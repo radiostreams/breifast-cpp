@@ -553,12 +553,14 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::li
                                       bool use_gpu)
 {
   check_config(config);
-#ifndef BREIFAST_HAVE_GPU
   if (use_gpu)
   {
+#ifdef BREIFAST_HAVE_GPU
+    gpu::require_cuda_device();
+#else
     throw std::runtime_error("breifast_helpers built without GPU support");
-  }
 #endif
+  }
   auto run = std::make_unique<SpectronRun>();
   run->config = config;
   run->use_gpu = use_gpu;
@@ -1040,9 +1042,13 @@ void init_spectron_bindings(py::module_ &m)
 PYBIND11_MODULE(breifast_helpers, m)
 {
 #ifdef BREIFAST_HAVE_GPU
-  m.attr("has_gpu") = true;
-  breifast::gpu::require_cuda_device();
-  breifast::gpu::use_pinned_host_memory();
+  // a GPU build imports without a device too, and its runs use the CPU there
+  const bool has_gpu = breifast::gpu::cuda_device_visible();
+  m.attr("has_gpu") = has_gpu;
+  if (has_gpu)
+  {
+    breifast::gpu::use_pinned_host_memory();
+  }
 #else
   m.attr("has_gpu") = false;
 #endif

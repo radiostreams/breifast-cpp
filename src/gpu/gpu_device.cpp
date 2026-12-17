@@ -57,6 +57,14 @@ void preload_cuda_driver()
 }
 } // namespace
 
+bool cuda_device_visible()
+{
+  preload_cuda_driver();
+
+  int device_count = 0;
+  return cudaGetDeviceCount(&device_count) == cudaSuccess && device_count > 0;
+}
+
 void require_cuda_device()
 {
   preload_cuda_driver();
