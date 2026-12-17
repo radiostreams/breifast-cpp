@@ -27,7 +27,9 @@ inline constexpr uint32_t bins_per_thread = select_bins / block_size; ///< the l
 static_assert(MedianScratch::histogram_bins == select_bins);
 
 /**
- * \brief The values a radix select pass counts: `load4(i4)` gives values 4 * i4 to 4 * i4 + 3, `operator()(i)` value i.
+ * \brief The values a radix select pass counts: `load4(i4)` gives four of the first 4 * (n / 4) values, each of them
+ *        for one i4 < n / 4 (here values 4 * i4 to 4 * i4 + 3), `operator()(i)` value i; the pass counts them in any
+ *        order.
  *
  * This one reads them from memory. A kernel that produces the values folds the first pass in through a source that
  * computes them.

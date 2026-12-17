@@ -658,6 +658,7 @@ struct SpectronNoise
   GpuInverseVarianceSums sums; ///< inverse_variance nullptr: no sums
   float base_factor;           ///< 1 + terms.noise_floor_excess, rounded to float
   float *out_noise_map;
+  size_t n4; ///< n_pixels / 4
 
   /// 4 blocks per SM: 64 registers for the double model term and the sums
   static constexpr unsigned int min_blocks_per_sm = 4;
@@ -709,9 +710,14 @@ struct SpectronNoise
     }
     return result;
   }
+  /// the lanes of a warp read and write 32 consecutive pixels per call, its four calls 128 consecutive pixels
+  /// (four consecutive values per thread used 8 of the 32 bytes of each sector)
   __device__ float4 load4(const size_t i4) const
   {
-    return {(*this)(4 * i4), (*this)(4 * i4 + 1), (*this)(4 * i4 + 2), (*this)(4 * i4 + 3)};
+    const size_t group = i4 / 32;
+    const size_t width = min(size_t{32}, n4 - 32 * group); // fewer lanes in the last group
+    const size_t first = 128 * group + i4 % 32;
+    return {(*this)(first), (*this)(first + width), (*this)(first + 2 * width), (*this)(first + 3 * width)};
   }
 };
 } // namespace
@@ -732,7 +738,8 @@ void gpu_spectron_noise_map(const float *rms, const float *base_noise, const Gpu
                              terms,
                              sums != nullptr ? *sums : GpuInverseVarianceSums{},
                              static_cast<float>(1.0 + terms.noise_floor_excess),
-                             out_noise_map};
+                             out_noise_map,
+                             n_pixels / 4};
   radix_median(source, out_noise_map, n_pixels, false, 1.F, out_median, scratch, stream, true);
 }
 } // namespace breifast::gpu
