@@ -20,6 +20,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -376,7 +377,7 @@ struct SpectronPlaneInputs
 
   // accumulator for the per-band inverse thermal variance (pb_ivar_sum[stokes]), shared between planes
   double *pb_ivar = nullptr;
-  std::mutex *pb_ivar_lock = nullptr;
+  std::span<std::mutex> pb_ivar_locks; ///< one lock per chunk of the pixels of pb_ivar
 
   /**
    * \brief procres' spectral-variance accumulators, folded here so that procres' main thread does not have to.
@@ -393,7 +394,7 @@ struct SpectronPlaneInputs
     std::int32_t nslots = 0;
     double *pb_var_sum = nullptr;     ///< (nfreq, ny, nx)
     int64_t *pb_var_counts = nullptr; ///< (nfreq)
-    std::mutex *lock = nullptr;
+    std::span<std::mutex> locks;      ///< one lock per chunk of the pixels; chunk 0's also guards pb_var_counts
   };
   std::optional<Accumulators> accumulate;
 };
@@ -487,7 +488,7 @@ struct SpectronPlaneResult
 
 struct ProcessBandScratch
 {
-  xt::xtensor<float, 2> row_window_sums;
+  std::vector<float> row_window_sums;
   std::vector<std::int32_t> row_window_counts;
   std::vector<double> column_accumulators;
   std::vector<std::int64_t> column_counts;
@@ -495,28 +496,29 @@ struct ProcessBandScratch
   std::array<std::vector<std::int64_t>, 3> histograms;
   xt::xtensor<float, 2> windows_sums;
   xt::xtensor<float, 2> plane;
-  std::vector<float> median_scratch;
+  std::vector<float> donut;                   ///< a detection's nonzero stamp pixels, workspace of stamp_donut_stats()
+  std::vector<std::uint32_t> radix_histogram; ///< workspace of the radix medians
   xt::xtensor<bool, 2> image_mask;
   xt::xtensor<float, 2> noise_map;
   xt::xtensor<float, 2> stamp;
   xt::xtensor<float, 2> beam_stamp;
   islands::IslandLabels islands;
-  std::vector<double> band_mean;              ///< band means of the spectron path: mean image, cutoff maps
+  std::vector<float> mean_image;              ///< a spectron slice's mean image, averaged over its usable bands
   std::vector<float> snr_cutoff;              ///< a spectron slice's SNR cutoff map, averaged over its usable bands
   std::vector<float> flux_cutoff;             ///< a spectron slice's flux cutoff map, averaged over its usable bands
   xt::xtensor<bool, 2> nominal_mask;          ///< a spectron slice's pixels above the nominal threshold
   xt::xtensor<float, 2> beam_kernel;          ///< a spectron slice's beam kernel
   xt::xtensor<float, 2> psf_stamp;            ///< stamp of a spectron detection's PSF-shape measurement
   std::vector<std::int32_t> psf_distance;     ///< workspace of stamp_psf_shape()
-  std::vector<double> band_iv;                ///< a spectron single-band slice's inverse variance, for pb_ivar
+  std::vector<double> band_iv;                ///< one chunk of a spectron single-band slice's inverse variance
 };
 
 /**
  * \brief Local RMS noise estimate: a sliding `boxsize x boxsize` box filter over `plane`, edge-corrected so border
  *        windows use only their true (in-bounds) pixel count.
  *
- * Two separable passes: running sums of `plane^2` along each row into `scratch.row_window_sums`, then along each
- * column into `scratch.windows_sums`. The caller applies `make_noise_map(method='std')`'s median floor.
+ * Two separable passes: running sums of `plane^2` along each row, one row at a time into `scratch.row_window_sums`,
+ * then along each column into `scratch.windows_sums`. The caller applies `make_noise_map(method='std')`'s median floor.
  *
  * \param scratch  [in,out] buffers reused across calls: the running sums and the result live here
  * \param plane    2D image to compute the noise map over

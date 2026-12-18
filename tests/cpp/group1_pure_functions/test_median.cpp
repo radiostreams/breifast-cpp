@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <random>
 #include <vector>
@@ -31,14 +32,16 @@ bool same_value(float a, float b)
 float median(const std::vector<float> &values, std::vector<float> &scratch)
 {
   const float nth = median_of<float>({values.data(), values.size()}, scratch);
-  CHECK(same_value(radix_median_of({values.data(), values.size()}), nth));
+  std::vector<std::uint32_t> histogram;
+  CHECK(same_value(radix_median_of({values.data(), values.size()}, histogram), nth));
   return nth;
 }
 
 float median_abs(const std::vector<float> &values, std::vector<float> &scratch)
 {
   const float nth = median_of_abs<float>({values.data(), values.size()}, scratch);
-  CHECK(same_value(radix_median_of_abs({values.data(), values.size()}), nth));
+  std::vector<std::uint32_t> histogram;
+  CHECK(same_value(radix_median_of_abs({values.data(), values.size()}, histogram), nth));
   return nth;
 }
 } // namespace
@@ -148,6 +151,7 @@ TEST_CASE("radix_median_of and radix_median_of_abs return the same value as the 
   // falling in a lower bin (heavy ties, few distinct values), key ordering around zero and at the extremes.
   std::mt19937 rng(20260929);
   std::vector<float> scratch;
+  std::vector<std::uint32_t> histogram;
   size_t checked = 0;
   for (int trial = 0; trial < 6000; ++trial)
   {
@@ -183,9 +187,9 @@ TEST_CASE("radix_median_of and radix_median_of_abs return the same value as the 
     }
     INFO("trial=" << trial << " mode=" << mode << " n=" << n);
     const float expected = median(values, scratch);
-    const float actual = radix_median_of({values.data(), values.size()});
+    const float actual = radix_median_of({values.data(), values.size()}, histogram);
     CHECK(same_value(actual, expected));
-    CHECK_THAT(radix_median_of_abs({values.data(), values.size()}), WithinRel(median_abs(values, scratch)));
+    CHECK_THAT(radix_median_of_abs({values.data(), values.size()}, histogram), WithinRel(median_abs(values, scratch)));
     ++checked;
   }
   CHECK(checked == 6000);
@@ -221,9 +225,11 @@ TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs leave NaNs of both sign
 {
   constexpr float inf = std::numeric_limits<float>::infinity();
   REQUIRE(std::signbit(negative_nan));
-  const auto nanmedian = [](std::vector<float> values) { return radix_nanmedian_of({values.data(), values.size()}); };
-  const auto nanmedian_abs = [](std::vector<float> values)
-  { return radix_nanmedian_of_abs({values.data(), values.size()}); };
+  std::vector<std::uint32_t> histogram;
+  const auto nanmedian = [&histogram](std::vector<float> values)
+  { return radix_nanmedian_of({values.data(), values.size()}, histogram); };
+  const auto nanmedian_abs = [&histogram](std::vector<float> values)
+  { return radix_nanmedian_of_abs({values.data(), values.size()}, histogram); };
 
   // Odd and even counts of the values that are not NaN.
   CHECK(nanmedian({positive_nan, 3.F, negative_nan, 1.F, 2.F}) == 2.F);
@@ -251,6 +257,7 @@ TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs return the nth_element 
   // from none to all, with random signs; values with heavy ties so that rank k-1 often falls in a lower bin.
   std::mt19937 rng(20261203);
   std::vector<float> scratch;
+  std::vector<std::uint32_t> histogram;
   for (int trial = 0; trial < 3000; ++trial)
   {
     const size_t n = 1 + rng() % (trial % 10 == 0 ? 5000 : 40);
@@ -272,7 +279,7 @@ TEST_CASE("radix_nanmedian_of and radix_nanmedian_of_abs return the nth_element 
     const auto kept = without_nan(values);
     const float expected = kept.empty() ? positive_nan : median_of<float>({kept.data(), kept.size()}, scratch);
     const float expected_abs = kept.empty() ? positive_nan : median_of_abs<float>({kept.data(), kept.size()}, scratch);
-    CHECK(same_value(radix_nanmedian_of({values.data(), values.size()}), expected));
-    CHECK(same_value(radix_nanmedian_of_abs({values.data(), values.size()}), expected_abs));
+    CHECK(same_value(radix_nanmedian_of({values.data(), values.size()}, histogram), expected));
+    CHECK(same_value(radix_nanmedian_of_abs({values.data(), values.size()}, histogram), expected_abs));
   }
 }

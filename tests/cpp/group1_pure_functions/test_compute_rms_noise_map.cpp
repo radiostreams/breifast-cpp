@@ -25,7 +25,7 @@ xt::xtensor<float, 2> floored_rms_noise_map(ProcessBandScratch &scratch, const x
                                             std::int32_t boxsize)
 {
   xt::xtensor<float, 2> noise_map = compute_rms_noise_map(scratch, plane, boxsize);
-  const float floor = detail::median::radix_median_of({noise_map.data(), noise_map.size()});
+  const float floor = detail::median::radix_median_of({noise_map.data(), noise_map.size()}, scratch.radix_histogram);
   for (auto &value : noise_map)
   {
     value = std::max(value, floor);

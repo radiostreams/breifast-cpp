@@ -780,10 +780,11 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   SpectronPlaneInputs in = shared_inputs(config, chanwidth, accept_mask, mean_image, snr_cutoff, flux_cutoff,
                                          selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt,
                                          selfnoise, baseline_flux, std::move(slice_threshold), pb_ivar, accumulators);
+  // a single chunk: each accumulator is added to under one lock
   if (in.pb_ivar)
-    in.pb_ivar_lock = &pb_ivar_mutex;
+    in.pb_ivar_locks = {&pb_ivar_mutex, 1};
   if (in.accumulate)
-    in.accumulate->lock = &accumulate_mutex;
+    in.accumulate->locks = {&accumulate_mutex, 1};
   auto *base = static_cast<char *>(cube.mutable_data());
   char *slot = base + stokes_index * cube.strides(0);
   char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<std::int32_t>() * cube.strides(0);

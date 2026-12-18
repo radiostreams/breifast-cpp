@@ -1,8 +1,9 @@
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <random>
 #include <vector>
 
-#include <catch2/catch_approx.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <xtensor/containers/xtensor.hpp>
@@ -12,7 +13,6 @@
 #include "../test_helpers.hpp"
 
 using breifast::plane_lot::detail::band_mean;
-using Catch::Approx;
 
 namespace
 {
@@ -29,10 +29,10 @@ constexpr size_t n_pixels = 7;
  * \return the mean plane
  */
 template <typename T>
-std::vector<double> run_band_mean(const std::vector<T> &band_array, const xt::xtensor<bool, 1> &usable,
-                                  std::int32_t band_start, std::int32_t band_stop, double prefill = 0.)
+std::vector<float> run_band_mean(const std::vector<T> &band_array, const xt::xtensor<bool, 1> &usable,
+                                 std::int32_t band_start, std::int32_t band_stop, float prefill = 0.F)
 {
-  std::vector<double> out(n_pixels, prefill);
+  std::vector<float> out(n_pixels, prefill);
   band_mean<T>(band_array, n_pixels, {usable.data(), usable.size()}, n_pixels, band_start, band_stop, out);
   return out;
 }
@@ -68,7 +68,7 @@ TEMPLATE_TEST_CASE("band_mean averages the usable channels of the band only", "[
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
   {
     INFO("pixel " << i_pixel);
-    CHECK(out[i_pixel] == Approx(sums[i_pixel] / 3.).epsilon(1e-15));
+    CHECK(out[i_pixel] == static_cast<float>(sums[i_pixel] * (1. / 3.)));
   }
 }
 
@@ -83,7 +83,7 @@ TEMPLATE_TEST_CASE("band_mean on a single usable channel returns that channel ex
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
   {
     INFO("pixel " << i_pixel);
-    CHECK(out[i_pixel] == static_cast<double>(array[3 * n_pixels + i_pixel]));
+    CHECK(out[i_pixel] == static_cast<float>(array[3 * n_pixels + i_pixel]));
   }
 }
 
@@ -92,27 +92,60 @@ TEMPLATE_TEST_CASE("band_mean overwrites the stale values of out", "[band_mean]"
   const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
   const auto array = poisoned_array<TestType>();
 
-  const auto from_nan = run_band_mean(array, usable, 1, 6, std::numeric_limits<double>::quiet_NaN());
-  const auto from_garbage = run_band_mean(array, usable, 1, 6, 1.0e300);
-  const auto from_zero = run_band_mean(array, usable, 1, 6, 0.);
+  const auto from_nan = run_band_mean(array, usable, 1, 6, std::numeric_limits<float>::quiet_NaN());
+  const auto from_garbage = run_band_mean(array, usable, 1, 6, 1.0e30F);
+  const auto from_zero = run_band_mean(array, usable, 1, 6, 0.F);
 
   CHECK(from_nan == from_zero);
   CHECK(from_garbage == from_zero);
 }
 
-TEST_CASE("band_mean keeps the double precision of a double array", "[band_mean]")
+TEST_CASE("band_mean adds the channels in double before rounding the mean to float", "[band_mean]")
 {
-  // 1 + 2^-40 is not representable in float: a float accumulator or cast would round the mean to 1.
-  const double value = 1. + std::ldexp(1., -40);
-  std::vector<double> array(2 * n_pixels, value);
-  const xt::xtensor<bool, 1> usable = {true, true};
+  // 2^24 + 1 + 1: a float accumulator loses both ones (mean 5592405.5F), the double sum keeps them (mean 5592406).
+  std::vector<float> array(3 * n_pixels, 1.F);
+  std::fill_n(array.begin(), n_pixels, 16777216.F);
+  const xt::xtensor<bool, 1> usable = {true, true, true};
 
-  const auto out = run_band_mean(array, usable, 0, 2);
+  const auto out = run_band_mean(array, usable, 0, 3);
 
   for (size_t i_pixel = 0; i_pixel < n_pixels; ++i_pixel)
   {
     INFO("pixel " << i_pixel);
-    CHECK(out[i_pixel] == value);
+    CHECK(out[i_pixel] == 5592406.F);
+  }
+}
+
+TEST_CASE("band_mean gives the rounded double mean of each pixel across its blocks of pixels", "[band_mean]")
+{
+  // More pixels than a few blocks, not a multiple of the block size, normal values of several scales.
+  constexpr size_t n_large = 5000;
+  constexpr std::int32_t n_channels = 9;
+  const xt::xtensor<bool, 1> usable = {true, false, true, true, false, true, true, true, true};
+  std::mt19937 generator(7);
+  std::normal_distribution<float> normal(0.F, 1.F);
+  std::vector<float> array(static_cast<size_t>(n_channels) * n_large);
+  for (size_t i = 0; i < array.size(); ++i)
+  {
+    array[i] = normal(generator) * std::ldexp(1.F, static_cast<int>(i % 41) - 20);
+  }
+
+  std::vector<float> out(n_large);
+  band_mean<float>(array, n_large, {usable.data(), usable.size()}, n_large, 1, n_channels, out);
+
+  // the mean as the double plane gave it: 0, then each usable channel of [1, 9) in order, times 1 / 6
+  for (size_t i_pixel = 0; i_pixel < n_large; ++i_pixel)
+  {
+    double sum = 0.;
+    for (std::int32_t i_channel = 1; i_channel < n_channels; ++i_channel)
+    {
+      if (usable(static_cast<size_t>(i_channel)))
+      {
+        sum += static_cast<double>(array[static_cast<size_t>(i_channel) * n_large + i_pixel]);
+      }
+    }
+    INFO("pixel " << i_pixel);
+    CHECK(out[i_pixel] == static_cast<float>(sum * (1. / 6.)));
   }
 }
 
@@ -126,7 +159,7 @@ TEMPLATE_TEST_CASE("band_mean reads the channels band_stride apart, and one shar
   // the channels 3 elements apart past their 7 pixels, NaN in between
   const size_t stride = n_pixels + 3;
   const auto strided = with_channel_stride(array, n_pixels, stride, std::numeric_limits<TestType>::quiet_NaN());
-  std::vector<double> out(n_pixels);
+  std::vector<float> out(n_pixels);
   band_mean<TestType>(strided, stride, usable, n_pixels, 1, 6, out);
   CHECK(out == expected);
 
@@ -137,7 +170,7 @@ TEMPLATE_TEST_CASE("band_mean reads the channels band_stride apart, and one shar
   {
     repeated.insert(repeated.end(), shared.begin(), shared.end());
   }
-  std::vector<double> from_shared(n_pixels);
+  std::vector<float> from_shared(n_pixels);
   band_mean<TestType>(shared, 0, usable, n_pixels, 1, 6, from_shared);
   CHECK(from_shared == run_band_mean(repeated, usable, 1, 6));
 }

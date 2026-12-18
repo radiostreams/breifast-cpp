@@ -21,9 +21,13 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
   BREIFAST_CHECK(noise_map.size() == n_pixels && out_snr.size() == n_pixels && image_mask.size() == n_pixels,
                  "the noise map, the SNR and the mask hold one value per pixel");
   BREIFAST_CHECK(params.max_sigma_bin > 0, "max_sigma_bin is positive");
-  BREIFAST_CHECK(std::ranges::all_of(histograms, [&](const auto &histogram)
-                                     { return histogram.size() == static_cast<size_t>(2 * params.max_sigma_bin); }),
-                 "each histogram has 2 * max_sigma_bin bins");
+  // the histograms the detail level fills: 0 and 1 above 1, 2 above 0; the spectron path leaves the others empty
+  for (size_t level = 0; level < histograms.size(); ++level)
+  {
+    const bool filled = params.histogram_detail > (level == 2 ? 0 : 1);
+    BREIFAST_CHECK(!filled || histograms[level].size() == static_cast<size_t>(2 * params.max_sigma_bin),
+                   "each histogram the detail level fills has 2 * max_sigma_bin bins");
+  }
   BREIFAST_CHECK(snr_cutoff_plane.empty() || snr_cutoff_plane.size() == n_pixels,
                  "the SNR cutoff plane is empty or holds one value per pixel");
   BREIFAST_CHECK(flux_cutoff_plane.empty() || flux_cutoff_plane.size() == n_pixels,

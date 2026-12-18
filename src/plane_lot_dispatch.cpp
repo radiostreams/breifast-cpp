@@ -32,8 +32,8 @@ const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, 
   const size_t n_y = plane.shape(0);
   const size_t n_x = plane.shape(1);
   scratch.windows_sums.resize({n_y, n_x});
-  scratch.row_window_sums.resize({n_y, n_x});
-  scratch.row_window_counts.resize(n_y * n_x);
+  scratch.row_window_sums.resize(n_x);
+  scratch.row_window_counts.resize(n_x);
   scratch.column_accumulators.resize(n_x);
   scratch.column_counts.resize(n_x);
   plane_lot::detail::rms_noise_map(
@@ -203,14 +203,15 @@ NoiseStage noise_stage(ProcessBandScratch &scratch, const PlaneBatchGroup &group
   {
     // make_noise_map(method='std'): pixels below the map's own median are raised to it.
     const auto &rms = compute_rms_noise_map(scratch, plane, config.boxsize);
-    rms_floor = detail::median::radix_median_of({rms.data(), rms.size()});
+    rms_floor = detail::median::radix_median_of({rms.data(), rms.size()}, scratch.radix_histogram);
     plane_lot::detail::combine_noise_map_rms({rms.data(), rms.size()}, rms_floor, noise_terms, noise_map_span);
   }
   else
   {
     plane_lot::detail::combine_noise_map_constant(noise_global_mad(), noise_terms, noise_map_span);
   }
-  const float median_noise = detail::median::radix_median_of({noise_map.data(), noise_map.size()});
+  const float median_noise =
+      detail::median::radix_median_of({noise_map.data(), noise_map.size()}, scratch.radix_histogram);
   return {median_noise, rms_floor};
 }
 
@@ -277,7 +278,8 @@ IslandStatistics island_statistics(ProcessBandScratch &scratch, const PlaneConfi
                                                          beam_kernel_halfsize, adjacent_noise);
   }
 
-  const auto donut = plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, radius);
+  const auto donut = plane_lot::detail::stamp_donut_stats({sub_image.data(), sub_image.size()}, radius, scratch.donut,
+                                                          scratch.radix_histogram);
   const auto rms = donut.stddev;
   const auto lmad = donut.lmad;
 
@@ -329,7 +331,8 @@ inline void process_band(ProcessBandScratch &scratch, PlaneBatchItem &item, cons
   {
     if (!global_mad_cache)
     {
-      global_mad_cache = detail::median::radix_median_of_abs({plane.data(), plane.size()}) * 1.4826F;
+      global_mad_cache =
+          detail::median::radix_median_of_abs({plane.data(), plane.size()}, scratch.radix_histogram) * 1.4826F;
     }
     return *global_mad_cache;
   };
@@ -516,12 +519,12 @@ std::span<const T> band_span(const T *data, std::ptrdiff_t band_stride, std::int
  * \param sumww    sum of their weights
  * \param plane    [out] `[n_pixels]` the slice's image
  * \param mask     [out] `[n_pixels]` the accept mask
- * \param scratch  [out] `[n_pixels]` workspace for the band mean
+ * \param mean     [out] `[n_pixels]` workspace for the mean image of a multi-band slice
  * \return false when the slice is skipped
  */
 bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
                  std::span<const bool> usable, std::int32_t n_used, float sumww, std::span<float> plane,
-                 std::span<bool> mask, std::span<double> scratch)
+                 std::span<bool> mask, std::span<float> mean)
 {
   const size_t n_pixels = plane.size();
   const bool single = slice.stop - slice.start == 1;
@@ -544,18 +547,40 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
   {
     return false;
   }
-  if (config.subtract_mean)
+  if (config.subtract_mean && single)
+  {
+    // the mean of one channel is that channel
+    plane_lot::detail::subtract_into({in.mean_image.plane(slice.start), n_pixels}, plane);
+    std::copy_n(plane.data(), n_pixels, channel);
+  }
+  else if (config.subtract_mean)
   {
     plane_lot::detail::band_mean<float>(
         band_span(in.mean_image.data, in.mean_image.band_stride, config.nfreq, n_pixels), in.mean_image.band_stride,
-        usable, n_pixels, slice.start, slice.stop, scratch);
-    plane_lot::detail::subtract_into(scratch, plane);
-    if (single)
-    {
-      std::copy_n(plane.data(), n_pixels, channel);
-    }
+        usable, n_pixels, slice.start, slice.stop, mean);
+    plane_lot::detail::subtract_into(mean, plane);
   }
   return true;
+}
+
+/**
+ * \brief Calls `add(begin, end)` on every chunk of the pixels, each under its own lock.
+ *
+ * The pixels `[0, n_pixels)` are cut into `locks.size()` chunks; chunk i is added to under `locks[i]`, so that planes
+ * adding at the same time work on different chunks.
+ *
+ * \param locks     one lock per chunk; a single lock adds every pixel at once
+ * \param n_pixels  number of pixels
+ * \param add       `add(begin, end)` adds pixels `[begin, end)`; chunk 0 starts at `begin == 0`
+ */
+template <typename Add> void add_by_chunks(std::span<std::mutex> locks, const size_t n_pixels, Add add)
+{
+  const size_t n_chunks = locks.size();
+  for (size_t chunk = 0; chunk < n_chunks; ++chunk)
+  {
+    const std::lock_guard<std::mutex> guard(locks[chunk]);
+    add(chunk * n_pixels / n_chunks, (chunk + 1) * n_pixels / n_chunks);
+  }
 }
 
 /**
@@ -567,6 +592,25 @@ struct SpectronNoise
   float rms_floor = 0.F;  ///< median of the rms map, which raises its lower pixels; 0 in the MAD mode
   float median = 0.F;     ///< nanmedian of the noise map
 };
+
+/**
+ * \brief The terms of the pixels [begin, end) of `terms`: each per-pixel map is cut to them, an empty map stays empty.
+ */
+plane_lot::detail::NoiseTerms noise_terms_of_chunk(const plane_lot::detail::NoiseTerms &terms, const size_t begin,
+                                                   const size_t end)
+{
+  const auto cut = [&](std::span<const float> map) { return map.empty() ? map : map.subspan(begin, end - begin); };
+  plane_lot::detail::NoiseTerms chunk = terms;
+  chunk.selfnoise_offset = cut(terms.selfnoise_offset);
+  chunk.dde_noise = cut(terms.dde_noise);
+  chunk.model = cut(terms.model);
+  chunk.scale = cut(terms.scale);
+  if (!terms.band_models.empty())
+  {
+    chunk.band_models = terms.band_models.subspan(begin); // the bands stay band_models_stride apart
+  }
+  return chunk;
+}
 
 /**
  * \brief The noise map of one band slice into `scratch.noise_map`, from the slice's image in `scratch.plane`.
@@ -613,28 +657,61 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
   }
 
   SpectronNoise noise;
-  noise.global_mad = detail::median::radix_nanmedian_of_abs({plane.data(), n_pixels}) * 1.4826F;
+  noise.global_mad =
+      detail::median::radix_nanmedian_of_abs({plane.data(), n_pixels}, scratch.radix_histogram) * 1.4826F;
   auto &noise_map = scratch.noise_map;
   noise_map.resize(plane.shape());
   const std::span<float> noise_map_span(noise_map.data(), n_pixels);
-  if (config.noise_estimator == SpectronConfig::NoiseEstimator::rms)
+  const bool rms_estimator = config.noise_estimator == SpectronConfig::NoiseEstimator::rms;
+  std::span<const float> rms;
+  if (rms_estimator)
   {
-    const auto &rms = compute_rms_noise_map(scratch, plane, config.boxsize);
-    noise.rms_floor = detail::median::radix_median_of({rms.data(), rms.size()});
-    plane_lot::detail::combine_noise_map_rms({rms.data(), rms.size()}, noise.rms_floor, terms, noise_map_span, sums);
+    const auto &rms_map = compute_rms_noise_map(scratch, plane, config.boxsize);
+    rms = {rms_map.data(), rms_map.size()};
+    noise.rms_floor = detail::median::radix_median_of(rms, scratch.radix_histogram);
   }
-  else
+  // the noise map of the pixels [begin, end), adding to `chunk_sums`
+  const auto combine =
+      [&](size_t begin, size_t end, const std::optional<plane_lot::detail::InverseVarianceSums> &chunk_sums)
   {
-    plane_lot::detail::combine_noise_map_constant(noise.global_mad, terms, noise_map_span, sums);
-  }
+    const size_t n = end - begin;
+    const auto chunk_terms = noise_terms_of_chunk(terms, begin, end);
+    if (rms_estimator)
+    {
+      plane_lot::detail::combine_noise_map_rms(rms.subspan(begin, n), noise.rms_floor, chunk_terms,
+                                               noise_map_span.subspan(begin, n), chunk_sums);
+    }
+    else
+    {
+      plane_lot::detail::combine_noise_map_constant(noise.global_mad, chunk_terms, noise_map_span.subspan(begin, n),
+                                                    chunk_sums);
+    }
+  };
 
   if (sums && in.pb_ivar != nullptr)
   {
-    const std::lock_guard<std::mutex> guard(*in.pb_ivar_lock);
-    plane_lot::detail::add_into(sums->band_iv, {in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels, n_pixels});
+    // each chunk's inverse variance is computed into scratch.band_iv, then added into pb_ivar under the chunk's lock
+    double *const channel_ivar = in.pb_ivar + static_cast<size_t>(slice.start) * n_pixels;
+    const size_t n_chunks = in.pb_ivar_locks.size();
+    scratch.band_iv.resize((n_pixels + n_chunks - 1) / n_chunks);
+    for (size_t chunk = 0; chunk < n_chunks; ++chunk)
+    {
+      const size_t begin = chunk * n_pixels / n_chunks;
+      const size_t n = (chunk + 1) * n_pixels / n_chunks - begin;
+      const std::span<double> band_iv(scratch.band_iv.data(), n);
+      combine(begin, begin + n,
+              plane_lot::detail::InverseVarianceSums{sums->inverse_variance.subspan(begin, n),
+                                                     sums->model_excess.subspan(begin, n), band_iv});
+      const std::lock_guard<std::mutex> guard(in.pb_ivar_locks[chunk]);
+      plane_lot::detail::add_into(band_iv, {channel_ivar + begin, n});
+    }
+  }
+  else
+  {
+    combine(0, n_pixels, sums);
   }
 
-  noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels});
+  noise.median = detail::median::radix_nanmedian_of({noise_map.data(), n_pixels}, scratch.radix_histogram);
   return noise;
 }
 
@@ -645,7 +722,7 @@ SpectronNoise spectron_noise_stage(ProcessBandScratch &scratch, const SpectronCo
  * keeps the pixels with `|snr| >= threshold`.
  *
  * \param scratch       [in,out] `plane` and `noise_map` are read, `image_mask` is refined, `snr` is written;
- *                      `band_mean`, `snr_cutoff` and `flux_cutoff` are working buffers
+ *                      `snr_cutoff` and `flux_cutoff` are working buffers
  * \param config        the run's settings
  * \param in            the plane's inputs, providing the cutoff maps
  * \param slice         the band slice
@@ -662,18 +739,21 @@ common::SnrFilterSummary spectron_snr_stage(ProcessBandScratch &scratch, const S
 {
   const size_t n_pixels = scratch.plane.size();
 
-  // a cutoff map averaged over the usable bands of the slice, rounded to float; empty without the map
+  // a cutoff map averaged over the usable bands of the slice, rounded to float; empty without the map. A single-band
+  // slice reads its channel: the mean of one channel is that channel.
   const auto cutoff_plane = [&](const BandArray<float> &cutoff, std::vector<float> &out) -> std::span<const float>
   {
     if (!cutoff)
     {
       return {};
     }
-    scratch.band_mean.resize(n_pixels);
+    if (slice.stop - slice.start == 1)
+    {
+      return {cutoff.plane(slice.start), n_pixels};
+    }
+    out.resize(n_pixels);
     plane_lot::detail::band_mean<float>(band_span(cutoff.data, cutoff.band_stride, config.nfreq, n_pixels),
-                                        cutoff.band_stride, usable, n_pixels, slice.start, slice.stop,
-                                        scratch.band_mean);
-    out.assign(scratch.band_mean.begin(), scratch.band_mean.end());
+                                        cutoff.band_stride, usable, n_pixels, slice.start, slice.stop, out);
     return out;
   };
   const auto snr_cutoff = cutoff_plane(in.snr_cutoff, scratch.snr_cutoff);
@@ -793,9 +873,9 @@ std::span<float> plane_stamp(xt::xtensor<float, 2> &buffer, const xt::xtensor<fl
  *   `flood_cell_hard` islands.
  * - **Edge margin.** An island whose peak lies within `edge_margin` of the border is dropped.
  * - **min_sigma_rms.** The cut compares |peak flux| with the rms of the donut around the peak. The donut is the
- *   `boxsize` stamp around the peak with its inner box zeroed, left in `scratch.stamp`.
+ *   `boxsize` stamp around the peak with its inner box zeroed.
  *
- * \param scratch      [in,out] `plane` is read; `stamp` is overwritten with the donut
+ * \param scratch      [in,out] `plane` is read; `donut` and `radix_histogram` are overwritten
  * \param config       the run's settings
  * \param peak         the island, from label_islands()
  * \param cell_counts  the flood cells' island counts, from spectron_detection_islands()
@@ -833,10 +913,9 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
   const size_t y = peak.coordinates.first;
   const size_t x = peak.coordinates.second;
   const std::int32_t radius = config.boxsize / 2;
-  const auto stamp =
-      plane_stamp(scratch.stamp, scratch.plane, static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius);
-  plane_lot::detail::stamp_zero_inner_box(stamp, radius, config.inner_boxsize);
-  kept.donut = plane_lot::detail::stamp_donut_stats(stamp, radius);
+  kept.donut = plane_lot::detail::window_donut_stats({scratch.plane.data(), scratch.plane.size()}, n_y, n_x,
+                                                     static_cast<std::int32_t>(y), static_cast<std::int32_t>(x), radius,
+                                                     config.inner_boxsize, scratch.donut, scratch.radix_histogram);
 
   const float peak_flux = scratch.plane(y, x);
   if (config.min_sigma_rms != 0. && kept.donut.stddev != 0. &&
@@ -987,8 +1066,8 @@ SpectronBeamFit spectron_beam_fit(ProcessBandScratch &scratch, const SpectronSli
 /**
  * \brief Measures a kept detection island into `out`, and sets its pixels of `scratch.snr` to its snr_extended_box.
  *
- * \param scratch     [in,out] `plane`, `islands`, `noise_map`, `windows_sums` (the rms) and `stamp` (the donut, from
- *                    spectron_keep_island()) are read; `snr` is written; the beam and PSF stamps are overwritten
+ * \param scratch     [in,out] `plane`, `islands`, `noise_map` and `windows_sums` (the rms) are read; `snr` is
+ *                    written; the beam and PSF stamps are overwritten
  * \param config      the run's settings
  * \param in          the plane's inputs, providing selfnoise and baseline_flux
  * \param slice       the band slice
@@ -1014,10 +1093,7 @@ void spectron_measure_island(ProcessBandScratch &scratch, const SpectronConfig &
   const float flux = plane(y, x);
 
   // the donut's extreme, NaN when the donut has a NaN pixel
-  const std::span<const float> donut(scratch.stamp.data(), scratch.stamp.size());
-  const bool donut_has_nan = std::ranges::any_of(donut, [](float v) { return std::isnan(v); });
-  const float extreme =
-      donut_has_nan ? std::numeric_limits<float>::quiet_NaN() : plane_lot::detail::stamp_abs_extreme(donut);
+  const float extreme = kept.donut.has_nan ? std::numeric_limits<float>::quiet_NaN() : kept.donut.extreme;
   const float adjacent_noise = extreme / max_to_std;
   const float snr_extended_box = adjacent_noise != 0.F ? flux / adjacent_noise : 0.F;
   islands::fill_island(labels, n_x, peak, label, snr_extended_box, {scratch.snr.data(), scratch.snr.size()});
@@ -1153,9 +1229,9 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   const size_t n_pixels = n_y * n_x;
   scratch.plane.resize({n_y, n_x});
   scratch.image_mask.resize({n_y, n_x});
-  scratch.band_mean.resize(n_pixels);
+  scratch.mean_image.resize(n_pixels);
   if (!slice_image(config, in, slice, usable, n_used, sumww, {scratch.plane.data(), n_pixels},
-                   {scratch.image_mask.data(), n_pixels}, scratch.band_mean))
+                   {scratch.image_mask.data(), n_pixels}, scratch.mean_image))
   {
     return;
   }
@@ -1168,8 +1244,7 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
       out.inv_var.assign(n_pixels, 0.);
       out.model_excess.assign(n_pixels, 0.);
     }
-    scratch.band_iv.resize(n_pixels);
-    sums = plane_lot::detail::InverseVarianceSums{out.inv_var, out.model_excess, scratch.band_iv};
+    sums = plane_lot::detail::InverseVarianceSums{out.inv_var, out.model_excess, {}};
   }
   const auto noise = spectron_noise_stage(scratch, config, in, slice, usable, sums);
   out.mednoises[i_slice] = noise.median;
@@ -1214,13 +1289,13 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
 }
 
 /**
- * \brief The spectral-variance moments of the plane, folded into the run's accumulators when the caller gives them.
+ * \brief The spectral-variance moments of the plane, added into the run's accumulators when the caller gives them.
  *
  * \param config    the run's settings
  * \param in        the plane's inputs, providing the cube and the accumulators
  * \param usable    one flag per channel
  * \param n_pixels  number of pixels per channel
- * \param out       [in,out] the plane's result; the moments are written, or folded and cleared
+ * \param out       [in,out] the plane's result; the moments are written, or added and cleared
  */
 void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &in, std::span<const bool> usable,
                        size_t n_pixels, SpectronPlaneResult &out)
@@ -1236,7 +1311,7 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
     out.has_variance = true;
     out.pb_var.resize(static_cast<size_t>(config.nfreq) * n_pixels);
     plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt,
-                                                 std::nullopt, out.pb_var);
+                                                 out.pb_var);
     return;
   }
   const auto &run = *in.accumulate;
@@ -1249,18 +1324,39 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
       .max2 = {run.spvar_max, n_slots * n_pixels},
       .max4 = {run.spkurt_max, n_slots * n_pixels},
       .n_slots = n_slots,
-      .band_sum2 = {run.pb_var_sum, static_cast<size_t>(config.nfreq) * n_pixels},
-      .band_counts = {run.pb_var_counts, static_cast<size_t>(config.nfreq)}};
-  {
-    const std::lock_guard<std::mutex> guard(*run.lock);
-    plane_lot::detail::spectral_variance_moments(cube, stride, usable, n_pixels, out.spvar, out.spskew, out.spkurt,
-                                                 accumulators);
-    if (!out.inv_var.empty())
-    {
-      plane_lot::detail::add_into(out.inv_var, {run.spinvvar_sum, n_pixels});
-      plane_lot::detail::add_into(out.model_excess, {run.spmodel_sum, n_pixels});
-    }
-  }
+  };
+  add_by_chunks(run.locks, n_pixels,
+                [&](size_t begin, size_t end)
+                {
+                  const size_t n = end - begin;
+                  // the plane's moments of the chunk, added while they are in cache
+                  plane_lot::detail::spectral_variance_moments(
+                      cube.subspan(begin), stride, usable, n, std::span<float>(out.spvar).subspan(begin, n),
+                      std::span<float>(out.spskew).subspan(begin, n), std::span<float>(out.spkurt).subspan(begin, n));
+                  for (std::int32_t b = 0; b < config.nfreq; ++b)
+                  {
+                    const auto channel = static_cast<size_t>(b);
+                    if (usable[channel])
+                    {
+                      plane_lot::detail::add_squares_into(cube.subspan(channel * stride + begin, n),
+                                                          {run.pb_var_sum + channel * n_pixels + begin, n});
+                      if (begin == 0)
+                      {
+                        // every plane counts under the lock of chunk 0
+                        run.pb_var_counts[channel] += 1;
+                      }
+                    }
+                  }
+                  plane_lot::detail::add_variance_moments_into(out.spvar, out.spskew, out.spkurt, out.counts,
+                                                               accumulators, begin, end);
+                  if (!out.inv_var.empty())
+                  {
+                    plane_lot::detail::add_into(std::span<const double>(out.inv_var).subspan(begin, n),
+                                                {run.spinvvar_sum + begin, n});
+                    plane_lot::detail::add_into(std::span<const double>(out.model_excess).subspan(begin, n),
+                                                {run.spmodel_sum + begin, n});
+                  }
+                });
   out.spvar = {};
   out.spskew = {};
   out.spkurt = {};
@@ -1310,8 +1406,10 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
 {
   std::vector<SpectronPlaneResult> results(lot.planes.size());
   errors.assign(lot.planes.size(), nullptr);
-  std::mutex pb_ivar_lock;
-  std::mutex accumulate_lock;
+  // one lock per chunk of the pixels of the accumulators
+  constexpr size_t n_chunks = 256;
+  std::vector<std::mutex> pb_ivar_locks(n_chunks);
+  std::vector<std::mutex> accumulate_locks(n_chunks);
 
   const auto process_one = [&](size_t index)
   {
@@ -1324,11 +1422,11 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
     in.bpa = std::move(plane.bpa);
     if (in.pb_ivar)
     {
-      in.pb_ivar_lock = &pb_ivar_lock;
+      in.pb_ivar_locks = pb_ivar_locks;
     }
     if (in.accumulate)
     {
-      in.accumulate->lock = &accumulate_lock;
+      in.accumulate->locks = accumulate_locks;
     }
     in.cube = plane.cube;
     in.cube_band_stride = plane.cube_band_stride;
