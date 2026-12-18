@@ -45,7 +45,7 @@ std::vector<IslandLabel> run_label(const std::vector<unsigned char> &mask, size_
   scratch.ensure(n);
 
   const Stream stream;
-  gpu_init_labels(device_mask, n, device_labels, stream);
+  gpu_init_labels(device_mask, n, device_labels, nullptr, 0.F, nullptr, stream);
   gpu_label_islands(device_mask, static_cast<std::int32_t>(n_y), static_cast<std::int32_t>(n_x), device_labels,
                     device_count, scratch, stream);
   gpu_number_islands(device_mask, n, device_labels, scratch, stream);
@@ -227,7 +227,7 @@ LabelStats run_stats(const std::vector<IslandLabel> &labels, const std::vector<f
   const Stream stream;
   gpu_label_stats(device_labels, device_image, device_local_noise, labels.size(), static_cast<std::int32_t>(n_x),
                   n_labels, device_value, device_local_noise_max, device_peak_y, device_peak_x, device_island_size,
-                  scratch, stream);
+                  scratch, nullptr, stream);
   return {download(device_value, stream), download(device_local_noise_max, stream), download(device_peak_y, stream),
           download(device_peak_x, stream), download(device_island_size, stream)};
 }
@@ -485,11 +485,11 @@ TEST_CASE("gpu_island_boost is the plain ratio for a one-pixel island and infini
   CHECK(run_boost(image, flux_baseline, 3, -6.F) == -std::numeric_limits<float>::infinity());
 }
 
-TEST_CASE("gpu_island_boost gives a zero boost to a label with no pixel", "[gpu][island_boost]")
+TEST_CASE("gpu_island_boost gives a NaN boost to a label with no pixel", "[gpu][island_boost]")
 {
   // Label 2 is within the 3 labels but no pixel carries it.
   const std::vector<IslandLabel> image = {1, 0, 3, 0};
-  CHECK(run_boost(image, std::vector<float>{1.F, 1.F, 1.F, 1.F}, 2, 1.F) == 0.F);
+  CHECK(std::isnan(run_boost(image, std::vector<float>{1.F, 1.F, 1.F, 1.F}, 2, 1.F)));
 }
 
 TEST_CASE("gpu_island_boost matches a host reference across many blocks", "[gpu][island_boost]")

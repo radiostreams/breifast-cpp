@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""Benchmark of process_lot_spectron on a synthetic lot, until a lot dumped from procres is available.
+"""Benchmark of process_lot_spectron on a synthetic lot, or on the planes breifast's cpp_kernel dump mode saved.
 
 Usage:
     python3 spectron_bench.py [--ny 3072] [--nx 3072] [--nfreq 8] [--times 8] [--stokes 1] [--polarized]
                               [--slices singles+full] [--estimator rms|mad] [--sources 300]
-                              [--threads T] [--repeat R] [--warmup W] [--json PATH]
+                              [--threads T] [--gpu] [--repeat R] [--warmup W] [--json PATH]
+    python3 spectron_bench.py --dump DIR [--planes N] [--threads T] [--gpu] [--repeat R] [--warmup W] [--json PATH]
 
-The lot is a (polarization, nfreq, time, ny, nx) float32 cube, as procres loads one: Gaussian noise with point sources
-whose flux changes across the band, one plane per (time, Stokes slot). With --polarized, the slots are Q and U and
-each plane forms P from them. The settings default to those of lot_diff36_cpp (the process_lot lot) where it has
-them. The cube and the accumulators are restored before each run, outside the timing.
+The synthetic lot is a (polarization, nfreq, time, ny, nx) float32 cube, as procres loads one: Gaussian noise with
+point sources whose flux changes across the band, one plane per (time, Stokes slot). With --polarized, the slots are Q
+and U and each plane forms P from them. The settings default to those of lot_diff36_cpp (the process_lot lot) where it
+has them.
+
+With --dump, the lot is the planes of DIR/plane.<interval>.<Stokes>.npz (cpp_kernel=dump, BREIFAST_CPP_DUMP_DIR), or
+the first N of them by interval: their cubes stacked along time, one group per Stokes, the config and the run's
+arguments of DIR/shared.npz. The planes add into zeroed accumulators, as procres' lot does. The first run's results
+are compared with the Python results the files hold, with the tolerances of tests/test_spectron_reference.py, but the
+variance, which goes into the sums; the groups' pb_ivar after the run is compared with the sum of the planes' own.
+
+The cube and the accumulators are restored before each run, outside the timing.
 """
 import argparse
+import glob
 import json
 import os
 import platform
 import socket
+import sys
 import time
 
 import numpy as np
@@ -23,6 +34,7 @@ import numpy as np
 import breifast_helpers
 
 NOISE = 1e-3
+TESTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests")
 
 
 def band_slices(nfreq, kind):
@@ -51,9 +63,9 @@ def make_config(args, slices):
     cfg.min_sigma_rms = 3.0
     cfg.beam_size = True
     rng = np.random.default_rng(7)
-    cfg.dip_x = list(rng.uniform(0, args.nx, 20))
-    cfg.dip_y = list(rng.uniform(0, args.ny, 20))
-    cfg.dip_flux = list(rng.uniform(0.01, 0.1, 20))
+    cfg.dipole_source_x = list(rng.uniform(0, args.nx, 20))
+    cfg.dipole_source_y = list(rng.uniform(0, args.ny, 20))
+    cfg.dipole_source_flux = list(rng.uniform(0.01, 0.1, 20))
     cfg.dipole_radius = 2.5
     return cfg
 
@@ -122,8 +134,7 @@ def make_lot(args):
 
 
 def make_accumulators(args, n_groups, n_slices):
-    shared_max = dict(spvar_max=np.zeros((n_groups, args.ny, args.nx)),
-                      spkurt_max=np.zeros((n_groups, args.ny, args.nx)))
+    maxima = dict(spvar_max=np.zeros((n_groups, args.ny, args.nx)), spkurt_max=np.zeros((n_groups, args.ny, args.nx)))
     accumulators = []
     for _ in range(n_groups):
         d = {name: np.zeros((args.ny, args.nx)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum",
@@ -131,10 +142,98 @@ def make_accumulators(args, n_groups, n_slices):
         d["spvar_counts"] = np.zeros((args.ny, args.nx), np.int64)
         d["pb_var_sum"] = np.zeros((args.nfreq, args.ny, args.nx))
         d["pb_var_counts"] = np.zeros(args.nfreq, np.int64)
-        d.update(shared_max)
         accumulators.append(d)
     pb_ivar = [np.zeros((args.nfreq, args.ny, args.nx)) for _ in range(n_groups)]
-    return accumulators, pb_ivar
+    return accumulators, pb_ivar, maxima
+
+
+def load_dump(directory, n_planes):
+    """The lot of the planes of a cpp_kernel dump directory, in interval then Stokes order: the cube, the groups'
+    arrays, the planes, the slice thresholds by group, the config, the run's arguments and the planes' Python results.
+    """
+    sys.path.insert(0, TESTS)
+    from test_spectron_reference import load_plane, load_shared
+
+    entries = []
+    for path in glob.glob(os.path.join(directory, "plane.*.npz")):
+        _, interval, label, _ = os.path.basename(path).split(".")
+        entries.append((int(interval), label, path))
+    entries.sort()
+    if n_planes:
+        entries = entries[:n_planes]
+    if not entries:
+        raise ValueError(f"no plane.<interval>.<Stokes>.npz under {directory}")
+    intervals = sorted({interval for interval, _, _ in entries})
+
+    config, run_arguments, shared_groups = load_shared(directory)
+    cube = None
+    groups = []
+    group_index = {}
+    slice_threshold = []
+    planes = []
+    references = []
+    for interval, label, path in entries:
+        _, plane, ref = load_plane(path)
+        time_index = intervals.index(interval)
+        if cube is None:
+            n_slots, nfreq, ny, nx = plane["cube"].shape
+            cube = np.empty((n_slots, nfreq, len(intervals), ny, nx), np.float32)
+        # every Stokes of an interval saves the same cube
+        cube[:, :, time_index] = plane["cube"]
+        if label not in group_index:
+            group_index[label] = len(groups)
+            groups.append(shared_groups[label])
+            slice_threshold.append(plane["slice_threshold"])
+        elif plane["slice_threshold"] != slice_threshold[group_index[label]]:
+            raise ValueError(f"{path}: slice_threshold differs from the group's first plane; a lot has one per group")
+        lot_plane = {name: value for name, value in plane.items() if name not in ("cube", "slice_threshold")}
+        lot_plane.update(time_index=time_index, group=group_index[label])
+        planes.append(lot_plane)
+        references.append(ref)
+    return cube, groups, planes, slice_threshold, config, run_arguments, references
+
+
+def dump_accumulators(cube, groups):
+    """Zeroed accumulators and maxima for the groups of a dumped lot, as procres has them before its first lot."""
+    n_slots, nfreq, _, ny, nx = cube.shape
+    maxima = dict(spvar_max=np.zeros((n_slots, ny, nx)), spkurt_max=np.zeros((n_slots, ny, nx)))
+    accumulators = []
+    for group in groups:
+        d = {name: np.zeros((ny, nx)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum", "spinvvar_sum",
+                                                   "spmodel_sum")}
+        d["spvar_counts"] = np.zeros((ny, nx), np.int64)
+        d["pb_var_sum"] = np.zeros((nfreq, ny, nx))
+        d["pb_var_counts"] = np.zeros(nfreq, np.int64)
+        group["accumulators"] = d
+        accumulators.append(d)
+    return accumulators, maxima
+
+
+def check_dump(results, work, planes, groups, references):
+    """The first run's differences from the Python results, by plane; empty when they all match."""
+    from test_spectron_reference import differences
+
+    failed = {}
+    pb_ivar_sums = [None] * len(groups)
+    for plane, result, ref in zip(planes, results, references):
+        if "error" in result:
+            failed[(plane["time_index"], plane["group"])] = result["error"]
+            continue
+        g = plane["group"]
+        if "pb_ivar" in ref:
+            pb_ivar_sums[g] = ref["pb_ivar"] if pb_ivar_sums[g] is None else pb_ivar_sums[g] + ref["pb_ivar"]
+        # the variance and pb_ivar go into the run's sums
+        plane_ref = {name: value for name, value in ref.items()
+                     if not name.startswith("variance.") and name != "pb_ivar"}
+        result = dict(result, variance=None)
+        inputs = dict(plane=dict(cube=work[:, :, plane["time_index"]], stokes_index=plane["stokes_index"]), group={})
+        diffs = differences(result, inputs, plane_ref)
+        if diffs:
+            failed[(plane["time_index"], g)] = "; ".join(f"{name}: {d}" for name, d in diffs.items())
+    for g, expected in enumerate(pb_ivar_sums):
+        if expected is not None and not np.allclose(groups[g]["pb_ivar"], expected, rtol=1e-5, equal_nan=True):
+            failed[("pb_ivar", g)] = "the group's pb_ivar is not the sum of the planes'"
+    return failed
 
 
 def reset(arrays):
@@ -156,55 +255,86 @@ def main():
     parser.add_argument("--boxsize", type=int, default=400)
     parser.add_argument("--sources", type=int, default=300, help="sources per plane")
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--gpu", action="store_true", help="a GPU run")
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--json", help="write the timings here")
+    parser.add_argument("--dump", help="the lot of this cpp_kernel dump directory, in place of the synthetic one")
+    parser.add_argument("--planes", type=int, default=0, help="with --dump, its first N planes (0: all)")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
-    cube, groups, planes, baseline_flux = make_lot(args)
-    slices = band_slices(args.nfreq, args.slices)
-    n_groups = len(groups)
-    accumulators, pb_ivar = make_accumulators(args, n_groups, len(slices))
-    group_dicts = []
-    for g, images in enumerate(groups):
-        d = dict(images)
-        d.update(slice_threshold=[6.0] * len(slices), pb_ivar=pb_ivar[g], accumulators=accumulators[g])
-        group_dicts.append(d)
+    references = None
+    if args.dump:
+        cube, group_dicts, planes, slice_threshold, config, run_arguments, references = load_dump(args.dump,
+                                                                                                  args.planes)
+        to_reset = [group["pb_ivar"] for group in group_dicts if "pb_ivar" in group]
+        maxima = {}
+        if config.nfreq > 1:
+            accumulators, maxima = dump_accumulators(cube, group_dicts)
+            to_reset += accumulators
+    else:
+        cube, groups, planes, baseline_flux = make_lot(args)
+        slices = band_slices(args.nfreq, args.slices)
+        config = make_config(args, slices)
+        accumulators, pb_ivar, maxima = make_accumulators(args, len(groups), len(slices))
+        group_dicts = []
+        for g, images in enumerate(groups):
+            d = dict(images)
+            d.update(pb_ivar=pb_ivar[g], accumulators=accumulators[g])
+            group_dicts.append(d)
+        run_arguments = dict(chanwidth=np.ones(args.nfreq, np.float32), baseline_flux=baseline_flux)
+        slice_threshold = [[6.0] * len(slices)] * len(groups)
+        to_reset = accumulators + pb_ivar
+    to_reset.append(maxima)
     work = np.empty_like(cube)
-    chanwidth = np.ones(args.nfreq, np.float32)
-    print(f">> {socket.gethostname()} {platform.machine()}, {len(planes)} planes of {args.nfreq} x {args.ny} x "
-          f"{args.nx}, {len(slices)} slices, lot built in {time.perf_counter() - t0:.1f}s", flush=True)
+    _, nfreq, _, ny, nx = cube.shape
+    n_slices = len(slice_threshold[0])
+    print(f">> {socket.gethostname()} {platform.machine()}, {len(planes)} planes of {nfreq} x {ny} x {nx}, "
+          f"{n_slices} slices, lot built in {time.perf_counter() - t0:.1f}s", flush=True)
 
+    # each repeat is a run of one lot: the run built, the lot, finish; the lot alone is what `times` holds
     times = []
+    build_times = []
+    finish_times = []
     detections = None
     for i in range(args.warmup + args.repeat):
         np.copyto(work, cube)
-        reset(accumulators)
-        reset(pb_ivar)
-        cfg = make_config(args, slices)
+        reset(to_reset)
         start = time.perf_counter()
-        results = breifast_helpers.process_lot_spectron(cfg, work, planes, group_dicts, chanwidth, baseline_flux,
+        spectron_run = breifast_helpers.SpectronRun(config, group_dicts, use_gpu=args.gpu, **run_arguments, **maxima)
+        built = time.perf_counter()
+        results = breifast_helpers.process_lot_spectron(spectron_run, work, planes, slice_threshold,
                                                         num_threads=args.threads)
-        elapsed = time.perf_counter() - start
+        ran = time.perf_counter()
+        spectron_run.finish()
+        finished = time.perf_counter()
         errors = [r["error"] for r in results if "error" in r]
         if errors:
             raise RuntimeError(errors[0])
+        if i == 0 and references is not None:
+            failed = check_dump(results, work, planes, group_dicts, references)
+            print(f"check: {len(failed)} of {len(planes)} planes differ from Python", flush=True)
+            for key, diffs in list(failed.items())[:5]:
+                print(f"check: {key}: {diffs}", flush=True)
         count = sum(len(r["detections"]["x"]) for r in results)
         if detections is not None and count != detections:
             raise RuntimeError(f"detections changed from {detections} to {count}")
         detections = count
         if i >= args.warmup:
-            times.append(elapsed)
+            build_times.append(built - start)
+            times.append(ran - built)
+            finish_times.append(finished - ran)
 
     median = float(np.median(times))
     print(f"median {median:.4f}s over {len(times)} runs (min {min(times):.4f}s), {median / len(planes) * 1e3:.1f} "
-          f"ms per plane, detections={detections}", flush=True)
+          f"ms per plane, detections={detections}; run built in {np.median(build_times):.4f}s, finish "
+          f"{np.median(finish_times):.4f}s", flush=True)
     if args.json:
         with open(args.json, "w") as f:
-            json.dump(dict(vars(args), host=socket.gethostname(), planes=len(planes), slices=len(slices),
-                           times=times, median=median, detections=detections, threads_env=os.cpu_count()), f,
-                      indent=1)
+            json.dump(dict(vars(args), host=socket.gethostname(), planes=len(planes), slices=n_slices,
+                           times=times, median=median, build_times=build_times, finish_times=finish_times,
+                           detections=detections, threads_env=os.cpu_count()), f, indent=1)
 
 
 if __name__ == "__main__":

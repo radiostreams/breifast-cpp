@@ -1,19 +1,14 @@
-#include "plane_lot_bindings.hpp"
 #include "plane_lot_dispatch.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
-#include <mutex>
-#include <optional>
+#include <memory>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <vector>
 
-#include <oneapi/tbb/task_arena.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
@@ -23,347 +18,14 @@
 #ifdef BREIFAST_HAVE_GPU
 #include "gpu/gpu_device.hpp"
 #include "gpu/gpu_plane.hpp"
-#include "gpu/gpu_runtime.hpp"
 #endif
-
-#define XTENSOR_USE_TBB
-#define FORCE_IMPORT_ARRAY
-#include <xtensor-python/pyarray.hpp>
 
 namespace breifast
 {
-#ifdef BREIFAST_HAVE_GPU
-using ProfileRange = gpu::NvtxRange;
-#else
-struct ProfileRange
-{
-  explicit ProfileRange(const char *)
-  {
-  }
-};
-#endif
-
-/**
- * \brief Arrays that must outlive the registered copies.
- *
- * An input that is not C-contiguous or not of the expected dtype is first converted by numpy, into a temporary that
- * lives here.
- */
-using KeepAlive = std::vector<pybind11::array>;
-
-/**
- * \brief An xtensor with the shape of `object`, allocated but not filled.
- *
- * The copy of its elements is registered in `copies`, to run later in parallel without the GIL. Moving the result keeps
- * its buffer, which the copy targets.
- *
- * \param object      the Python array to copy from
- * \param key         name of the input, for the error messages
- * \param copies      [in,out] receives the registered copy of the elements
- * \param keep_alive  [in,out] receives the array when numpy had to convert it, to keep the source alive
- * \return the allocated, not yet filled, tensor
- */
-template <typename T, size_t N, typename Tensor = xt::xtensor<T, N>>
-Tensor to_xtensor(const pybind11::object &object, const char *key, HostCopies &copies, KeepAlive &keep_alive)
-{
-  auto array = pybind11::array_t<T, pybind11::array::c_style | pybind11::array::forcecast>::ensure(object);
-  if (!array)
-  {
-    throw std::invalid_argument(std::string("'") + key + "' is not an array of the expected type");
-  }
-  if (static_cast<size_t>(array.ndim()) != N)
-  {
-    throw std::invalid_argument(std::string("'") + key + "' has " + std::to_string(array.ndim()) +
-                                " dimensions, expected " + std::to_string(N));
-  }
-  std::array<size_t, N> shape{};
-  for (size_t i = 0; i < N; ++i)
-  {
-    shape[i] = static_cast<size_t>(array.shape(static_cast<pybind11::ssize_t>(i)));
-  }
-  Tensor tensor(shape);
-  copies.add(array.data(), tensor.data(), static_cast<size_t>(array.nbytes()));
-  keep_alive.push_back(std::move(array));
-  return tensor;
-}
-
-template <typename T, size_t N, typename Tensor = xt::xtensor<T, N>>
-Tensor require_xtensor(const pybind11::dict &d, const char *key, HostCopies &copies, KeepAlive &keep_alive)
-{
-  return to_xtensor<T, N, Tensor>(d[key], key, copies, keep_alive);
-}
-
-template <typename T, size_t N>
-std::optional<xt::xtensor<T, N>> optional_xtensor_key(const pybind11::dict &d, const char *key, HostCopies &copies,
-                                                      KeepAlive &keep_alive)
-{
-  if (!d.contains(key))
-  {
-    return std::nullopt;
-  }
-  return to_xtensor<T, N>(d[key], key, copies, keep_alive);
-}
-
-BandSlice to_band_slice(const pybind11::dict &d)
-{
-  BandSlice band;
-  band.start = d["start"].cast<std::int32_t>();
-  band.stop = d["stop"].cast<std::int32_t>();
-  band.selfnoise_scale_factor = d["selfnoise_scale_factor"].cast<float>();
-  band.label = d["label"].cast<std::string>();
-  return band;
-}
-
-PlaneBatchItem to_plane_batch_item(const pybind11::dict &plane_dict, HostCopies &copies, HostCopies &cube_copies,
-                                   KeepAlive &keep_alive)
-{
-  PlaneBatchItem item;
-  item.stokes_cube = require_xtensor<float, 3, HostCube>(plane_dict, "stokes_cube", cube_copies, keep_alive);
-  item.weights = require_xtensor<float, 1>(plane_dict, "weights", copies, keep_alive);
-  item.nonzero_channels = require_xtensor<bool, 1>(plane_dict, "nonzero_channels", copies, keep_alive);
-  item.group_index = plane_dict["group_index"].cast<size_t>();
-  item.stokes_label = plane_dict["stokes_label"].cast<std::string>();
-  item.beam_major_axis = optional_xtensor_key<float, 1>(plane_dict, "beam_major_axis", copies, keep_alive);
-  item.beam_minor_axis = optional_xtensor_key<float, 1>(plane_dict, "beam_minor_axis", copies, keep_alive);
-  item.beam_position_angle = optional_xtensor_key<float, 1>(plane_dict, "beam_position_angle", copies, keep_alive);
-  return item;
-}
-
-PlaneBatchGroup to_plane_batch_group(const pybind11::dict &group_dict, HostCopies &copies, KeepAlive &keep_alive)
-{
-  PlaneBatchGroup group;
-  group.accept_mask = require_xtensor<bool, 3>(group_dict, "accept_mask", copies, keep_alive);
-  group.mean_image = optional_xtensor_key<float, 3>(group_dict, "mean_image", copies, keep_alive);
-  group.selfnoise_offset = require_xtensor<float, 2>(group_dict, "selfnoise_offset", copies, keep_alive);
-  group.selfnoise_raw = require_xtensor<float, 2>(group_dict, "selfnoise_raw", copies, keep_alive);
-  group.dde_noise = require_xtensor<float, 2>(group_dict, "dde_noise", copies, keep_alive);
-  group.flux_cutoff = optional_xtensor_key<float, 3>(group_dict, "flux_cutoff", copies, keep_alive);
-  group.snr_cutoff = optional_xtensor_key<float, 3>(group_dict, "snr_cutoff", copies, keep_alive);
-  return group;
-}
-
-template <typename T, size_t N>
-std::optional<xt::xtensor<T, N>> to_optional_xtensor(const pybind11::object &obj, const char *key, HostCopies &copies,
-                                                     KeepAlive &keep_alive)
-{
-  if (obj.is_none())
-  {
-    return std::nullopt;
-  }
-  return to_xtensor<T, N>(obj, key, copies, keep_alive);
-}
-
-pybind11::object to_python_result(const ProcessPlaneResult &result)
-{
-  pybind11::dict out;
-  out["any_data"] = result.any_data;
-  out["min_sigma"] = result.min_sigma;
-  out["max_sigma"] = result.max_sigma;
-  out["histogram0"] = result.histograms[0];
-  out["histogram1"] = result.histograms[1];
-  out["histogram2"] = result.histograms[2];
-  out["median_noises"] = result.median_noises;
-
-  pybind11::dict detections;
-  detections["peak_x"] = result.detections.peak_x();
-  detections["peak_y"] = result.detections.peak_y();
-  detections["island_size"] = result.detections.island_size();
-  detections["stokes_label"] = result.detections.stokes_label();
-  detections["band_label"] = result.detections.band_label();
-  detections["flux"] = result.detections.flux();
-  detections["local_noise"] = result.detections.local_noise();
-  detections["local_noise_median_ratio"] = result.detections.local_noise_median_ratio();
-  detections["signal_to_noise"] = result.detections.signal_to_noise();
-  detections["signal_to_noise_rms"] = result.detections.signal_to_noise_rms();
-  detections["signal_to_noise_extended_box"] = result.detections.signal_to_noise_extended_box();
-  detections["signal_to_noise_local_mad"] = result.detections.signal_to_noise_local_mad();
-  detections["signal_to_noise_global_mad"] = result.detections.signal_to_noise_global_mad();
-  detections["self_noise"] = result.detections.self_noise();
-  detections["excess_noise_factor"] = result.detections.excess_noise_factor();
-  detections["beam_chi2"] = result.detections.beam_chi2();
-  detections["boost"] = result.detections.boost();
-  out["detections"] = detections;
-
-  if (result.variance_stats)
-  {
-    const auto &vs = *result.variance_stats;
-    pybind11::dict variance_stats;
-    variance_stats["sum_pow2"] = xt::pyarray<float>(vs.sum_pow2);
-    variance_stats["sum_pow3"] = xt::pyarray<float>(vs.sum_pow3);
-    variance_stats["sum_pow4"] = xt::pyarray<float>(vs.sum_pow4);
-    variance_stats["nonzero_channels_mask"] = xt::pyarray<bool>(vs.nonzero_channels_mask);
-    if (vs.per_channels_squared)
-    {
-      variance_stats["per_channels_squared"] = xt::pyarray<float>(*vs.per_channels_squared);
-    }
-    out["variance_stats"] = variance_stats;
-  }
-  else
-  {
-    out["variance_stats"] = pybind11::none();
-  }
-
-  return out;
-}
-
-/**
- * \brief Replaces breifast.py:1173-1192 (minus the prefetch, see plane_lot_dispatch.hpp's header comment).
- *
- * `planes` is one entry per (interval, stokes) pair in the lot, `stokes_groups` is the shared per-Stokes arrays those
- * planes reference by index -- same two-level shape as process_plane_batch's existing `stokes_groups` contract, just
- * with the per-plane items pulled out to their own list.
- *
- * \param planes                    list of plane dicts, one per (interval, stokes) pair in the lot
- * \param stokes_groups             list of group dicts, the shared per-Stokes arrays the planes reference by index
- * \param band_slices               list of band dicts (`start`, `stop`, `selfnoise_scale_factor`, `label`)
- * \param baseline_flux_obj         2D baseline flux map the islands' boost is computed from; None means no boost
- * \param subtract_mean             whether the group's mean image is subtracted in the weighted band image; ignored
- *                                  when the group has none
- * \param use_rms_noise_estimator   local RMS noise estimate when true, global MAD noise otherwise
- * \param boxsize                   side of the local RMS noise box and of the postage-stamp window around each island
- *                                  (stamp radius boxsize / 2), in pixels
- * \param inner_boxsize             half-width of the block zeroed at the centre of each stamp, which is
- *                                  (2 * inner_boxsize + 1)^2 pixels
- * \param ddenoise_scaling_factor   factor on the DDE noise term added to the noise map
- * \param full_bandwidth            full bandwidth, for the self-noise scaling
- * \param reject_noise_threshold    pixels whose noise is above this multiple of the median noise are left out of the
- *                                  image mask; 0 disables the filter
- * \param histogram_detail          how many SNR histograms are filled: 0 none, 1 histogram 2 only, 2 or more all three
- * \param max_sigma_bin             the SNR histograms cover -max_sigma_bin to +max_sigma_bin sigma in bins of 1 sigma
- *                                  (2 * max_sigma_bin bins each)
- * \param threshold                 detection threshold: a pixel is detected when abs(SNR) >= threshold
- * \param save_stat_cubes           accepted for compatibility with the Python call; not used by the C++ code
- * \param beam_size_enabled         whether each band gets a beam kernel, for the stamps' beam chi2
- * \param fixed_beam_kernel_obj     2D array: a beam kernel used for every band; None builds a Gaussian one per band from
- *                                  the weighted beam axes and position angle
- * \param fixed_beam_halfsize       half-size of `fixed_beam_kernel_obj`
- * \param num_threads               number of threads of the CPU path, `<= 0` means automatic
- * \param use_gpu                   run on the GPU instead of the CPU
- * \return one result dict per plane, in the order of `planes`
- */
-pybind11::list process_lot(pybind11::list planes, pybind11::list stokes_groups, pybind11::list band_slices,
-                           pybind11::object baseline_flux_obj, bool subtract_mean, bool use_rms_noise_estimator,
-                           int boxsize, int inner_boxsize, float ddenoise_scaling_factor, float full_bandwidth,
-                           float reject_noise_threshold, int histogram_detail, int max_sigma_bin, float threshold,
-                           bool save_stat_cubes, bool beam_size_enabled, pybind11::object fixed_beam_kernel_obj,
-                           int fixed_beam_halfsize, int num_threads, bool use_gpu)
-{
-  const ProfileRange range{"process_lot"};
-  std::optional<ProfileRange> convert_range{std::in_place, "convert inputs"};
-  // The arrays are copied into the lot in parallel, after the GIL is released: the conversions below only allocate and
-  // register the copies. The vectors are reserved and their elements nothrow-movable, so that the buffers the copies
-  // target never move.
-  static_assert(std::is_nothrow_move_constructible_v<PlaneBatchItem> &&
-                std::is_nothrow_move_constructible_v<PlaneBatchGroup>);
-  HostCopies copies;
-  KeepAlive keep_alive;
-  LotBatch lot;
-  lot.planes.reserve(planes.size());
-  lot.groups.reserve(stokes_groups.size());
-  // On the GPU, each plane's cube is copied by the slot that processes it, behind the other planes' GPU work.
-  std::vector<HostCopies> cube_copies(use_gpu ? planes.size() : 0);
-  for (std::size_t i = 0; i < planes.size(); ++i)
-  {
-    lot.planes.push_back(to_plane_batch_item(planes[i].cast<pybind11::dict>(), copies,
-                                             use_gpu ? cube_copies[i] : copies, keep_alive));
-  }
-  for (auto group_handle : stokes_groups)
-  {
-    lot.groups.push_back(to_plane_batch_group(group_handle.cast<pybind11::dict>(), copies, keep_alive));
-  }
-
-  PlaneConfig config;
-  config.subtract_mean = subtract_mean;
-  config.use_rms_noise_estimator = use_rms_noise_estimator;
-  config.boxsize = boxsize;
-  config.inner_boxsize = inner_boxsize;
-  config.ddenoise_scaling_factor = ddenoise_scaling_factor;
-  config.full_bandwidth = full_bandwidth;
-  config.reject_noise_threshold = reject_noise_threshold;
-  config.histogram_detail = histogram_detail;
-  config.max_sigma_bin = max_sigma_bin;
-  config.threshold = threshold;
-  config.save_stat_cubes = save_stat_cubes;
-  config.beam_size_enabled = beam_size_enabled;
-  config.fixed_beam_kernel =
-      to_optional_xtensor<double, 2>(fixed_beam_kernel_obj, "fixed_beam_kernel", copies, keep_alive);
-  config.fixed_beam_halfsize = fixed_beam_halfsize;
-  config.baseline_flux = to_optional_xtensor<float, 2>(baseline_flux_obj, "baseline_flux", copies, keep_alive);
-  for (auto band_slice_handle : band_slices)
-  {
-    config.band_slices.push_back(to_band_slice(band_slice_handle.cast<pybind11::dict>()));
-  }
-  convert_range.reset();
-
-#ifndef BREIFAST_HAVE_GPU
-  if (use_gpu)
-  {
-    throw std::runtime_error("breifast_helpers built without GPU support");
-  }
-#endif
-
-  std::vector<ProcessPlaneResult> results;
-  {
-    pybind11::gil_scoped_release release;
-    {
-      const ProfileRange copy_range{"copy inputs"};
-      copies.run();
-    }
-#ifdef BREIFAST_HAVE_GPU
-    if (use_gpu)
-    {
-      results = gpu::run_batch_core_gpu(lot.planes, lot.groups, config,
-                                        [&](const std::size_t index)
-                                        {
-                                          const ProfileRange cube_range{"copy cube"};
-                                          tbb::this_task_arena::isolate([&] { cube_copies[index].run(); });
-                                        });
-    }
-    else
-    {
-      results = run_lot_core(lot, config, num_threads);
-    }
-#else
-    results = run_lot_core(lot, config, num_threads);
-#endif
-  }
-
-  pybind11::list out;
-  {
-    const ProfileRange results_range{"convert results"};
-    for (const ProcessPlaneResult &result : results)
-    {
-      out.append(to_python_result(result));
-    }
-  }
-  return out;
-}
-
 namespace py = pybind11;
-
-/**
- * \brief C-contiguous copies of per-run input images that came with planes in another memory order.
- *
- * The current forward-difference and convolution stores keep (l, m) last; procres reads them by name as (m, l), which
- * gives a transposed view. Keyed by buffer address, shape and strides; each entry holds a reference to its source
- * array, so the address cannot be reused by another array while the run lasts.
- */
-struct InputCache
-{
-  struct Entry
-  {
-    py::object source;
-    std::vector<char> data;
-  };
-  std::mutex lock;
-  std::map<std::string, std::shared_ptr<Entry>> entries;
-};
 
 namespace
 {
-std::mutex pb_ivar_mutex;
-std::mutex accumulate_mutex;
-
 template <typename T> bool is_dtype(const py::array &a)
 {
   return a.dtype().equal(py::dtype::of<T>());
@@ -371,7 +33,7 @@ template <typename T> bool is_dtype(const py::array &a)
 
 std::string where(const char *name)
 {
-  return std::string("process_plane_spectron: ") + name;
+  return std::string("spectron: ") + name;
 }
 
 /**
@@ -386,7 +48,9 @@ void check_shape(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char 
 {
   const auto nd = a.ndim();
   if (nd < 2 || a.shape(nd - 2) != ny || a.shape(nd - 1) != nx)
+  {
     throw std::invalid_argument(where(name) + ": planes must be (ny, nx)");
+  }
 }
 
 /**
@@ -415,7 +79,9 @@ void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char
 {
   check_shape(a, ny, nx, name);
   if (!contiguous_planes(a))
+  {
     throw std::invalid_argument(where(name) + ": planes must be C-contiguous");
+  }
 }
 
 /**
@@ -452,93 +118,84 @@ void check_config(const SpectronConfig &config)
                                   "), empty or outside the " + std::to_string(config.nfreq) + " channels");
     }
   }
-  if (config.dip_y.size() != config.dip_x.size() || config.dip_flux.size() != config.dip_x.size())
+  if (config.dipole_source_y.size() != config.dipole_source_x.size() ||
+      config.dipole_source_flux.size() != config.dipole_source_x.size())
   {
-    throw std::invalid_argument(where("config") + ": dip_x, dip_y and dip_flux must have the same length");
+    throw std::invalid_argument(where("config") +
+                                ": dipole_source_x, dipole_source_y and dipole_source_flux must have the same length");
   }
 }
 
 /**
- * \brief The C-contiguous data of a per-run (nb, ny, nx) or (ny, nx) image.
+ * \brief Copies a per-run (ny, nx) image into `out` as a C-contiguous plane.
  *
- * Its own buffer when its planes are C-contiguous, else a copy made once per run and kept on the config.
- *
- * \param config       the run's settings, which hold the copies
- * \param a            the image
- * \param band_stride  [out] stride between bands in elements; 0 for a single or broadcast band
- * \return the C-contiguous data
+ * \return the copy's data, or nullptr for None
  */
-template <typename T> const T *run_image(const SpectronConfig &config, const py::array &a, std::ptrdiff_t &band_stride)
-{
-  const py::ssize_t nd = a.ndim();
-  const py::ssize_t nb = nd == 3 ? a.shape(0) : 1;
-  const bool broadcast = nd == 3 && (nb == 1 || a.strides(0) == 0);
-  if (contiguous_planes(a))
-  {
-    band_stride = broadcast || nd == 2 ? 0 : a.strides(0) / a.itemsize();
-    return static_cast<const T *>(a.data());
-  }
-  std::string key = std::to_string(reinterpret_cast<uintptr_t>(a.data())) + ":" + std::string(1, a.dtype().kind()) + std::to_string(a.itemsize());
-  for (py::ssize_t i = 0; i < nd; ++i)
-    key += ":" + std::to_string(a.shape(i)) + "/" + std::to_string(a.strides(i));
-  if (!config.input_cache)
-    config.input_cache = std::make_shared<InputCache>();
-  auto &cache = *config.input_cache;
-  std::lock_guard<std::mutex> guard(cache.lock);
-  auto &entry = cache.entries[key];
-  const py::ssize_t ny = a.shape(nd - 2);
-  const py::ssize_t nx = a.shape(nd - 1);
-  const py::ssize_t ncopy = broadcast ? 1 : nb;
-  if (!entry)
-  {
-    entry = std::make_shared<InputCache::Entry>();
-    entry->source = a;
-    entry->data.resize(static_cast<size_t>(ncopy) * ny * nx * sizeof(T));
-    gather_planes<T>(static_cast<const char *>(a.data()), ncopy, nd == 3 ? a.strides(0) : 0, a.strides(nd - 2),
-                     a.strides(nd - 1), ny, nx, reinterpret_cast<T *>(entry->data.data()));
-  }
-  band_stride = ncopy > 1 ? ny * nx : 0;
-  return reinterpret_cast<const T *>(entry->data.data());
-}
-
 template <typename T>
-const T *plane2(const SpectronConfig &config, const py::object &o, py::ssize_t ny, py::ssize_t nx, const char *name)
+const T *copy_plane(const py::object &o, HostVector<T> &out, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   if (o.is_none())
+  {
     return nullptr;
+  }
   py::array a = o;
   if (a.ndim() != 2 || !is_dtype<T>(a))
+  {
     throw std::invalid_argument(where(name) + ": expected a 2D array of the right dtype");
+  }
   check_shape(a, ny, nx, name);
-  std::ptrdiff_t unused;
-  return run_image<T>(config, a, unused);
+  out.resize(static_cast<size_t>(ny * nx));
+  gather_planes<T>(static_cast<const char *>(a.data()), 1, 0, a.strides(0), a.strides(1), ny, nx, out.data());
+  return out.data();
 }
 
+/**
+ * \brief Copies a per-run (nfreq, ny, nx) image into `out` as C-contiguous planes.
+ *
+ * An image with one band, or with a band axis of stride 0, is copied as one plane that every band reads.
+ *
+ * \return the copy, or an empty BandArray for None
+ */
 template <typename T>
-BandArray<T> band3(const SpectronConfig &config, const py::object &o, py::ssize_t nfreq, py::ssize_t ny, py::ssize_t nx,
-                   const char *name)
+BandArray<T> copy_bands(const py::object &o, HostVector<T> &out, py::ssize_t nfreq, py::ssize_t ny, py::ssize_t nx,
+                        const char *name)
 {
   BandArray<T> b;
   if (o.is_none())
+  {
     return b;
+  }
   py::array a = o;
   if (a.ndim() != 3 || !is_dtype<T>(a) || (a.shape(0) != nfreq && a.shape(0) != 1))
+  {
     throw std::invalid_argument(where(name) + ": expected a (nfreq, ny, nx) array of the right dtype");
+  }
   check_shape(a, ny, nx, name);
-  b.data = run_image<T>(config, a, b.band_stride);
+  const py::ssize_t nb = a.shape(0) == 1 || a.strides(0) == 0 ? 1 : nfreq;
+  out.resize(static_cast<size_t>(nb * ny * nx));
+  gather_planes<T>(static_cast<const char *>(a.data()), nb, a.strides(0), a.strides(1), a.strides(2), ny, nx,
+                   out.data());
+  b.data = out.data();
+  b.band_stride = nb == 1 ? 0 : ny * nx;
   return b;
 }
 
 template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, const char *name)
 {
   if (o.is_none())
+  {
     return {};
+  }
   auto a = py::array_t<T, py::array::forcecast>::ensure(o);
   if (!a || a.ndim() != 1 || a.shape(0) != n)
+  {
     throw std::invalid_argument(where(name) + ": expected a 1D array of length nfreq");
+  }
   std::vector<T> v(static_cast<size_t>(n));
   for (py::ssize_t i = 0; i < n; ++i)
+  {
     v[i] = a.at(i);
+  }
   return v;
 }
 
@@ -548,7 +205,9 @@ template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, co
 template <typename T> std::vector<T> required_vec1(const py::object &o, py::ssize_t n, const char *name)
 {
   if (o.is_none())
+  {
     throw std::invalid_argument(where(name) + ": required, got None");
+  }
   return vec1<T>(o, n, name);
 }
 
@@ -586,8 +245,10 @@ py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
   r["maxsig"] = out.any_minsig ? py::object(py::float_(out.maxsig)) : py::none();
   py::list hists;
   for (auto &h : out.hist)
+  {
     hists.append(h ? py::object(to_numpy(std::move(*h), {static_cast<py::ssize_t>(2 * config.max_sigma_bin)}))
                    : py::none());
+  }
   r["hist"] = py::tuple(hists);
   r["mednoises"] = to_numpy(std::move(out.mednoises), {static_cast<py::ssize_t>(config.band_slices.size())});
   r["last_mednoise"] = out.last_mednoise;
@@ -653,89 +314,325 @@ py::dict result_dict(const SpectronConfig &config, SpectronPlaneResult &&out)
     r["variance"] = v;
   }
   else
+  {
     r["variance"] = py::none();
+  }
   return r;
 }
 
 /**
- * \brief The inputs every plane of a Stokes slot shares, checked and viewed without copies.
- *
- * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam) and the two locks to the caller.
+ * \brief `d[key]`, or None when the dict has no such key.
  */
-SpectronPlaneInputs shared_inputs(const SpectronConfig &config, py::object chanwidth, py::object accept_mask,
-                                  py::object mean_image, py::object snr_cutoff, py::object flux_cutoff,
-                                  py::object selfnoise_offset, py::object dde_noise, py::object nm_noise,
-                                  py::object nm_noise_band, py::object noise_scale_sqrt, py::object selfnoise,
-                                  py::object baseline_flux, std::vector<double> slice_threshold, py::object pb_ivar,
-                                  py::object accumulators)
+py::object get(const py::dict &d, const char *key)
 {
+  return d.contains(key) ? py::object(d[key]) : py::object(py::none());
+}
+
+/**
+ * \brief Checks that every key of `d` is one of `keys`.
+ *
+ * \param d     the dict
+ * \param keys  the keys it may have
+ * \param name  the dict's name, for the error message
+ */
+void check_keys(const py::dict &d, const std::vector<std::string> &keys, const char *name)
+{
+  for (const auto &item : d)
+  {
+    const auto key = item.first.cast<std::string>();
+    if (std::find(keys.begin(), keys.end(), key) == keys.end())
+    {
+      throw std::invalid_argument(where(name) + ": unknown key " + key);
+    }
+  }
+}
+
+/**
+ * \brief Checks an array the planes add into: a writeable, C-contiguous float64 numpy array, (ny, nx) or
+ *        (lead, ny, nx).
+ *
+ * finish copies into the array after the run is built: anything else, such as a list, would be turned into a numpy
+ * copy that is gone by then.
+ *
+ * \param o     the array
+ * \param lead  the size of the first axis of a 3D array, or 0 for a 2D one
+ * \param ny    rows per plane
+ * \param nx    columns per plane
+ * \param name  the array's name, for the error message
+ * \return the array
+ */
+py::array checked_sum(const py::object &o, py::ssize_t lead, py::ssize_t ny, py::ssize_t nx, const char *name)
+{
+  if (!py::isinstance<py::array>(o))
+  {
+    throw std::invalid_argument(where(name) + ": expected a numpy array");
+  }
+  py::array a = o;
+  if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
+      a.strides(0) != (lead ? ny * nx : nx) * 8)
+  {
+    throw std::invalid_argument(where(name) + ": expected a writeable contiguous float64 array");
+  }
+  check_planes(a, ny, nx, name);
+  return a;
+}
+
+/**
+ * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
+ *
+ * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam) and slice_threshold to the caller. pb_ivar and
+ * the accumulators are copied too; the group keeps where they came from, for finish.
+ *
+ * \param run            [in,out] the run: its settings, and the maxima and locks the group points to
+ * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
+ *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
+ *                       accumulators (the names of SpectronPlaneInputs::Accumulators, which defines them)
+ * \param chanwidth      the run's nfreq channel widths
+ * \param baseline_flux  the run's copy of the baseline image, or nullptr
+ * \return the group
+ */
+SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<float> &chanwidth,
+                         const float *baseline_flux)
+{
+  check_keys(d,
+             {"accept_mask", "mean_image", "nm_noise_band", "snr_cutoff", "flux_cutoff", "selfnoise_offset",
+              "dde_noise", "nm_noise", "noise_scale_sqrt", "selfnoise", "pb_ivar", "accumulators"},
+             "groups");
+  const SpectronConfig &config = run.config;
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
-  if (slice_threshold.size() != config.band_slices.size())
-    throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
-  SpectronPlaneInputs in;
-  in.chanwidth = required_vec1<float>(chanwidth, nfreq, "chanwidth");
-  in.accept_mask = band3<uint8_t>(config, py::array(accept_mask).view("uint8"), nfreq, ny, nx, "accept_mask");
-  in.mean_image = band3<float>(config, mean_image, nfreq, ny, nx, "mean_image");
+  SpectronGroup group;
+  SpectronPlaneInputs &in = group.inputs;
+  in.chanwidth = chanwidth;
+  in.accept_mask = copy_bands<uint8_t>(py::array(get(d, "accept_mask")).view("uint8"), group.accept_mask, nfreq, ny,
+                                       nx, "accept_mask");
+  in.mean_image = copy_bands<float>(get(d, "mean_image"), group.mean_image, nfreq, ny, nx, "mean_image");
   if (config.subtract_mean && !in.mean_image)
+  {
     throw std::invalid_argument(where("mean_image") + ": needed with subtract_mean");
-  in.snr_cutoff = band3<float>(config, snr_cutoff, nfreq, ny, nx, "snr_cutoff");
-  in.flux_cutoff = band3<float>(config, flux_cutoff, nfreq, ny, nx, "flux_cutoff");
-  in.selfnoise_offset = plane2<float>(config, selfnoise_offset, ny, nx, "selfnoise_offset");
-  in.dde_noise = plane2<float>(config, dde_noise, ny, nx, "dde_noise");
-  in.nm_noise = plane2<float>(config, nm_noise, ny, nx, "nm_noise");
-  in.selfnoise = plane2<float>(config, selfnoise, ny, nx, "selfnoise");
+  }
+  in.snr_cutoff = copy_bands<float>(get(d, "snr_cutoff"), group.snr_cutoff, nfreq, ny, nx, "snr_cutoff");
+  in.flux_cutoff = copy_bands<float>(get(d, "flux_cutoff"), group.flux_cutoff, nfreq, ny, nx, "flux_cutoff");
+  in.selfnoise_offset =
+      copy_plane<float>(get(d, "selfnoise_offset"), group.selfnoise_offset, ny, nx, "selfnoise_offset");
+  in.dde_noise = copy_plane<float>(get(d, "dde_noise"), group.dde_noise, ny, nx, "dde_noise");
+  in.nm_noise = copy_plane<float>(get(d, "nm_noise"), group.nm_noise, ny, nx, "nm_noise");
+  in.selfnoise = copy_plane<float>(get(d, "selfnoise"), group.selfnoise, ny, nx, "selfnoise");
   if (!in.selfnoise_offset || !in.dde_noise || !in.nm_noise || !in.selfnoise)
+  {
     throw std::invalid_argument(where("noise terms") + ": selfnoise_offset, dde_noise, nm_noise and selfnoise are required");
-  in.nm_noise_band = band3<float>(config, nm_noise_band, nfreq, ny, nx, "nm_noise_band");
-  in.noise_scale_sqrt = plane2<float>(config, noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
-  in.baseline_flux = plane2<float>(config, baseline_flux, ny, nx, "baseline_flux");
-  in.slice_threshold = std::move(slice_threshold);
+  }
+  in.nm_noise_band = copy_bands<float>(get(d, "nm_noise_band"), group.nm_noise_band, nfreq, ny, nx, "nm_noise_band");
+  in.noise_scale_sqrt =
+      copy_plane<float>(get(d, "noise_scale_sqrt"), group.noise_scale_sqrt, ny, nx, "noise_scale_sqrt");
+  in.baseline_flux = baseline_flux;
+  const py::object pb_ivar = get(d, "pb_ivar");
   if (!pb_ivar.is_none())
   {
-    py::array a = pb_ivar;
-    if (!is_dtype<double>(a) || a.ndim() != 3 || a.shape(0) != nfreq || !a.writeable() || a.strides(0) != ny * nx * 8)
-      throw std::invalid_argument(where("pb_ivar") + ": expected a writeable contiguous float64 (nfreq, ny, nx)");
-    check_planes(a, ny, nx, "pb_ivar");
-    in.pb_ivar = static_cast<double *>(a.mutable_data());
+    py::array pb_ivar_array = checked_sum(pb_ivar, nfreq, ny, nx, "pb_ivar");
+    group.caller_pb_ivar = static_cast<double *>(pb_ivar_array.mutable_data());
+    group.pb_ivar = HostVector<double>(group.caller_pb_ivar, group.caller_pb_ivar + pb_ivar_array.size());
+    in.pb_ivar = group.pb_ivar.data();
+    in.pb_ivar_locks = run.pb_ivar_locks;
   }
 
+  const py::object accumulators = get(d, "accumulators");
   if (!accumulators.is_none())
   {
-    // procres' variance accumulators, as a dict of the arrays process_plane_result folds into
-    const py::dict d = accumulators;
-    const auto f64 = [&](const char *key, py::ssize_t lead) -> py::array
+    // procres' variance accumulators, as a dict of the arrays process_plane_result adds into
+    const py::dict acc = accumulators;
+    check_keys(acc,
+               {"spvar_sum", "spskew_sum", "spkurt_sum", "spinvvar_sum", "spmodel_sum", "spvar_counts", "pb_var_sum",
+                "pb_var_counts"},
+               "accumulators");
+    if (run.spvar_max.empty())
     {
-      py::array a = d[key];
-      if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
-          a.strides(0) != (lead ? ny * nx : nx) * 8)
-        throw std::invalid_argument(where(key) + ": expected a writeable contiguous float64 array");
-      check_planes(a, ny, nx, key);
-      return a;
-    };
-    SpectronPlaneInputs::Accumulators A;
-    A.spvar_sum = static_cast<double *>(f64("spvar_sum", 0).mutable_data());
-    A.spskew_sum = static_cast<double *>(f64("spskew_sum", 0).mutable_data());
-    A.spkurt_sum = static_cast<double *>(f64("spkurt_sum", 0).mutable_data());
-    A.spinvvar_sum = static_cast<double *>(f64("spinvvar_sum", 0).mutable_data());
-    A.spmodel_sum = static_cast<double *>(f64("spmodel_sum", 0).mutable_data());
-    py::array vmax = d["spvar_max"];
-    A.nslots = vmax.ndim() == 3 ? static_cast<std::int32_t>(vmax.shape(0)) : 0;
-    A.spvar_max = static_cast<double *>(f64("spvar_max", A.nslots).mutable_data());
-    A.spkurt_max = static_cast<double *>(f64("spkurt_max", A.nslots).mutable_data());
-    A.pb_var_sum = static_cast<double *>(f64("pb_var_sum", nfreq).mutable_data());
-    py::array cnt = d["spvar_counts"], pbc = d["pb_var_counts"];
+      throw std::invalid_argument(where("accumulators") + ": need the run's spvar_max and spkurt_max");
+    }
+    for (const char *key : {"spvar_counts", "pb_var_counts"})
+    {
+      if (!py::isinstance<py::array>(py::object(acc[key])))
+      {
+        throw std::invalid_argument(where(key) + ": expected a numpy array"); // as in checked_sum
+      }
+    }
+    py::array cnt = acc["spvar_counts"];
+    py::array pbc = acc["pb_var_counts"];
     if (!is_dtype<int64_t>(cnt) || cnt.ndim() != 2 || !cnt.writeable() || !is_dtype<int64_t>(pbc) ||
         pbc.ndim() != 1 || pbc.shape(0) != nfreq || !pbc.writeable() || pbc.strides(0) != 8)
+    {
       throw std::invalid_argument(where("counts") + ": expected writeable int64 spvar_counts (ny, nx), pb_var_counts (nfreq)");
+    }
     check_planes(cnt, ny, nx, "spvar_counts");
-    A.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
-    A.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
-    in.accumulate = A;
+    SpectronPlaneInputs::Accumulators &sums = in.accumulate.emplace();
+    SpectronPlaneInputs::Accumulators &caller_sums = group.caller_sums.emplace();
+
+    py::array spvar_sum = checked_sum(acc["spvar_sum"], 0, ny, nx, "spvar_sum");
+    caller_sums.spvar_sum = static_cast<double *>(spvar_sum.mutable_data());
+    group.spvar_sum = HostVector<double>(caller_sums.spvar_sum, caller_sums.spvar_sum + spvar_sum.size());
+    sums.spvar_sum = group.spvar_sum.data();
+
+    py::array spskew_sum = checked_sum(acc["spskew_sum"], 0, ny, nx, "spskew_sum");
+    caller_sums.spskew_sum = static_cast<double *>(spskew_sum.mutable_data());
+    group.spskew_sum = HostVector<double>(caller_sums.spskew_sum, caller_sums.spskew_sum + spskew_sum.size());
+    sums.spskew_sum = group.spskew_sum.data();
+
+    py::array spkurt_sum = checked_sum(acc["spkurt_sum"], 0, ny, nx, "spkurt_sum");
+    caller_sums.spkurt_sum = static_cast<double *>(spkurt_sum.mutable_data());
+    group.spkurt_sum = HostVector<double>(caller_sums.spkurt_sum, caller_sums.spkurt_sum + spkurt_sum.size());
+    sums.spkurt_sum = group.spkurt_sum.data();
+
+    py::array spinvvar_sum = checked_sum(acc["spinvvar_sum"], 0, ny, nx, "spinvvar_sum");
+    caller_sums.spinvvar_sum = static_cast<double *>(spinvvar_sum.mutable_data());
+    group.spinvvar_sum =
+        HostVector<double>(caller_sums.spinvvar_sum, caller_sums.spinvvar_sum + spinvvar_sum.size());
+    sums.spinvvar_sum = group.spinvvar_sum.data();
+
+    py::array spmodel_sum = checked_sum(acc["spmodel_sum"], 0, ny, nx, "spmodel_sum");
+    caller_sums.spmodel_sum = static_cast<double *>(spmodel_sum.mutable_data());
+    group.spmodel_sum = HostVector<double>(caller_sums.spmodel_sum, caller_sums.spmodel_sum + spmodel_sum.size());
+    sums.spmodel_sum = group.spmodel_sum.data();
+
+    caller_sums.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
+    group.spvar_counts = HostVector<int64_t>(caller_sums.spvar_counts, caller_sums.spvar_counts + cnt.size());
+    sums.spvar_counts = group.spvar_counts.data();
+
+    py::array pb_var_sum = checked_sum(acc["pb_var_sum"], nfreq, ny, nx, "pb_var_sum");
+    caller_sums.pb_var_sum = static_cast<double *>(pb_var_sum.mutable_data());
+    group.pb_var_sum = HostVector<double>(caller_sums.pb_var_sum, caller_sums.pb_var_sum + pb_var_sum.size());
+    sums.pb_var_sum = group.pb_var_sum.data();
+
+    caller_sums.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
+    group.pb_var_counts = HostVector<int64_t>(caller_sums.pb_var_counts, caller_sums.pb_var_counts + pbc.size());
+    sums.pb_var_counts = group.pb_var_counts.data();
+
+    sums.spvar_max = run.spvar_max.data();
+    sums.spkurt_max = run.spkurt_max.data();
+    sums.nslots = static_cast<std::int32_t>(run.spvar_max.size() / static_cast<size_t>(ny * nx));
+    sums.locks = run.sum_locks;
   }
 
-  return in;
+  return group;
+}
+
+/**
+ * \brief Checks that `slice_threshold` has one threshold per band slice.
+ *
+ * \param config           the run's settings
+ * \param slice_threshold  the thresholds
+ * \return `slice_threshold`
+ */
+std::vector<double> checked_thresholds(const SpectronConfig &config, std::vector<double> slice_threshold)
+{
+  if (slice_threshold.size() != config.band_slices.size())
+  {
+    throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
+  }
+  return slice_threshold;
+}
+
+/**
+ * \brief Builds a run: checks its settings and copies the baseline image and every group's arrays into memory the run
+ *        owns.
+ *
+ * The arrays the planes add into (pb_ivar, the accumulators and the maxima) are copied too; finish copies them back.
+ *
+ * \param config         the run's settings, copied
+ * \param groups         one dict per Stokes slot, as make_group takes
+ * \param chanwidth      nfreq channel widths
+ * \param baseline_flux  (ny, nx) float32 baseline image, or None
+ * \param spvar_max      (nslots, ny, nx) float64 maxima every plane of a group with accumulators takes the max into,
+ *                       or None
+ * \param spkurt_max     the same for the fourth powers, or None
+ * \param use_gpu        run the planes on the GPU instead of the CPU
+ * \return the run
+ */
+std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::list &groups, py::object chanwidth,
+                                      py::object baseline_flux, py::object spvar_max, py::object spkurt_max,
+                                      bool use_gpu)
+{
+  check_config(config);
+  if (use_gpu)
+  {
+#ifdef BREIFAST_HAVE_GPU
+    gpu::require_cuda_device();
+#else
+    throw std::runtime_error("breifast_helpers built without GPU support");
+#endif
+  }
+  auto run = std::make_unique<SpectronRun>();
+  run->config = config;
+  run->use_gpu = use_gpu;
+  const std::vector<float> widths = required_vec1<float>(chanwidth, config.nfreq, "chanwidth");
+  const float *baseline = copy_plane<float>(baseline_flux, run->baseline_flux, config.ny, config.nx, "baseline_flux");
+  if (spvar_max.is_none() != spkurt_max.is_none())
+  {
+    throw std::invalid_argument(where("spvar_max") + ": spvar_max and spkurt_max go together");
+  }
+  if (!spvar_max.is_none())
+  {
+    const py::array spvar_max_dims = spvar_max;
+    if (spvar_max_dims.ndim() != 3)
+    {
+      throw std::invalid_argument(where("spvar_max") + ": expected a (nslots, ny, nx) array");
+    }
+    const py::ssize_t n_slots = spvar_max_dims.shape(0);
+
+    py::array spvar_max_array = checked_sum(spvar_max, n_slots, config.ny, config.nx, "spvar_max");
+    run->caller_spvar_max = static_cast<double *>(spvar_max_array.mutable_data());
+    run->spvar_max = HostVector<double>(run->caller_spvar_max, run->caller_spvar_max + spvar_max_array.size());
+
+    py::array spkurt_max_array = checked_sum(spkurt_max, n_slots, config.ny, config.nx, "spkurt_max");
+    run->caller_spkurt_max = static_cast<double *>(spkurt_max_array.mutable_data());
+    run->spkurt_max = HostVector<double>(run->caller_spkurt_max, run->caller_spkurt_max + spkurt_max_array.size());
+  }
+  for (const auto &item : groups)
+  {
+    run->groups.push_back(make_group(*run, py::reinterpret_borrow<py::dict>(item), widths, baseline));
+  }
+#ifdef BREIFAST_HAVE_GPU
+  if (use_gpu)
+  {
+    run->gpu_run = gpu::upload_run(*run);
+  }
+#endif
+  return run;
+}
+
+/**
+ * \brief Copies the run's pb_ivar, accumulators and maxima back into the caller's arrays, once the planes are done;
+ *        on the GPU, from the device into the run's buffers first.
+ *
+ * \param run  [in,out] the run
+ */
+void finish_run(SpectronRun &run)
+{
+  py::gil_scoped_release release;
+#ifdef BREIFAST_HAVE_GPU
+  if (run.gpu_run)
+  {
+    gpu::download_run(*run.gpu_run, run);
+  }
+#endif
+  std::copy(run.spvar_max.begin(), run.spvar_max.end(), run.caller_spvar_max);
+  std::copy(run.spkurt_max.begin(), run.spkurt_max.end(), run.caller_spkurt_max);
+  for (const SpectronGroup &group : run.groups)
+  {
+    std::copy(group.pb_ivar.begin(), group.pb_ivar.end(), group.caller_pb_ivar);
+    if (group.caller_sums)
+    {
+      const SpectronPlaneInputs::Accumulators &caller_sums = *group.caller_sums;
+      std::copy(group.spvar_sum.begin(), group.spvar_sum.end(), caller_sums.spvar_sum);
+      std::copy(group.spskew_sum.begin(), group.spskew_sum.end(), caller_sums.spskew_sum);
+      std::copy(group.spkurt_sum.begin(), group.spkurt_sum.end(), caller_sums.spkurt_sum);
+      std::copy(group.spinvvar_sum.begin(), group.spinvvar_sum.end(), caller_sums.spinvvar_sum);
+      std::copy(group.spmodel_sum.begin(), group.spmodel_sum.end(), caller_sums.spmodel_sum);
+      std::copy(group.spvar_counts.begin(), group.spvar_counts.end(), caller_sums.spvar_counts);
+      std::copy(group.pb_var_sum.begin(), group.pb_var_sum.end(), caller_sums.pb_var_sum);
+      std::copy(group.pb_var_counts.begin(), group.pb_var_counts.end(), caller_sums.pb_var_counts);
+    }
+  }
 }
 
 /**
@@ -751,48 +648,64 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
     out_bmin = vec1<float>(bmin, nfreq, "bmin");
     out_bpa = vec1<float>(bpa, nfreq, "bpa");
     if (out_bmaj.empty() || out_bmin.empty() || out_bpa.empty())
+    {
       throw std::invalid_argument(where("beam") + ": per-band bmaj/bmin/bpa needed for the per-plane beam");
+    }
   }
 }
 
-py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, std::int32_t stokes_index,
-                                py::object u_index, py::object nonzero_gate, py::object weights, py::object chanwidth,
-                                py::object accept_mask, py::object mean_image, py::object snr_cutoff,
-                                py::object flux_cutoff, py::object selfnoise_offset, py::object dde_noise,
-                                py::object nm_noise, py::object nm_noise_band, py::object noise_scale_sqrt,
-                                py::object selfnoise, py::object baseline_flux, py::object bmaj, py::object bmin,
-                                py::object bpa, std::vector<double> slice_threshold, py::object pb_ivar,
-                                py::object accumulators)
+/**
+ * \brief spectron's process_plane for one (interval, Stokes) plane.
+ *
+ * \param run              the run
+ * \param cube             writeable float32 (stokes, nfreq, ny, nx) array, modified in place as procres does
+ * \param group            the run's group of the plane's Stokes slot
+ * \param stokes_index     the plane's slot in `cube`
+ * \param u_index          U's slot in `cube` for P, else None
+ * \param nonzero_gate     nfreq flags of the channels with data
+ * \param weights          nfreq channel weights
+ * \param bmaj             nfreq beam major axes, or None without a per-plane beam
+ * \param bmin             nfreq beam minor axes, or None
+ * \param bpa              nfreq beam position angles, or None
+ * \param slice_threshold  one detection threshold per band slice
+ * \return the dict cpp_kernel.py reads
+ */
+py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::size_t group, std::int32_t stokes_index,
+                                py::object u_index, py::object nonzero_gate, py::object weights, py::object bmaj,
+                                py::object bmin, py::object bpa, std::vector<double> slice_threshold)
 {
-  check_config(config);
+  const SpectronConfig &config = run.config;
+  if (group >= run.groups.size())
+  {
+    throw std::invalid_argument(where("group") + ": outside the run's groups");
+  }
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 4 || cube.shape(1) != nfreq || !cube.writeable())
+  {
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
+  }
   check_shape(cube, ny, nx, "cube");
   const auto in_cube = [&](const std::int32_t index) { return index >= 0 && index < cube.shape(0); };
   if (!in_cube(stokes_index) || (!u_index.is_none() && !in_cube(u_index.cast<std::int32_t>())))
+  {
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
+  }
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
   // buffers for the plane, and the slot the kernel changes is written back after it
-  const bool cube_strided = !contiguous_planes(cube);
-  SpectronPlaneInputs in = shared_inputs(config, chanwidth, accept_mask, mean_image, snr_cutoff, flux_cutoff,
-                                         selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt,
-                                         selfnoise, baseline_flux, std::move(slice_threshold), pb_ivar, accumulators);
-  // a single chunk: each accumulator is added to under one lock
-  if (in.pb_ivar)
-    in.pb_ivar_locks = {&pb_ivar_mutex, 1};
-  if (in.accumulate)
-    in.accumulate->locks = {&accumulate_mutex, 1};
+  const bool copy_cube = !contiguous_planes(cube);
+  SpectronPlaneInputs in = run.groups[group].inputs;
+  in.slice_threshold = checked_thresholds(config, std::move(slice_threshold));
   auto *base = static_cast<char *>(cube.mutable_data());
   char *slot = base + stokes_index * cube.strides(0);
   char *slot_u = u_index.is_none() ? nullptr : base + u_index.cast<std::int32_t>() * cube.strides(0);
   const py::ssize_t sb = cube.strides(1);
   const py::ssize_t sy = cube.strides(2);
   const py::ssize_t sx = cube.strides(3);
-  thread_local std::vector<float> slot_buf, slot_u_buf;
-  if (!cube_strided)
+  thread_local xt::uvector<float, HostAllocator<float>> slot_buf;
+  thread_local xt::uvector<float, HostAllocator<float>> slot_u_buf;
+  if (!copy_cube)
   {
     in.cube = reinterpret_cast<float *>(slot);
     in.cube_band_stride = sb / 4;
@@ -809,7 +722,7 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
   SpectronPlaneResult out;
   {
     py::gil_scoped_release release;
-    if (cube_strided)
+    if (copy_cube)
     {
       const size_t n = static_cast<size_t>(nfreq) * ny * nx;
       slot_buf.resize(n);
@@ -824,60 +737,62 @@ py::dict process_plane_spectron(const SpectronConfig &config, py::array cube, st
         in.cube_u_band_stride = ny * nx;
       }
     }
+#ifdef BREIFAST_HAVE_GPU
+    if (run.use_gpu)
+    {
+      out = gpu::run_spectron_plane_gpu(*run.gpu_run, config, in, group);
+    }
+    else
+    {
+      process_spectron_plane(config, in, out);
+    }
+#else
     process_spectron_plane(config, in, out);
-    if (cube_strided) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
+#endif
+    if (copy_cube) // the kernel changes only the detection slot (P formed in it, single-band SNR planes)
+    {
       scatter_planes<float>(slot_buf.data(), nfreq, slot, sb, sy, sx, ny, nx);
+    }
   }
 
   return result_dict(config, std::move(out));
 }
 
 /**
- * \brief `d[key]`, or None when the dict has no such key.
- */
-py::object get(const py::dict &d, const char *key)
-{
-  return d.contains(key) ? py::object(d[key]) : py::object(py::none());
-}
-
-/**
  * \brief run_spectron_lot for one lot: every (interval, Stokes) plane of `cube`, in parallel, GIL released.
  *
- * \param config         the run's settings
- * \param cube           writeable float32 (polarization, nfreq, time, ny, nx) lot, modified in place as procres does
- * \param planes         one dict per plane: time_index, stokes_index, u_index (None but for P), nonzero_gate, weights,
- *                       bmaj, bmin, bpa (None without a per-plane beam), group
- * \param groups         one dict per Stokes slot with process_plane_spectron's shared arguments: accept_mask,
- *                       mean_image, snr_cutoff, flux_cutoff, selfnoise_offset, dde_noise, nm_noise, nm_noise_band,
- *                       noise_scale_sqrt, selfnoise, slice_threshold, pb_ivar, accumulators
- * \param chanwidth      nfreq channel widths
- * \param baseline_flux  (ny, nx) float32 baseline image, or None
- * \param num_threads    total number of threads; `<= 0` uses every core
+ * \param run              the run
+ * \param cube             writeable float32 (polarization, nfreq, time, ny, nx) lot, modified in place as procres does
+ * \param planes           one dict per plane: time_index, stokes_index, u_index (None but for P), nonzero_gate,
+ *                         weights, bmaj, bmin, bpa (None without a per-plane beam), group
+ * \param slice_threshold  one list per group of the run, with one detection threshold per band slice
+ * \param num_threads      total number of threads; `<= 0` uses every core
  * \return one dict per plane, as process_plane_spectron returns, or {"error": message} for a plane that failed
  */
-py::list process_lot_spectron(const SpectronConfig &config, py::array cube, const py::list &planes,
-                              const py::list &groups, py::object chanwidth, py::object baseline_flux, int num_threads)
+py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::list &planes,
+                              std::vector<std::vector<double>> slice_threshold, int num_threads)
 {
-  check_config(config);
+  const SpectronConfig &config = run.config;
   const py::ssize_t ny = config.ny;
   const py::ssize_t nx = config.nx;
   const py::ssize_t nfreq = config.nfreq;
   if (!is_dtype<float>(cube) || cube.ndim() != 5 || cube.shape(1) != nfreq || !cube.writeable())
+  {
     throw std::invalid_argument(where("cube") +
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
+  }
   check_shape(cube, ny, nx, "cube");
-  const bool cube_strided = !contiguous_planes(cube);
+  const bool copy_cube = !contiguous_planes(cube);
+  if (slice_threshold.size() != run.groups.size())
+  {
+    throw std::invalid_argument(where("slice_threshold") + ": one list per group");
+  }
 
   SpectronLot lot;
-  for (const auto &item : groups)
+  for (size_t i = 0; i < run.groups.size(); ++i)
   {
-    const py::dict d = py::reinterpret_borrow<py::dict>(item);
-    lot.groups.push_back(shared_inputs(config, chanwidth, get(d, "accept_mask"), get(d, "mean_image"),
-                                       get(d, "snr_cutoff"), get(d, "flux_cutoff"), get(d, "selfnoise_offset"),
-                                       get(d, "dde_noise"), get(d, "nm_noise"), get(d, "nm_noise_band"),
-                                       get(d, "noise_scale_sqrt"), get(d, "selfnoise"), baseline_flux,
-                                       d["slice_threshold"].cast<std::vector<double>>(), get(d, "pb_ivar"),
-                                       get(d, "accumulators")));
+    lot.groups.push_back(run.groups[i].inputs);
+    lot.groups.back().slice_threshold = checked_thresholds(config, std::move(slice_threshold[i]));
   }
 
   // A cube whose (ny, nx) planes are not C-contiguous ((l, m) stores read as (m, l)) is run on a C-contiguous copy of
@@ -893,14 +808,18 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   const auto slot_of = [&](std::int32_t stokes_index, std::int32_t time_index) -> char *
   {
     if (time_index < 0 || time_index >= cube.shape(2) || stokes_index < 0 || stokes_index >= cube.shape(0))
+    {
       throw std::invalid_argument(where("planes") + ": time_index, stokes_index or u_index outside the cube");
+    }
     return base + stokes_index * cube.strides(0) + time_index * cube.strides(2);
   };
   const auto copy_of = [&](char *slot)
   {
     const auto [it, inserted] = copy_index.emplace(slot, copied_slots.size());
     if (inserted)
+    {
       copied_slots.push_back(slot);
+    }
     return it->second;
   };
 
@@ -913,7 +832,7 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     char *slot = slot_of(d["stokes_index"].cast<std::int32_t>(), time_index);
     const py::object u_index = get(d, "u_index");
     char *slot_u = u_index.is_none() ? nullptr : slot_of(u_index.cast<std::int32_t>(), time_index);
-    if (cube_strided)
+    if (copy_cube)
     {
       const size_t i_slot = copy_of(slot);
       detection_slots.push_back(i_slot);
@@ -931,12 +850,14 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
     plane_beam(config, get(d, "bmaj"), get(d, "bmin"), get(d, "bpa"), plane.bmaj, plane.bmin, plane.bpa);
     plane.group_index = d["group"].cast<size_t>();
     if (plane.group_index >= lot.groups.size())
+    {
       throw std::invalid_argument(where("planes") + ": group outside the groups");
+    }
     lot.planes.push_back(std::move(plane));
   }
 
-  std::vector<float> copy;
-  if (cube_strided)
+  xt::uvector<float, HostAllocator<float>> copy;
+  if (copy_cube)
   {
     copy.resize(copied_slots.size() * slot_size);
     for (size_t i = 0; i < lot.planes.size(); ++i)
@@ -959,24 +880,43 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
   std::vector<std::exception_ptr> errors;
   {
     py::gil_scoped_release release;
-    if (cube_strided)
+    if (copy_cube)
+    {
       numa_parallel_for(copied_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
                           for (size_t i = begin; i < end; ++i)
+                          {
                             gather_planes<float>(copied_slots[i], nfreq, sb, sy, sx, ny, nx,
                                                  copy.data() + i * slot_size);
+                          }
                         });
+    }
+#ifdef BREIFAST_HAVE_GPU
+    if (run.use_gpu)
+    {
+      results = gpu::run_spectron_lot_gpu(*run.gpu_run, config, lot, errors);
+    }
+    else
+    {
+      results = run_spectron_lot(config, lot, num_threads, errors);
+    }
+#else
     results = run_spectron_lot(config, lot, num_threads, errors);
+#endif
     // the kernel changes only the detection slots (P formed in them, single-band SNR planes)
-    if (cube_strided)
+    if (copy_cube)
+    {
       numa_parallel_for(detection_slots.size(), num_threads,
                         [&](size_t begin, size_t end)
                         {
                           for (size_t i = begin; i < end; ++i)
+                          {
                             scatter_planes<float>(copy.data() + detection_slots[i] * slot_size, nfreq,
                                                   copied_slots[detection_slots[i]], sb, sy, sx, ny, nx);
+                          }
                         });
+    }
   }
 
   py::list out;
@@ -1000,13 +940,15 @@ py::list process_lot_spectron(const SpectronConfig &config, py::array cube, cons
       out.append(failed);
     }
     else
+    {
       out.append(result_dict(config, std::move(results[i])));
+    }
   }
   return out;
 }
 
 /**
- * \brief Registers the spectron bindings (SpectronConfig, process_plane_spectron, process_lot_spectron,
+ * \brief Registers the spectron bindings (SpectronConfig, SpectronRun, process_plane_spectron, process_lot_spectron,
  *        max_to_std_ratio) on `m`.
  *
  * \param m  the extension module to add them to
@@ -1024,7 +966,9 @@ void init_spectron_bindings(py::module_ &m)
           {
             c.band_slices.clear();
             for (const auto &[a, b, l] : slices)
+            {
               c.band_slices.push_back({a, b, l});
+            }
           },
           "Band slices as (start, stop, label), in procres' (forward) order")
       .def_readwrite("subtract_mean", &SpectronConfig::subtract_mean)
@@ -1034,11 +978,17 @@ void init_spectron_bindings(py::module_ &m)
           [](SpectronConfig &c, const std::string &s)
           {
             if (s == "rms")
+            {
               c.noise_estimator = SpectronConfig::NoiseEstimator::rms;
+            }
             else if (s == "thermal")
+            {
               throw std::invalid_argument("the thermal noise estimator is not supported");
+            }
             else
+            {
               c.noise_estimator = SpectronConfig::NoiseEstimator::mad;
+            }
           })
       .def_readwrite("boxsize", &SpectronConfig::boxsize)
       .def_readwrite("inner_boxsize", &SpectronConfig::inner_boxsize)
@@ -1062,52 +1012,46 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("fixed_kernel", &SpectronConfig::fixed_kernel)
       .def_readwrite("fixed_halfsize", &SpectronConfig::fixed_halfsize)
       .def_readwrite("fixed_bmaj", &SpectronConfig::fixed_bmaj)
-      .def_readwrite("dip_x", &SpectronConfig::dip_x)
-      .def_readwrite("dip_y", &SpectronConfig::dip_y)
-      .def_readwrite("dip_flux", &SpectronConfig::dip_flux)
+      .def_readwrite("dipole_source_x", &SpectronConfig::dipole_source_x)
+      .def_readwrite("dipole_source_y", &SpectronConfig::dipole_source_y)
+      .def_readwrite("dipole_source_flux", &SpectronConfig::dipole_source_flux)
       .def_readwrite("dipole_radius", &SpectronConfig::dipole_radius);
 
-  m.def("process_plane_spectron", &process_plane_spectron, py::arg("config"), py::arg("cube"),
-        py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"),
-        py::arg("chanwidth"), py::arg("accept_mask"), py::arg("mean_image"), py::arg("snr_cutoff"),
-        py::arg("flux_cutoff"), py::arg("selfnoise_offset"), py::arg("dde_noise"), py::arg("nm_noise"),
-        py::arg("nm_noise_band"), py::arg("noise_scale_sqrt"), py::arg("selfnoise"), py::arg("baseline_flux"),
-        py::arg("bmaj"), py::arg("bmin"), py::arg("bpa"), py::arg("slice_threshold"), py::arg("pb_ivar"),
-        py::arg("accumulators") = py::none(),
+  // the run keeps `groups`, `spvar_max` and `spkurt_max` alive: finish copies into their arrays
+  py::class_<SpectronRun>(m, "SpectronRun",
+                          "One run of the spectron path: its settings and a copy of the arrays the planes read and add "
+                          "into")
+      .def(py::init(&make_run), py::arg("config"), py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"),
+           py::arg("spvar_max") = py::none(), py::arg("spkurt_max") = py::none(), py::arg("use_gpu") = false,
+           py::keep_alive<1, 3>(), py::keep_alive<1, 6>(), py::keep_alive<1, 7>())
+      .def("finish", &finish_run, "Copies what the planes added back into the caller's arrays");
+
+  m.def("process_plane_spectron", &process_plane_spectron, py::arg("run"), py::arg("cube"), py::arg("group"),
+        py::arg("stokes_index"), py::arg("u_index"), py::arg("nonzero_gate"), py::arg("weights"), py::arg("bmaj"),
+        py::arg("bmin"), py::arg("bpa"), py::arg("slice_threshold"),
         "spectron's process_plane for one (interval, Stokes) plane; modifies `cube` in place as procres does");
-  m.def("process_lot_spectron", &process_lot_spectron, py::arg("config"), py::arg("cube"), py::arg("planes"),
-        py::arg("groups"), py::arg("chanwidth"), py::arg("baseline_flux"), py::arg("num_threads") = 0,
+  m.def("process_lot_spectron", &process_lot_spectron, py::arg("run"), py::arg("cube"), py::arg("planes"),
+        py::arg("slice_threshold"), py::arg("num_threads") = 0,
         "spectron's process_plane for every (interval, Stokes) plane of one lot, in parallel; modifies `cube` in place");
   m.def("max_to_std_ratio", [](size_t n) { return plane_lot::detail::max_to_std_ratio(n); });
-  m.attr("SPECTRON_KERNEL_VERSION") = 7;
+  m.attr("SPECTRON_KERNEL_VERSION") = 8;
 }
 } // namespace
 } // namespace breifast
 
-void init_plane_lot_bindings(pybind11::module_ &m)
-{
-  m.def("process_lot", &breifast::process_lot, pybind11::arg("planes"), pybind11::arg("stokes_groups"),
-        pybind11::arg("band_slices"), pybind11::arg("baseline_flux") = pybind11::none(), pybind11::arg("subtract_mean"),
-        pybind11::arg("use_rms_noise_estimator") = true, pybind11::arg("boxsize"), pybind11::arg("inner_boxsize") = 10,
-        pybind11::arg("ddenoise_scaling_factor") = 1.0f, pybind11::arg("full_bandwidth"),
-        pybind11::arg("reject_noise_threshold") = 0.0f, pybind11::arg("histogram_detail") = 0,
-        pybind11::arg("max_sigma_bin") = 200, pybind11::arg("threshold"), pybind11::arg("save_stat_cubes") = false,
-        pybind11::arg("beam_size_enabled") = false, pybind11::arg("fixed_beam_kernel") = pybind11::none(),
-        pybind11::arg("fixed_beam_halfsize") = 0, pybind11::arg("num_threads") = 0,
-        pybind11::arg("use_gpu") = false);
-}
-
 PYBIND11_MODULE(breifast_helpers, m)
 {
 #ifdef BREIFAST_HAVE_GPU
-  m.attr("has_gpu") = true;
-  breifast::gpu::require_cuda_device();
-  breifast::gpu::use_pinned_host_memory();
+  // a GPU build imports without a device too, and its runs use the CPU there
+  const bool has_gpu = breifast::gpu::cuda_device_visible();
+  m.attr("has_gpu") = has_gpu;
+  if (has_gpu)
+  {
+    breifast::gpu::use_pinned_host_memory();
+  }
 #else
   m.attr("has_gpu") = false;
 #endif
 
-  xt::import_numpy();
-  init_plane_lot_bindings(m);
   breifast::init_spectron_bindings(m);
 }

@@ -1,23 +1,22 @@
-"""process_plane_spectron refuses, with a ValueError naming the argument, the inputs its kernels cannot take."""
+"""SpectronRun and process_plane_spectron refuse, with a ValueError naming the argument, the inputs the kernels
+cannot take."""
 import numpy as np
 import pytest
 
-from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs
-from test_spectron_lot import make_lot, run_lot
+from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs, make_run
+from test_spectron_lot import make_accumulators, make_lot, run_lot
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
 
-def run_with(cfg=None, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
+def run_with(cfg=None, group=0, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
              weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32)):
     cube, images = make_inputs()
     cfg = cfg if cfg is not None else make_config("mad")
     return breifast_helpers.process_plane_spectron(
-        cfg, cube, stokes_index, u_index, nonzero_gate, weights, chanwidth, images["accept_mask"],
-        images["mean_image"], images["snr_cutoff"], images["flux_cutoff"], images["selfnoise_offset"],
-        images["dde_noise"], images["nm_noise"], None, images["noise_scale_sqrt"], images["selfnoise"], images["baseline_flux"],
+        make_run(cfg, [images], chanwidth=chanwidth), cube, group, stokes_index, u_index, nonzero_gate, weights,
         np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32),
-        [5.0] * len(SLICES), None, None)
+        [5.0] * len(SLICES))
 
 
 @pytest.mark.parametrize("slice_", [(-1, 1, "S"), (1, 1, "S"), (1, 0, "S"), (0, NFREQ + 1, "S")])
@@ -43,6 +42,51 @@ def test_stokes_slot_outside_the_cube(stokes_index, u_index):
         run_with(stokes_index=stokes_index, u_index=u_index)
 
 
+def test_group_outside_the_run():
+    # run_with's run has one group
+    with pytest.raises(ValueError, match="group: outside the run's groups"):
+        run_with(group=1)
+
+
+def test_unknown_group_key():
+    _, images = make_inputs()
+    images["snr_cutof"] = images.pop("snr_cutoff")
+    with pytest.raises(ValueError, match="unknown key snr_cutof"):
+        make_run(make_config("mad"), [images])
+
+
+def test_accumulators_need_the_maxima():
+    _, groups, _ = make_lot()
+    acc, pb_ivar, _ = make_accumulators()
+    with pytest.raises(ValueError, match="need the run's spvar_max and spkurt_max"):
+        make_run(make_config("mad"), groups, pb_ivar, acc)
+
+
+def test_maxima_in_the_accumulators_are_refused():
+    # the maxima are the run's: a group's accumulators that still hold them would be ignored
+    _, groups, _ = make_lot()
+    acc, pb_ivar, maxima = make_accumulators()
+    acc[0]["spvar_max"] = maxima["spvar_max"]
+    with pytest.raises(ValueError, match="unknown key spvar_max"):
+        make_run(make_config("mad"), groups, pb_ivar, acc, maxima)
+
+
+@pytest.mark.parametrize("name", ["pb_ivar", "spvar_sum", "spvar_counts", "pb_var_sum", "pb_var_counts",
+                                  "spvar_max"])
+def test_arrays_the_planes_add_into_must_be_numpy_arrays(name):
+    # finish copies into them after the run is built: a list would become a numpy copy that is gone by then
+    _, groups, _ = make_lot()
+    acc, pb_ivar, maxima = make_accumulators()
+    if name == "pb_ivar":
+        pb_ivar[0] = pb_ivar[0].tolist()
+    elif name == "spvar_max":
+        maxima[name] = maxima[name].tolist()
+    else:
+        acc[0][name] = acc[0][name].tolist()
+    with pytest.raises(ValueError, match=f"{name}: expected a numpy array"):
+        make_run(make_config("mad"), groups, pb_ivar, acc, maxima)
+
+
 @pytest.mark.parametrize("name", ["nonzero_gate", "weights", "chanwidth"])
 def test_per_channel_input_is_required(name):
     with pytest.raises(ValueError, match=f"{name}: required, got None"):
@@ -54,12 +98,13 @@ def test_per_channel_plane_input_is_required_in_a_lot(name):
     cube, groups, planes = make_lot()
     planes[3][name] = None
     with pytest.raises(ValueError, match=f"{name}: required, got None"):
-        run_lot(make_config("mad"), cube, groups, planes, [None] * len(groups), [None] * len(groups))
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)
 
 
-@pytest.mark.parametrize("field", ["dip_y", "dip_flux"])
+@pytest.mark.parametrize("field", ["dipole_source_y", "dipole_source_flux"])
 def test_dipole_sources_of_different_lengths(field):
     cfg = make_config("mad")
     setattr(cfg, field, [1.0, 2.0])                      # make_config sets one dipole source
-    with pytest.raises(ValueError, match="dip_x, dip_y and dip_flux must have the same length"):
+    with pytest.raises(ValueError,
+                       match="dipole_source_x, dipole_source_y and dipole_source_flux must have the same length"):
         run_with(cfg)

@@ -1,35 +1,32 @@
 /**
  * \file bench.cpp
- * \brief Standalone executable that replays one real process_lot()/run_batch_core() call.
+ * \brief Standalone executable that replays a spectron lot without Python, for timing and profiling (nsys, ncu).
  *
- * Loads a lot dumped by breifast.py's BREIFAST_DUMP_LOT hook and converted to a manifest.json + raw-array directory by
- * small_test/dump_lot_for_cpp.py.
+ * Reads a lot that scripts/convert_spectron_dump.py wrote from a cpp_kernel dump: manifest.json and one raw file per
+ * array. Each repeat does what spectron_bench.py --dump does: builds the run (the groups' arrays copied, and uploaded
+ * on the GPU), runs the lot on a fresh copy of the cube, then finishes the run (downloaded from the GPU).
  *
- * Usage: bench \<manifest_dir\> [num_threads] [repeat] [max_items] [gpu] [pinned]
- *   num_threads: number of threads to be used by compute loops, <=0 means automatic (all CPUs). Default 0.
- *   repeat: number of times to re-run run_batch_core().
- *   max_items: keep only the first max_items planes, <=0 means all. Default 0.
- *   gpu: run run_batch_core_gpu() instead of the CPU path. Only in the bench_gpu build (-DBREIFAST_BENCH_GPU).
- *   pinned: with gpu, take the cubes from the pinned host memory pool, as the extension module does.
+ * Usage: bench \<lot_dir\> [num_threads] [repeat] [warmup] [gpu]
+ *   num_threads: threads of the CPU path, <= 0 for every core. Default 0.
+ *   repeat: timed repeats. Default 5.
+ *   warmup: repeats before them, not timed. Default 1.
+ *   gpu: run the lot on the GPU (bench_gpu only).
  */
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <fstream>
-#include <map>
+#include <functional>
+#include <memory>
 #include <numeric>
-#include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
-#include <sys/resource.h>
-
-#include "itt_compat.hpp"
 #include <nlohmann/json.hpp>
-#include <oneapi/tbb/info.h>
 
 #include "plane_lot_dispatch.hpp"
 #ifdef BREIFAST_BENCH_GPU
@@ -39,286 +36,437 @@
 
 namespace
 {
-using breifast::BandSlice;
-using breifast::LotBatch;
-using breifast::PlaneBatchGroup;
-using breifast::PlaneBatchItem;
-using breifast::PlaneConfig;
+using breifast::BandArray;
+using breifast::HostVector;
+using breifast::SpectronConfig;
+using breifast::SpectronGroup;
+using breifast::SpectronLot;
+using breifast::SpectronLotPlane;
+using breifast::SpectronPlaneInputs;
+using breifast::SpectronPlaneResult;
+using breifast::SpectronRun;
+using nlohmann::json;
 
-template <typename T, size_t N> xt::xtensor<T, N> load_tensor(const nlohmann::json &desc, const std::string &base_dir)
+/**
+ * \brief Reads the raw file of an array entry of the manifest.
+ *
+ * \param entry  the entry: {file, dtype, shape}
+ * \param dir    the lot directory
+ * \param dtype  the dtype the entry must have
+ * \param out    [out] the values, in C order
+ */
+template <typename Vector> void read_array(const json &entry, const std::string &dir, const char *dtype, Vector &out)
 {
-  const std::vector<size_t> shape = desc.at("shape").get<std::vector<size_t>>();
-  xt::xtensor<T, N> arr;
-  arr.resize(shape);
-  const std::string path = base_dir + "/" + desc.at("file").get<std::string>();
+  const std::string path = dir + "/" + entry.at("file").get<std::string>();
+  if (entry.at("dtype").get<std::string>() != dtype)
+  {
+    throw std::runtime_error(path + ": expected " + dtype);
+  }
+  const auto shape = entry.at("shape").get<std::vector<size_t>>();
+  out.resize(std::accumulate(shape.begin(), shape.end(), size_t{1}, std::multiplies<>()));
   std::ifstream in(path, std::ios::binary);
+  in.read(reinterpret_cast<char *>(out.data()),
+          static_cast<std::streamsize>(out.size() * sizeof(typename Vector::value_type)));
   if (!in)
   {
-    throw std::runtime_error("failed to open " + path);
+    throw std::runtime_error("failed to read " + path);
   }
-  in.read(reinterpret_cast<char *>(arr.data()), static_cast<std::streamsize>(arr.size() * sizeof(T)));
-  if (!in)
+}
+
+/**
+ * \brief The run's settings, as spectron_bench.py sets them from the dump; a key the manifest leaves out keeps its
+ *        default.
+ */
+SpectronConfig read_config(const json &j)
+{
+  SpectronConfig config;
+  config.ny = j.at("ny").get<std::int32_t>();
+  config.nx = j.at("nx").get<std::int32_t>();
+  config.nfreq = j.at("nfreq").get<std::int32_t>();
+  for (const auto &slice : j.at("band_slices"))
   {
-    throw std::runtime_error("short read for " + path);
+    config.band_slices.push_back(
+        {slice.at(0).get<std::int32_t>(), slice.at(1).get<std::int32_t>(), slice.at(2).get<std::string>()});
   }
-  return arr;
-}
-
-template <typename T, size_t N>
-std::optional<xt::xtensor<T, N>> load_optional_tensor(const nlohmann::json &j, const char *key, const std::string &base_dir)
-{
-  if (!j.contains(key) || j.at(key).is_null())
+  config.subtract_mean = j.value("subtract_mean", config.subtract_mean);
+  const std::string estimator = j.value("noise_estimator", std::string("rms"));
+  if (estimator == "thermal")
   {
-    return std::nullopt;
+    throw std::invalid_argument("the thermal noise estimator is not supported");
   }
-  return load_tensor<T, N>(j.at(key), base_dir);
-}
-
-BandSlice load_band_slice(const nlohmann::json &j)
-{
-  BandSlice band;
-  band.start = j.at("start").get<std::int32_t>();
-  band.stop = j.at("stop").get<std::int32_t>();
-  band.selfnoise_scale_factor = j.at("selfnoise_scale_factor").get<float>();
-  band.label = j.at("label").get<std::string>();
-  return band;
-}
-
-PlaneBatchGroup load_group(const nlohmann::json &j, const std::string &base_dir)
-{
-  PlaneBatchGroup group;
-  group.accept_mask = load_tensor<bool, 3>(j.at("accept_mask"), base_dir);
-  group.selfnoise_offset = load_tensor<float, 2>(j.at("selfnoise_offset"), base_dir);
-  group.selfnoise_raw = load_tensor<float, 2>(j.at("selfnoise_raw"), base_dir);
-  group.dde_noise = load_tensor<float, 2>(j.at("dde_noise"), base_dir);
-  group.mean_image = load_optional_tensor<float, 3>(j, "mean_image", base_dir);
-  group.flux_cutoff = load_optional_tensor<float, 3>(j, "flux_cutoff", base_dir);
-  group.snr_cutoff = load_optional_tensor<float, 3>(j, "snr_cutoff", base_dir);
-  return group;
-}
-
-PlaneBatchItem load_item(const nlohmann::json &j, const std::string &base_dir)
-{
-  PlaneBatchItem item;
-  item.group_index = j.at("group_index").get<size_t>();
-  item.stokes_label = j.at("stokes_label").get<std::string>();
-  item.stokes_cube = load_tensor<float, 3>(j.at("stokes_cube"), base_dir);
-  item.weights = load_tensor<float, 1>(j.at("weights"), base_dir);
-  item.nonzero_channels = load_tensor<bool, 1>(j.at("nonzero_channels"), base_dir);
-  item.beam_major_axis = load_optional_tensor<float, 1>(j, "beam_major_axis", base_dir);
-  item.beam_minor_axis = load_optional_tensor<float, 1>(j, "beam_minor_axis", base_dir);
-  item.beam_position_angle = load_optional_tensor<float, 1>(j, "beam_position_angle", base_dir);
-  return item;
-}
-
-PlaneConfig load_config(const nlohmann::json &m, const std::string &base_dir)
-{
-  PlaneConfig config;
-  config.subtract_mean = m.at("subtract_mean").get<bool>();
-  config.use_rms_noise_estimator = m.at("use_rms_noise_estimator").get<bool>();
-  config.boxsize = m.at("boxsize").get<std::int32_t>();
-  config.inner_boxsize = m.at("inner_boxsize").get<std::int32_t>();
-  config.ddenoise_scaling_factor = m.at("ddenoise_scaling_factor").get<float>();
-  config.full_bandwidth = m.at("full_bandwidth").get<float>();
-  config.reject_noise_threshold = m.at("reject_noise_threshold").get<float>();
-  config.histogram_detail = m.at("histogram_detail").get<std::int32_t>();
-  config.max_sigma_bin = m.at("max_sigma_bin").get<std::int32_t>();
-  config.threshold = m.at("threshold").get<float>();
-  config.save_stat_cubes = m.at("save_stat_cubes").get<bool>();
-  config.beam_size_enabled = m.at("beam_size_enabled").get<bool>();
-  config.fixed_beam_halfsize = m.at("fixed_beam_halfsize").get<std::int32_t>();
-  config.fixed_beam_kernel = load_optional_tensor<double, 2>(m, "fixed_beam_kernel", base_dir);
-  config.baseline_flux = load_optional_tensor<float, 2>(m, "baseline_flux", base_dir);
-  for (const auto &band_json : m.at("band_slices"))
-  {
-    config.band_slices.push_back(load_band_slice(band_json));
-  }
+  config.noise_estimator =
+      estimator == "rms" ? SpectronConfig::NoiseEstimator::rms : SpectronConfig::NoiseEstimator::mad;
+  config.boxsize = j.value("boxsize", config.boxsize);
+  config.inner_boxsize = j.value("inner_boxsize", config.inner_boxsize);
+  config.noise_floor_excess = j.value("noise_floor_excess", config.noise_floor_excess);
+  config.selfnoise_bandwidth_scaling = j.value("selfnoise_bandwidth_scaling", config.selfnoise_bandwidth_scaling);
+  config.ddenoise_scaling_factor = j.value("ddenoise_scaling_factor", config.ddenoise_scaling_factor);
+  config.full_bandwidth = j.value("full_bandwidth", config.full_bandwidth);
+  config.reject_noise_threshold = j.value("reject_noise_threshold", config.reject_noise_threshold);
+  config.histogram_detail = j.value("histogram_detail", config.histogram_detail);
+  config.max_sigma_bin = j.value("max_sigma_bin", config.max_sigma_bin);
+  config.skip_detection = j.value("skip_detection", config.skip_detection);
+  config.nominal_peaks = j.value("nominal_peaks", config.nominal_peaks);
+  config.threshold = j.value("threshold", config.threshold);
+  config.flood_cell_max = j.value("flood_cell_max", config.flood_cell_max);
+  config.flood_cell_size = j.value("flood_cell_size", config.flood_cell_size);
+  config.flood_cell_hard = j.value("flood_cell_hard", config.flood_cell_hard);
+  config.edge_margin = j.value("edge_margin", config.edge_margin);
+  config.min_sigma_rms = j.value("min_sigma_rms", config.min_sigma_rms);
+  config.beam_size = j.value("beam_size", config.beam_size);
+  config.fixed_beam = j.value("fixed_beam", config.fixed_beam);
+  config.fixed_kernel = j.value("fixed_kernel", config.fixed_kernel);
+  config.fixed_halfsize = j.value("fixed_halfsize", config.fixed_halfsize);
+  config.fixed_bmaj = j.value("fixed_bmaj", config.fixed_bmaj);
+  config.dipole_source_x = j.value("dipole_source_x", config.dipole_source_x);
+  config.dipole_source_y = j.value("dipole_source_y", config.dipole_source_y);
+  config.dipole_source_flux = j.value("dipole_source_flux", config.dipole_source_flux);
+  config.dipole_radius = j.value("dipole_radius", config.dipole_radius);
   return config;
 }
 
-LotBatch load_lot(const nlohmann::json &m, const std::string &base_dir, int max_items)
+/**
+ * \brief A group's arrays as the manifest gives them, in pageable memory: the dict procres passes to SpectronRun. An
+ *        array the manifest leaves out is empty.
+ */
+struct GroupArrays
 {
-  LotBatch lot;
-  for (size_t i = 0; i < 30 && (max_items <= 0 || lot.planes.size() < static_cast<size_t>(max_items)); ++i)
+  std::vector<double> slice_threshold;
+  bool pb_ivar = false;
+  std::vector<std::uint8_t> accept_mask;
+  std::vector<float> mean_image;
+  std::vector<float> snr_cutoff;
+  std::vector<float> flux_cutoff;
+  std::vector<float> nm_noise_band;
+  std::vector<float> selfnoise_offset;
+  std::vector<float> dde_noise;
+  std::vector<float> nm_noise;
+  std::vector<float> noise_scale_sqrt;
+  std::vector<float> selfnoise;
+};
+
+GroupArrays read_group(const json &j, const std::string &dir)
+{
+  GroupArrays arrays;
+  arrays.slice_threshold = j.at("slice_threshold").get<std::vector<double>>();
+  arrays.pb_ivar = j.at("pb_ivar").get<bool>();
+  const auto read = [&](const char *name, const char *dtype, auto &out)
   {
-    for (const auto &group_json : m.at("groups"))
+    if (j.contains(name))
     {
-      lot.groups.push_back(load_group(group_json, base_dir));
+      read_array(j.at(name), dir, dtype, out);
     }
-    for (const auto &plane_json : m.at("planes"))
+  };
+  read("accept_mask", "uint8", arrays.accept_mask);
+  read("mean_image", "float32", arrays.mean_image);
+  read("snr_cutoff", "float32", arrays.snr_cutoff);
+  read("flux_cutoff", "float32", arrays.flux_cutoff);
+  read("nm_noise_band", "float32", arrays.nm_noise_band);
+  read("selfnoise_offset", "float32", arrays.selfnoise_offset);
+  read("dde_noise", "float32", arrays.dde_noise);
+  read("nm_noise", "float32", arrays.nm_noise);
+  read("noise_scale_sqrt", "float32", arrays.noise_scale_sqrt);
+  read("selfnoise", "float32", arrays.selfnoise);
+  return arrays;
+}
+
+/**
+ * \brief Copies a per-run (ny, nx) image into memory the group owns, as the bindings' copy_plane.
+ *
+ * \return the copy's data, or nullptr for an empty image
+ */
+template <typename T> const T *copy_plane(const std::vector<T> &image, HostVector<T> &out)
+{
+  if (image.empty())
+  {
+    return nullptr;
+  }
+  out = HostVector<T>(image.begin(), image.end());
+  return out.data();
+}
+
+/**
+ * \brief Copies a per-run (nfreq, ny, nx) or (1, ny, nx) image into memory the group owns, as the bindings'
+ *        copy_bands: one plane is read by every band.
+ *
+ * \return the copy, or an empty BandArray for an empty image
+ */
+template <typename T> BandArray<T> copy_bands(const std::vector<T> &image, HostVector<T> &out, size_t plane_size)
+{
+  BandArray<T> bands;
+  if (image.empty())
+  {
+    return bands;
+  }
+  out = HostVector<T>(image.begin(), image.end());
+  bands.data = out.data();
+  bands.band_stride = out.size() == plane_size ? 0 : static_cast<std::ptrdiff_t>(plane_size);
+  return bands;
+}
+
+/**
+ * \brief A group of the run, as the bindings' make_group builds it; pb_ivar and the accumulators start at zero.
+ */
+SpectronGroup make_group(SpectronRun &run, const GroupArrays &arrays, const std::vector<float> &chanwidth,
+                         const float *baseline_flux)
+{
+  const SpectronConfig &config = run.config;
+  const auto plane_size = static_cast<size_t>(config.ny) * static_cast<size_t>(config.nx);
+  const auto nfreq = static_cast<size_t>(config.nfreq);
+  SpectronGroup group;
+  SpectronPlaneInputs &in = group.inputs;
+  in.chanwidth = chanwidth;
+  in.accept_mask = copy_bands(arrays.accept_mask, group.accept_mask, plane_size);
+  in.mean_image = copy_bands(arrays.mean_image, group.mean_image, plane_size);
+  in.snr_cutoff = copy_bands(arrays.snr_cutoff, group.snr_cutoff, plane_size);
+  in.flux_cutoff = copy_bands(arrays.flux_cutoff, group.flux_cutoff, plane_size);
+  in.nm_noise_band = copy_bands(arrays.nm_noise_band, group.nm_noise_band, plane_size);
+  in.selfnoise_offset = copy_plane(arrays.selfnoise_offset, group.selfnoise_offset);
+  in.dde_noise = copy_plane(arrays.dde_noise, group.dde_noise);
+  in.nm_noise = copy_plane(arrays.nm_noise, group.nm_noise);
+  in.noise_scale_sqrt = copy_plane(arrays.noise_scale_sqrt, group.noise_scale_sqrt);
+  in.selfnoise = copy_plane(arrays.selfnoise, group.selfnoise);
+  in.baseline_flux = baseline_flux;
+  if (arrays.pb_ivar)
+  {
+    group.pb_ivar = HostVector<double>(nfreq * plane_size, 0.);
+    in.pb_ivar = group.pb_ivar.data();
+    in.pb_ivar_locks = run.pb_ivar_locks;
+  }
+  if (!run.spvar_max.empty())
+  {
+    group.spvar_sum = HostVector<double>(plane_size, 0.);
+    group.spskew_sum = HostVector<double>(plane_size, 0.);
+    group.spkurt_sum = HostVector<double>(plane_size, 0.);
+    group.spinvvar_sum = HostVector<double>(plane_size, 0.);
+    group.spmodel_sum = HostVector<double>(plane_size, 0.);
+    group.spvar_counts = HostVector<std::int64_t>(plane_size, 0);
+    group.pb_var_sum = HostVector<double>(nfreq * plane_size, 0.);
+    group.pb_var_counts = HostVector<std::int64_t>(nfreq, 0);
+    SpectronPlaneInputs::Accumulators &sums = in.accumulate.emplace();
+    sums.spvar_sum = group.spvar_sum.data();
+    sums.spskew_sum = group.spskew_sum.data();
+    sums.spkurt_sum = group.spkurt_sum.data();
+    sums.spinvvar_sum = group.spinvvar_sum.data();
+    sums.spmodel_sum = group.spmodel_sum.data();
+    sums.spvar_counts = group.spvar_counts.data();
+    sums.pb_var_sum = group.pb_var_sum.data();
+    sums.pb_var_counts = group.pb_var_counts.data();
+    sums.spvar_max = run.spvar_max.data();
+    sums.spkurt_max = run.spkurt_max.data();
+    sums.nslots = static_cast<std::int32_t>(run.spvar_max.size() / plane_size);
+    sums.locks = run.sum_locks;
+  }
+  return group;
+}
+
+/**
+ * \brief A run, as the bindings' make_run builds it; with more than one channel, with the variance accumulators and
+ *        the maxima of spectron_bench.py, at zero.
+ */
+std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const std::vector<GroupArrays> &groups,
+                                      const std::vector<float> &chanwidth, const std::vector<float> &baseline_flux,
+                                      size_t n_slots, bool use_gpu)
+{
+  auto run = std::make_unique<SpectronRun>();
+  run->config = config;
+  run->use_gpu = use_gpu;
+  const float *baseline = copy_plane(baseline_flux, run->baseline_flux);
+  if (config.nfreq > 1)
+  {
+    const size_t size = n_slots * static_cast<size_t>(config.ny) * static_cast<size_t>(config.nx);
+    run->spvar_max = HostVector<double>(size, 0.);
+    run->spkurt_max = HostVector<double>(size, 0.);
+  }
+  for (const GroupArrays &arrays : groups)
+  {
+    run->groups.push_back(make_group(*run, arrays, chanwidth, baseline));
+  }
+#ifdef BREIFAST_BENCH_GPU
+  if (use_gpu)
+  {
+    run->gpu_run = breifast::gpu::upload_run(*run);
+  }
+#endif
+  return run;
+}
+
+/**
+ * \brief The lot of the manifest's planes, as the bindings' process_lot_spectron builds it, on `cube`: (polarization,
+ *        nfreq, time, ny, nx), C order.
+ */
+SpectronLot make_lot(const SpectronRun &run, const std::vector<GroupArrays> &groups, const json &planes,
+                     std::vector<float> &cube, const std::vector<size_t> &cube_shape)
+{
+  const SpectronConfig &config = run.config;
+  const size_t n_times = cube_shape.at(2);
+  const auto plane_size = static_cast<size_t>(config.ny) * static_cast<size_t>(config.nx);
+  SpectronLot lot;
+  for (size_t i = 0; i < run.groups.size(); ++i)
+  {
+    lot.groups.push_back(run.groups[i].inputs);
+    lot.groups.back().slice_threshold = groups[i].slice_threshold;
+  }
+  for (const auto &p : planes)
+  {
+    const auto time_index = p.at("time_index").get<size_t>();
+    const auto slot = [&](size_t stokes_index)
+    { return cube.data() + (stokes_index * static_cast<size_t>(config.nfreq) * n_times + time_index) * plane_size; };
+    SpectronLotPlane plane;
+    plane.cube = slot(p.at("stokes_index").get<size_t>());
+    plane.cube_band_stride = static_cast<std::ptrdiff_t>(n_times * plane_size);
+    if (!p.at("u_index").is_null())
     {
-      lot.planes.push_back(load_item(plane_json, base_dir));
+      plane.cube_u = slot(p.at("u_index").get<size_t>());
+      plane.cube_u_band_stride = plane.cube_band_stride;
     }
+    plane.nonzero_gate = p.at("nonzero_gate").get<std::vector<std::uint8_t>>();
+    plane.weights = p.at("weights").get<std::vector<float>>();
+    if (config.beam_size && !config.fixed_beam)
+    {
+      plane.bmaj = p.at("bmaj").get<std::vector<float>>();
+      plane.bmin = p.at("bmin").get<std::vector<float>>();
+      plane.bpa = p.at("bpa").get<std::vector<float>>();
+    }
+    plane.group_index = p.at("group").get<size_t>();
+    lot.planes.push_back(std::move(plane));
   }
   return lot;
 }
 
-struct ProcCounters
+double median(std::vector<double> values)
 {
-  rusage usage{};
-  std::map<std::string, long> vmstat;
-};
-
-ProcCounters read_proc_counters()
-{
-  ProcCounters counters;
-  getrusage(RUSAGE_SELF, &counters.usage);
-  std::ifstream vmstat("/proc/vmstat");
-  std::string key;
-  long value = 0;
-  while (vmstat >> key >> value)
-  {
-    counters.vmstat[key] = value;
-  }
-  return counters;
-}
-
-double to_seconds(const timeval &tv)
-{
-  return static_cast<double>(tv.tv_sec) + static_cast<double>(tv.tv_usec) * 1e-6;
-}
-
-/**
- * \brief Prints the CPU and vmstat counters accumulated between two read_proc_counters() snapshots.
- *
- * The vmstat counters are system-wide; on an exclusive node they are effectively this process's.
- *
- * \param before   counters read before the measured region
- * \param after    counters read after the measured region
- * \param elapsed  wall-clock duration of the measured region, in seconds
- * \param threads  number of threads available to the region, for the CPU utilisation
- */
-void print_proc_counters_delta(const ProcCounters &before, const ProcCounters &after, double elapsed, int threads)
-{
-  const double user = to_seconds(after.usage.ru_utime) - to_seconds(before.usage.ru_utime);
-  const double sys = to_seconds(after.usage.ru_stime) - to_seconds(before.usage.ru_stime);
-  std::printf("    cpu: util=%.1f%% user=%.1fs sys=%.1fs minflt=%ld majflt=%ld nvcsw=%ld nivcsw=%ld\n",
-              100.0 * (user + sys) / (elapsed * threads), user, sys,
-              after.usage.ru_minflt - before.usage.ru_minflt, after.usage.ru_majflt - before.usage.ru_majflt,
-              after.usage.ru_nvcsw - before.usage.ru_nvcsw, after.usage.ru_nivcsw - before.usage.ru_nivcsw);
-  std::printf("    vmstat:");
-  for (const char *key : {"pgfault", "thp_fault_alloc", "numa_hint_faults", "numa_hint_faults_local",
-                          "numa_pages_migrated"})
-  {
-    const auto b = before.vmstat.find(key);
-    const auto a = after.vmstat.find(key);
-    if (b != before.vmstat.end() && a != after.vmstat.end())
-    {
-      std::printf(" %s=%ld", key, a->second - b->second);
-    }
-  }
-  std::printf("\n");
+  std::sort(values.begin(), values.end());
+  return values.empty() ? 0. : values[values.size() / 2];
 }
 } // namespace
 
 int main(int argc, char **argv)
 {
-  if (argc < 2)
+  try
   {
-    std::fprintf(stderr, "usage: %s <manifest_dir> [num_threads] [repeat] [max_items] [gpu] [pinned]\n", argv[0]);
-    return 1;
-  }
-  const std::string base_dir = argv[1];
-  const int num_threads = argc > 2 ? std::atoi(argv[2]) : 0;
-  const int repeat = argc > 3 ? std::atoi(argv[3]) : 1;
-  const int max_items = argc > 4 ? std::atoi(argv[4]) : 0;
-  const bool use_gpu = argc > 5 && std::string(argv[5]) == "gpu";
-  [[maybe_unused]] const bool pin_cubes = argc > 6 && std::string(argv[6]) == "pinned";
-#ifndef BREIFAST_BENCH_GPU
-  if (use_gpu)
-  {
-    std::fprintf(stderr, "this build has no GPU path: use bench_gpu\n");
-    return 1;
-  }
-#endif
-
-  std::ifstream manifest_file(base_dir + "/manifest.json");
-  if (!manifest_file)
-  {
-    std::fprintf(stderr, "failed to open %s/manifest.json\n", base_dir.c_str());
-    return 1;
-  }
-  nlohmann::json manifest;
-  manifest_file >> manifest;
-
-  const PlaneConfig config = load_config(manifest, base_dir);
-#ifdef BREIFAST_BENCH_GPU
-  if (use_gpu && pin_cubes)
-  {
-    breifast::gpu::use_pinned_host_memory(); // before load_lot: every cube then comes from the pinned pool
-  }
-#endif
-  LotBatch base_lot = load_lot(manifest, base_dir, max_items);
-  if (max_items > 0 && static_cast<size_t>(max_items) < base_lot.planes.size())
-  {
-    base_lot.planes.resize(max_items);
-  }
-
-  std::printf("loaded %zu planes, %zu groups from %s, num_threads=%d, repeat=%d\n", base_lot.planes.size(),
-              base_lot.groups.size(), base_dir.c_str(), num_threads, repeat);
-  std::printf("hardware_concurrency=%u, tbb::info::default_concurrency=%d\n", std::thread::hardware_concurrency(),
-              tbb::info::default_concurrency());
-
-  if (!use_gpu)
-  {
-    const size_t n_sample = std::min<size_t>(36, base_lot.planes.size());
-    std::vector<double> item_times;
-    item_times.reserve(n_sample);
-    breifast::ProcessBandScratch scratch;
-    for (size_t i = 0; i < n_sample; ++i)
+    if (argc < 2)
     {
-      PlaneBatchItem item = base_lot.planes[i];
-      const auto &group = base_lot.groups[item.group_index];
-      const auto t0 = std::chrono::steady_clock::now();
-      const auto result = process_plane(scratch, config, item, group);
-      const auto t1 = std::chrono::steady_clock::now();
-      item_times.push_back(std::chrono::duration<double>(t1 - t0).count());
+      std::fprintf(stderr, "usage: %s <lot_dir> [num_threads] [repeat] [warmup] [gpu]\n", argv[0]);
+      return 1;
     }
-    std::vector<double> sorted_times = item_times;
-    std::sort(sorted_times.begin(), sorted_times.end());
-    const double sum = std::accumulate(sorted_times.begin(), sorted_times.end(), 0.0);
-    std::printf("per-item cost (single-threaded, n=%zu): min=%.4fs p25=%.4fs median=%.4fs p75=%.4fs max=%.4fs "
-               "mean=%.4fs\n",
-               n_sample, sorted_times.front(), sorted_times[n_sample / 4], sorted_times[n_sample / 2],
-               sorted_times[3 * n_sample / 4], sorted_times.back(), sum / static_cast<double>(n_sample));
-  }
-
-  __itt_pause();
-
-  double total = 0.0;
-  for (int i = 0; i < repeat; ++i)
-  {
-    // Outside the timer, as the bindings' copy: with `pinned`, the cubes come from the pinned pool (pinned on the first
-    // iteration, reused after).
-    const auto copy_start = std::chrono::steady_clock::now();
-    LotBatch lot = base_lot;
-    std::printf("  lot copy: %.3fs\n",
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - copy_start).count());
-    const auto counters_before = read_proc_counters();
-    const auto t0 = std::chrono::steady_clock::now();
-    __itt_resume();
+    const std::string dir = argv[1];
+    const int num_threads = argc > 2 ? std::stoi(argv[2]) : 0;
+    const int repeat = argc > 3 ? std::stoi(argv[3]) : 5;
+    const int warmup = argc > 4 ? std::stoi(argv[4]) : 1;
+    const bool use_gpu = argc > 5 && std::string(argv[5]) == "gpu";
 #ifdef BREIFAST_BENCH_GPU
-    const auto results = use_gpu ? breifast::gpu::run_batch_core_gpu(lot.planes, lot.groups, config)
-                                 : run_lot_core(lot, config, num_threads);
+    breifast::gpu::require_cuda_device();
+    breifast::gpu::use_pinned_host_memory();
 #else
-    const auto results = run_lot_core(lot, config, num_threads);
-#endif
-    __itt_pause();
-    const auto t1 = std::chrono::steady_clock::now();
-    const auto counters_after = read_proc_counters();
-    const double elapsed = std::chrono::duration<double>(t1 - t0).count();
-    total += elapsed;
-    size_t n_detections = 0;
-    for (const auto &r : results)
+    if (use_gpu)
     {
-      n_detections += r.detections.size();
+      throw std::runtime_error("gpu needs bench_gpu");
     }
-    std::printf("  iteration %d: %zu items, %zu detections, compute time = %.3fs\n", i, results.size(), n_detections,
-                elapsed);
-    print_proc_counters_delta(counters_before, counters_after, elapsed,
-                              num_threads > 0 ? num_threads : tbb::info::default_concurrency());
-  }
-  std::printf("run_batch_core: %d iterations, total = %.3fs, mean = %.3fs\n", repeat, total, total / repeat);
+#endif
 
-  return 0;
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    std::ifstream manifest_file(dir + "/manifest.json");
+    if (!manifest_file)
+    {
+      throw std::runtime_error("failed to open " + dir + "/manifest.json");
+    }
+    const json manifest = json::parse(manifest_file);
+    const SpectronConfig config = read_config(manifest.at("config"));
+    const auto chanwidth = manifest.at("chanwidth").get<std::vector<float>>();
+    std::vector<float> baseline_flux;
+    if (!manifest.at("baseline_flux").is_null())
+    {
+      read_array(manifest.at("baseline_flux"), dir, "float32", baseline_flux);
+    }
+    std::vector<GroupArrays> groups;
+    for (const auto &g : manifest.at("groups"))
+    {
+      groups.push_back(read_group(g, dir));
+    }
+    std::vector<float> cube;
+    read_array(manifest.at("cube"), dir, "float32", cube);
+    const auto cube_shape = manifest.at("cube").at("shape").get<std::vector<size_t>>();
+    const json &planes = manifest.at("planes");
+    std::vector<float> work(cube.size());
+    std::printf(">> %zu planes of %d x %d x %d, %zu slices, %s, loaded in %.1fs\n", planes.size(), config.nfreq,
+                config.ny, config.nx, config.band_slices.size(), use_gpu ? "GPU" : "CPU",
+                std::chrono::duration<double>(clock::now() - t0).count());
+
+    // each repeat is a run of one lot: the run built, the lot, the finish; the lot alone is what lot_times holds
+    std::vector<double> build_times;
+    std::vector<double> lot_times;
+    std::vector<double> finish_times;
+    std::int64_t detections = -1;
+    for (int i = 0; i < warmup + repeat; ++i)
+    {
+      std::copy(cube.begin(), cube.end(), work.begin());
+      const auto start = clock::now();
+      const std::unique_ptr<SpectronRun> run = make_run(config, groups, chanwidth, baseline_flux, cube_shape.at(0),
+                                                        use_gpu);
+      const auto built = clock::now();
+      SpectronLot lot = make_lot(*run, groups, planes, work, cube_shape);
+      std::vector<std::exception_ptr> errors;
+      std::vector<SpectronPlaneResult> results;
+#ifdef BREIFAST_BENCH_GPU
+      if (use_gpu)
+      {
+        results = breifast::gpu::run_spectron_lot_gpu(*run->gpu_run, config, lot, errors);
+      }
+      else
+      {
+        results = breifast::run_spectron_lot(config, lot, num_threads, errors);
+      }
+#else
+      results = breifast::run_spectron_lot(config, lot, num_threads, errors);
+#endif
+      const auto ran = clock::now();
+#ifdef BREIFAST_BENCH_GPU
+      if (run->gpu_run)
+      {
+        breifast::gpu::download_run(*run->gpu_run, *run);
+      }
+#endif
+      const auto finished = clock::now();
+      for (const std::exception_ptr &error : errors)
+      {
+        if (error)
+        {
+          std::rethrow_exception(error);
+        }
+      }
+      std::int64_t count = 0;
+      for (const SpectronPlaneResult &result : results)
+      {
+        count += static_cast<std::int64_t>(result.x.size());
+      }
+      if (detections >= 0 && count != detections)
+      {
+        throw std::runtime_error("detections changed from " + std::to_string(detections) + " to " +
+                                 std::to_string(count));
+      }
+      detections = count;
+      const double lot_time = std::chrono::duration<double>(ran - built).count();
+      std::printf("run %d%s: lot %.4fs, run built %.4fs, finish %.4fs\n", i, i < warmup ? " (warmup)" : "", lot_time,
+                  std::chrono::duration<double>(built - start).count(),
+                  std::chrono::duration<double>(finished - ran).count());
+      if (i >= warmup)
+      {
+        build_times.push_back(std::chrono::duration<double>(built - start).count());
+        lot_times.push_back(lot_time);
+        finish_times.push_back(std::chrono::duration<double>(finished - ran).count());
+      }
+    }
+    const double lot_median = median(lot_times);
+    std::printf("median %.4fs over %d runs, %.1f ms per plane, detections=%lld; run built in %.4fs, finish %.4fs\n",
+                lot_median, repeat, lot_median / static_cast<double>(planes.size()) * 1e3,
+                static_cast<long long>(detections), median(build_times), median(finish_times));
+    return 0;
+  }
+  catch (const std::exception &error)
+  {
+    std::fprintf(stderr, "bench: %s\n", error.what());
+    return 1;
+  }
 }

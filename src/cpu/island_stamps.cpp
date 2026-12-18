@@ -47,34 +47,6 @@ void stamp_extract(std::span<const float> plane, size_t n_y, size_t n_x, std::in
   }
 }
 
-void stamp_zero_inner_box(std::span<float> stamp, std::int32_t radius, std::int32_t inner_boxsize)
-{
-  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
-  BREIFAST_CHECK(inner_boxsize >= 0, "the inner box size is not negative");
-  const std::int32_t size = 2 * radius + 1;
-  BREIFAST_CHECK(stamp.size() == static_cast<size_t>(size) * static_cast<size_t>(size),
-                 "the stamp holds (2 radius + 1)^2 values");
-
-  const std::int32_t half = std::min(inner_boxsize, radius);
-  for (std::int32_t row = radius - half; row <= radius + half; ++row)
-  {
-    float *const first = stamp.data() + row * size + (radius - half);
-    std::fill(first, first + (2 * half + 1), 0.F);
-  }
-}
-
-float stamp_abs_extreme(std::span<const float> stamp)
-{
-  float lowest = std::numeric_limits<float>::max();
-  float highest = std::numeric_limits<float>::lowest();
-  for (const float value : stamp)
-  {
-    lowest = std::min(lowest, value);
-    highest = std::max(highest, value);
-  }
-  return std::max(std::abs(lowest), std::abs(highest));
-}
-
 namespace
 {
 /**
@@ -137,19 +109,6 @@ DonutStats donut_stats(const DonutGather &gather, std::vector<std::uint32_t> &hi
           .has_nan = gather.has_nan};
 }
 } // namespace
-
-DonutStats stamp_donut_stats(std::span<const float> stamp, std::int32_t radius, std::vector<float> &donut,
-                             std::vector<std::uint32_t> &histogram)
-{
-  BREIFAST_CHECK(radius >= 0, "the radius is not negative");
-  const size_t size = static_cast<size_t>(2 * radius + 1);
-  BREIFAST_CHECK(stamp.size() == size * size, "the stamp holds (2 radius + 1)^2 values");
-
-  donut.resize(stamp.size());
-  DonutGather gather{.data = donut.data()};
-  gather.add(stamp);
-  return donut_stats(gather, histogram);
-}
 
 DonutStats window_donut_stats(std::span<const float> plane, size_t n_y, size_t n_x, std::int32_t centre_y,
                               std::int32_t centre_x, std::int32_t radius, std::int32_t inner_boxsize,
@@ -335,8 +294,8 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
 
   // 2. one pass over the stamp
   const float sign = peak_flux >= 0.F ? 1.F : -1.F;
-  double annulus_max = -1.;
-  double annulus_max_without_others = -1.;
+  float annulus_max = -1.F;
+  float annulus_max_without_others = -1.F;
   double core_sum = 0.;
   double core_sum2 = 0.;
   double core_cross = 0.;
@@ -349,10 +308,10 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
     if (geometry.region[k] == PsfRegion::annulus && value != 0.F)
     {
       // std::max keeps its first argument against NaN, so NaN pixels are skipped
-      annulus_max = std::max(annulus_max, static_cast<double>(std::abs(value)));
+      annulus_max = std::max(annulus_max, std::abs(value));
       if (!any_other || distance[k] > geometry.dilation_steps)
       {
-        annulus_max_without_others = std::max(annulus_max_without_others, static_cast<double>(std::abs(value)));
+        annulus_max_without_others = std::max(annulus_max_without_others, std::abs(value));
       }
     }
     else if (geometry.region[k] == PsfRegion::core)
@@ -371,10 +330,9 @@ PsfShape stamp_psf_shape(std::span<const float> stamp, std::span<const common::I
   constexpr double nan = std::numeric_limits<double>::quiet_NaN();
   const float abs_peak = std::abs(peak_flux);
   PsfShape shape{};
-  shape.isolation = annulus_max >= 0. ? static_cast<double>(abs_peak / static_cast<float>(annulus_max)) : nan;
-  shape.isolation_without_others = annulus_max_without_others >= 0.
-                                       ? static_cast<double>(abs_peak / static_cast<float>(annulus_max_without_others))
-                                       : nan;
+  shape.isolation = annulus_max >= 0.F ? static_cast<double>(abs_peak / annulus_max) : nan;
+  shape.isolation_without_others =
+      annulus_max_without_others >= 0.F ? static_cast<double>(abs_peak / annulus_max_without_others) : nan;
   if (core_has_nan || !(core_min < core_max) || geometry.core_template_sum2 == 0.)
   {
     shape.core_correlation = nan;

@@ -1,9 +1,10 @@
 # breifast-helpers-cpp
 
 C++ (pybind11/xtensor) implementation of breifast's plane processing, exposed
-to Python as `breifast_helpers`. The CPU path covers `process_plane` and the
-`process_lot` batch runner (`run_batch_core`); the optional CUDA path covers
-the same `process_lot` batch pipeline (`run_batch_core_gpu`).
+to Python as `breifast_helpers`: a `SpectronRun`, built once per run, copies
+the settings and the arrays every plane reads; `process_plane_spectron` runs one
+(interval, Stokes) plane of it, `process_lot_spectron` every plane of a lot in
+parallel, on the CPU or, in a CUDA build, on the GPU.
 
 ## Prerequisites
 
@@ -56,19 +57,20 @@ statically and uses the system driver at runtime.
 
 ## Python API
 
-`process_lot` accepts `use_gpu=False` (default) to select the CPU or CUDA
-batch runner, and the module exposes `has_gpu` to report whether the build
-contains GPU support.
+`SpectronRun` accepts `use_gpu=False` (default) to run its planes on the CPU
+or the GPU, and the module exposes `has_gpu` to report whether the build
+contains GPU support. The planes add into the run's own copies of `pb_ivar`, the
+accumulators and the maxima; `finish()` copies them back into the caller's
+arrays.
 
 - A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
   raises `ImportError` when no device is available.
-- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` if
-  `process_lot(..., use_gpu=True)` is called.
-- `process_lot` checks every plane before processing any: an inconsistent
-  shape or an invalid config raises `ValueError` naming the plane and the
-  field, e.g. `plane 1: accept_mask has shape (2, 4, 5), expected (2, 4, 6)`.
-  If a plane fails during the run, the planes not started yet are skipped and
-  its error is raised; no partial results are returned.
+- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` when
+  `use_gpu=True` is passed.
+- An invalid config or input raises `ValueError` naming it, e.g.
+  `spectron: config: max_sigma_bin must be positive`. In
+  `process_lot_spectron`, a plane that fails while running gives
+  `{"error": message}` in its place; the other planes' results are returned.
 - The CUDA driver library is looked up through the normal loader first, then
   `/usr/lib64`, `/usr/lib/x86_64-linux-gnu`, and `/run/opengl-driver/lib`. If
   the driver lives elsewhere, add its directory to `LD_LIBRARY_PATH`.
@@ -87,12 +89,13 @@ a CUDA device:
 meson test -C builddir-gpu -v
 ```
 
-That registers the CPU tests plus `test_gpu` (device kernels and host
-assembly), `test_gpu_parity` (CPU-vs-GPU plane and batch parity), and the
-pytest suite including the GPU parity test.
+That registers the CPU tests plus `test_gpu` (device kernels), `test_gpu_parity`
+(the spectron GPU kernels against the CPU ones), and the pytest suite including
+the GPU tests.
 
-`tests/test_process_band_slice_fixtures.py` replays real `(input, output)` pairs captured from a live pipeline run.
-See that file's docstring, and `BREIFAST_VERIFY_CPP` / `BREIFAST_DUMP_FIXTURES` / `BREIFAST_DUMP_FIXTURES_LIMIT` in `breifast.py`, for how to generate more.
+`tests/test_spectron_reference.py` compares `process_plane_spectron` with planes breifast's Python `process_plane`
+saved in its `cpp_kernel` dump mode; without them it is skipped. `scripts/make_spectron_references.py` makes them in
+`tests/fixtures/spectron` (see its docstring).
 
 Fixture `.npz` files themselves are too large to commit (hundreds of MB each) -- they live in a
 public Nextcloud folder share (https://cld.chouh.fr/s/dkns3drnsmCQEPM) instead, with only their

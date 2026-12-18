@@ -29,7 +29,7 @@ inline void check(const bool holds, const char *const condition, const char *con
  * \brief Throws std::logic_error with the file, the line and `message` when `condition` is false, in every build type.
  *
  * For the library's own invariants, which only a bug in it can break. The caller's input is checked before the run,
- * with std::invalid_argument, by validate_plane_inputs() and the spectron bindings.
+ * with std::invalid_argument, by the spectron bindings.
  *
  * \param condition  the invariant
  * \param message    a string literal saying what the invariant guarantees

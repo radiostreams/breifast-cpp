@@ -73,7 +73,7 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
 /**
  * \brief Flux boost of one island: the ratio `flux / baseline_flux` with the largest absolute value among its pixels.
  *
- * The first pixel in row-major order wins a tie. Scans the island's bounding box only.
+ * The first pixel in row-major order wins a tie. NaN ratios are left out. Scans the island's bounding box only.
  *
  * \param labels         `[n_y, n_x]` island labels from label_islands(), row major
  * \param baseline_flux  `[n_y, n_x]` baseline flux, row major
@@ -81,7 +81,7 @@ IslandLabels label_islands(const xt::xtensor<bool, 2> &masks, const xt::xtensor<
  * \param peak           the island, from label_islands(), providing its bounding box
  * \param label          island to evaluate, `1..count`; it must have a pixel in the bounding box
  * \param flux           flux of the island, the numerator of every ratio
- * \return the ratio of the largest absolute value
+ * \return the ratio of the largest absolute value, NaN when every ratio is NaN
  */
 float island_boost(std::span<const IslandLabel> labels, std::span<const float> baseline_flux, size_t n_x,
                    const IslandLabels::PeakInfo &peak, IslandLabel label, float flux);

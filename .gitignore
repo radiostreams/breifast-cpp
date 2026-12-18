@@ -5,4 +5,5 @@ __pycache__
 
 logs
 tests/fixtures/*.npz
+tests/fixtures/spectron/
 .cache

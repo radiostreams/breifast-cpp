@@ -33,7 +33,6 @@ pybind11_dep = dependency('pybind11').as_system('system')
 xtl_dep = dependency('xtl').as_system('system')
 xtensor_dep = dependency('xtensor').as_system('system')
 xsimd_dep = dependency('xsimd').as_system('system')
-xtensor_python_dep = dependency('xtensor-python').as_system('system')
 numpy_dep = dependency('numpy').as_system('system')
 json_dep = dependency('nlohmann_json').as_system('system')
 
@@ -139,11 +138,8 @@ else
 endif
 
 # The CPU kernels (src/cpu) and the dispatch. Compiled by every target that uses them, so that each target's
-# own compiler arguments apply.
-cpu_sources = [
-  'src/plane_lot_dispatch.cpp',
-  'src/numa_parallel.cpp',
-  'src/plane_lot_validation.cpp',
+# own compiler arguments apply. test_gpu takes the kernels alone, for the host helpers of the GPU spectron code.
+cpu_kernel_sources = [
   'src/cpu/channel_reductions.cpp',
   'src/cpu/island_stamps.cpp',
   'src/cpu/islands.cpp',
@@ -153,7 +149,10 @@ cpu_sources = [
   'src/cpu/snr_filters.cpp',
   'src/cpu/windows.cpp',
 ]
+cpu_sources = ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp']
+cpu_sources += cpu_kernel_sources
 cpu_source_files = files(cpu_sources)
+cpu_kernel_files = files(cpu_kernel_sources)
 
 if have_gpu
   subdir('src/gpu')
@@ -163,7 +162,7 @@ ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
 ext_cpp_args = []
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']
 ext_link_with = []
-ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, xtensor_python_dep, numpy_dep,
+ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, numpy_dep,
             tbb_dep, itt_dep]
 if have_gpu
   ext_cpp_args += ['-DBREIFAST_HAVE_GPU']
@@ -201,12 +200,12 @@ if pytest.found()
   )
 endif
 
-bench = executable(
-  'bench',
+# bench.cpp replays a spectron lot written by scripts/convert_spectron_dump.py, without Python, for timing and
+# profiling; bench_gpu (src/gpu) adds its GPU path. Built on request: ninja bench, ninja src/gpu/bench_gpu.
+bench = executable('bench',
   ['src/bench.cpp'] + cpu_sources + [tbb_build],
   include_directories : include_directories('src'),
   dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, json_dep],
-  cpp_args : get_option('box_version') ? ['-DBOX_VERSION'] : [],
   link_args : ['-static-libstdc++', '-static-libgcc'],
   build_by_default : false,
 )
@@ -220,15 +219,12 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_check.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_rms_noise_map.cpp',
-  'tests/cpp/group1_pure_functions/test_compact_mask.cpp',
   'tests/cpp/group1_pure_functions/test_combine_noise_map.cpp',
   'tests/cpp/group1_pure_functions/test_compute_rms_noise_map_precision.cpp',
   'tests/cpp/group1_pure_functions/test_max_to_std_ratio.cpp',
-  'tests/cpp/group1_pure_functions/test_compute_spectral_variance_stats.cpp',
   'tests/cpp/group1_pure_functions/test_spectral_variance_moments.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_extract.cpp',
-  'tests/cpp/group1_pure_functions/test_stamp_adjacent_noise.cpp',
-  'tests/cpp/group1_pure_functions/test_stamp_donut_stats.cpp',
+  'tests/cpp/group1_pure_functions/test_window_donut_stats.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_beam_chi2.cpp',
   'tests/cpp/group1_pure_functions/test_stamp_psf_shape.cpp',
   'tests/cpp/group1_pure_functions/test_label_islands.cpp',
@@ -242,23 +238,14 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_threshold_mask.cpp',
   'tests/cpp/group1_pure_functions/test_usable_band_sum.cpp',
   'tests/cpp/group1_pure_functions/test_weighted_band_image.cpp',
-  'tests/cpp/group2_snr_filters/test_compute_snr_and_apply_filters.cpp',
   'tests/cpp/group2_snr_filters/test_snr_and_filters.cpp',
-  'tests/cpp/group3_integration/test_process_band.cpp',
-  'tests/cpp/group3_integration/test_process_plane.cpp',
-  'tests/cpp/group3_integration/test_process_band_random.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core_random.cpp',
-  'tests/cpp/group4_dispatch/test_run_batch_core_scratch_persistence.cpp',
-  'tests/cpp/group4_dispatch/test_validate_plane_inputs.cpp',
 ]
 
 test_breifast_core = executable(
   'test_breifast_core',
   test_breifast_core_sources + [tbb_build, catch2_build],
   include_directories : include_directories('src'),
-  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, catch2_dep, itt_dep, json_dep],
-  cpp_args : ['-DFIXTURES_DIR="' + meson.project_source_root() / 'tests' / 'fixtures' + '"'],
+  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, catch2_dep, itt_dep],
   link_args : ['-static-libstdc++', '-static-libgcc'],
   build_by_default : false,
 )

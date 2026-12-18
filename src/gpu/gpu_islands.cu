@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include <cub/device/device_scan.cuh>
+#include <math_constants.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 
@@ -20,12 +21,19 @@ namespace breifast::gpu
 
 namespace
 {
-__global__ void init_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels)
+__global__ void init_labels_kernel(const bool *const mask, const size_t n, IslandLabel *const labels,
+                                   const float *const values, const float threshold, bool *const out_mask)
 {
   const size_t index = global_index();
   if (index < n)
   {
-    labels[index] = mask[index] ? static_cast<IslandLabel>(index) : background_label;
+    // a thread reads its pixel of the mask before writing it: out_mask may be mask
+    const bool kept = mask[index] && (values == nullptr || fabsf(values[index]) >= threshold);
+    if (values != nullptr)
+    {
+      out_mask[index] = kept;
+    }
+    labels[index] = kept ? static_cast<IslandLabel>(index) : background_label;
   }
 }
 
@@ -196,6 +204,20 @@ __global__ void scatter_labels_kernel(const bool *const mask, const size_t n, Is
   }
 }
 
+__global__ void fill_islands_kernel(const IslandLabel *const labels, const size_t n, const float *const value_per_label,
+                                    const bool *const kept_per_label, float *const out)
+{
+  const size_t i = global_index();
+  if (i < n)
+  {
+    const IslandLabel label = labels[i];
+    if (label != 0U && kept_per_label[label - 1])
+    {
+      out[i] = value_per_label[label - 1];
+    }
+  }
+}
+
 __global__ void island_boost_atomic_kernel(const IslandLabel *const labels_per_pixel, const size_t n_pixels,
                                            const float *const baseline_flux, const IslandLabel n_labels,
                                            const float *const flux_per_label, unsigned long long *const keys)
@@ -235,9 +257,9 @@ __global__ void island_boost_finalize_kernel(const unsigned long long *const key
 
   const auto label = static_cast<IslandLabel>(slot) + 1U;
   const unsigned long long key = keys[label];
-  if (key == 0ULL) // no pixel carries the label
+  if (key == 0ULL) // no pixel of the label has a ratio that is not NaN
   {
-    boost[slot] = 0.F;
+    boost[slot] = CUDART_NAN_F;
     return;
   }
 
@@ -246,7 +268,8 @@ __global__ void island_boost_finalize_kernel(const unsigned long long *const key
 }
 
 __global__ void label_stats_init_kernel(const IslandLabel n_labels, unsigned long long *const value_keys,
-                                        float *const local_noise_max, unsigned int *const island_size)
+                                        float *const local_noise_max, unsigned int *const island_size,
+                                        const IslandBoxes boxes)
 {
   const auto label_id = global_index();
   if (label_id < n_labels)
@@ -254,13 +277,21 @@ __global__ void label_stats_init_kernel(const IslandLabel n_labels, unsigned lon
     island_size[label_id] = 0;
     local_noise_max[label_id] = -FLT_MAX;
     value_keys[label_id] = 0;
+    if (boxes.y_begin != nullptr)
+    {
+      // atomicMin and atomicMax start from the empty box
+      boxes.y_begin[label_id] = INT_MAX;
+      boxes.y_end[label_id] = 0;
+      boxes.x_begin[label_id] = INT_MAX;
+      boxes.x_end[label_id] = 0;
+    }
   }
 }
 
 __global__ void label_stats_scan_kernel(const IslandLabel *const labels, const float *const image,
-                                        const float *const local_noise, const size_t n_pixels,
+                                        const float *const local_noise, const size_t n_pixels, const std::int32_t n_x,
                                         unsigned long long *const value_keys, float *const local_noise_max,
-                                        unsigned int *const island_size)
+                                        unsigned int *const island_size, const IslandBoxes boxes)
 {
   const size_t pixel_id = global_index();
   if (pixel_id >= n_pixels)
@@ -288,6 +319,16 @@ __global__ void label_stats_scan_kernel(const IslandLabel *const labels, const f
     const auto key = (uint64_t(__float_as_uint(abs_value)) << 32) | (0xFFFFFFFFu - uint32_t(pixel_id));
     atomicMax(&value_keys[slot], key);
   }
+
+  if (boxes.y_begin != nullptr)
+  {
+    const auto y = static_cast<std::int32_t>(pixel_id / static_cast<size_t>(n_x));
+    const auto x = static_cast<std::int32_t>(pixel_id % static_cast<size_t>(n_x));
+    atomicMin(&boxes.y_begin[slot], y);
+    atomicMax(&boxes.y_end[slot], y + 1);
+    atomicMin(&boxes.x_begin[slot], x);
+    atomicMax(&boxes.x_end[slot], x + 1);
+  }
 }
 
 __global__ void label_stats_finalize_kernel(const IslandLabel n_labels, const std::int32_t n_x,
@@ -295,7 +336,7 @@ __global__ void label_stats_finalize_kernel(const IslandLabel n_labels, const st
                                             const float *const local_noise_max, const unsigned int *const island_size,
                                             float *const value, float *const out_local_noise,
                                             std::int64_t *const peak_y, std::int64_t *const peak_x,
-                                            unsigned int *const out_island_size)
+                                            unsigned int *const out_island_size, const IslandBoxes boxes)
 {
   const auto label = global_index();
   if (label >= n_labels)
@@ -311,6 +352,13 @@ __global__ void label_stats_finalize_kernel(const IslandLabel n_labels, const st
     out_local_noise[label] = -FLT_MAX;
     peak_y[label] = 0;
     peak_x[label] = 0;
+    if (boxes.y_begin != nullptr)
+    {
+      boxes.y_begin[label] = 0;
+      boxes.y_end[label] = 0;
+      boxes.x_begin[label] = 0;
+      boxes.x_end[label] = 0;
+    }
     return;
   }
 
@@ -438,9 +486,17 @@ void gpu_number_islands(const bool *const mask, const size_t n, IslandLabel *con
   launch_per_element(scatter_labels_kernel, n, stream, mask, n, labels, scratch.root_ranks.data());
 }
 
-void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const labels, cudaStream_t stream)
+void gpu_init_labels(const bool *const mask, const size_t n, IslandLabel *const labels, const float *const values,
+                     const float threshold, bool *const out_mask, cudaStream_t stream)
 {
-  launch_per_element(init_labels_kernel, n, stream, mask, n, labels);
+  BREIFAST_CHECK(values == nullptr || out_mask != nullptr, "the cut mask has an output");
+  launch_per_element(init_labels_kernel, n, stream, mask, n, labels, values, threshold, out_mask);
+}
+
+void gpu_fill_islands(const IslandLabel *const labels, const size_t n, const float *const value_per_label,
+                      const bool *const kept_per_label, float *const out, cudaStream_t stream)
+{
+  launch_per_element(fill_islands_kernel, n, stream, labels, n, value_per_label, kept_per_label, out);
 }
 
 void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *const baseline_flux,
@@ -465,7 +521,8 @@ void gpu_island_boost(const IslandLabel *const labels_per_pixel, const float *co
 void gpu_label_stats(const IslandLabel *const labels, const float *const image, const float *const local_noise,
                      const size_t n_pixels, const std::int32_t n_x, const IslandLabel n_labels, float *const value,
                      float *const out_local_noise, std::int64_t *const peak_y, std::int64_t *const peak_x,
-                     unsigned int *const island_size, IslandScratch &scratch, cudaStream_t stream)
+                     unsigned int *const island_size, IslandScratch &scratch, const IslandBoxes *const boxes,
+                     cudaStream_t stream)
 {
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   BREIFAST_CHECK(n_x > 0, "n_x is positive");
@@ -477,11 +534,12 @@ void gpu_label_stats(const IslandLabel *const labels, const float *const image, 
   float *const local_noise_max_ptr = scratch.local_noise_max.data();
   unsigned int *const sizes_ptr = scratch.sizes.data();
 
+  const IslandBoxes box_outputs = boxes != nullptr ? *boxes : IslandBoxes{};
   launch_per_element(label_stats_init_kernel, n_labels, stream, n_labels, value_keys_ptr, local_noise_max_ptr,
-                     sizes_ptr);
-  launch_per_element(label_stats_scan_kernel, n_pixels, stream, labels, image, local_noise, n_pixels, value_keys_ptr,
-                     local_noise_max_ptr, sizes_ptr);
+                     sizes_ptr, box_outputs);
+  launch_per_element(label_stats_scan_kernel, n_pixels, stream, labels, image, local_noise, n_pixels, n_x,
+                     value_keys_ptr, local_noise_max_ptr, sizes_ptr, box_outputs);
   launch_per_element(label_stats_finalize_kernel, n_labels, stream, n_labels, n_x, value_keys_ptr, local_noise_max_ptr,
-                     sizes_ptr, value, out_local_noise, peak_y, peak_x, island_size);
+                     sizes_ptr, value, out_local_noise, peak_y, peak_x, island_size, box_outputs);
 }
 } // namespace breifast::gpu
