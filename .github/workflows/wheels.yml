@@ -142,21 +142,9 @@ jobs:
           pip install -q dist/*.whl numpy pytest
           # outside the checkout, so that the installed module is the one imported
           cd "$RUNNER_TEMP"
-          if [ "$VARIANT" = gpu ]; then
-            # The GPU module checks for a device when imported (require_cuda_device) and the runner has none: reaching
-            # that check shows the module and its libraries load.
-            python - <<'EOF'
-          try:
-              import breifast_helpers
-          except Exception as error:
-              assert "breifast_helpers requires CUDA" in str(error), repr(error)
-              print("loads, then stops at the device check:", error)
-          else:
-              assert breifast_helpers.has_gpu
-          EOF
-          else
-            python -m pytest -q "$GITHUB_WORKSPACE/tests"
-          fi
+          # A GPU wheel imports without a device too (has_gpu is False there) and its runs use the CPU, so both variants
+          # run the tests; the GPU ones skip on the runner, which has no device.
+          python -m pytest -q "$GITHUB_WORKSPACE/tests"
 
       - uses: actions/upload-artifact@v4
         with:
