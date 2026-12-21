@@ -230,6 +230,19 @@ def test_known_noise_estimator(estimator):
     assert cfg.noise_estimator == estimator
 
 
+def test_negative_weight():
+    with pytest.raises(ValueError, match="weights: the weights must not be negative"):
+        run_with(weights=np.array([1.0, -1.0], np.float32))
+    run_with(weights=np.array([1.0, 0.0], np.float32))
+
+
+def test_negative_weight_in_a_lot():
+    cube, groups, planes = make_lot()
+    planes[0]["weights"] = np.array([1.0, -1.0], np.float32)
+    with pytest.raises(ValueError, match="weights: the weights must not be negative"):
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)
+
+
 def test_boxsize_too_large():
     """The donut width 2 * (boxsize // 2) + 1 must stay within 16 bits, so that its square fits in 32."""
     _, images = make_inputs()

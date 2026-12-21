@@ -265,6 +265,19 @@ template <typename T> std::vector<T> required_vec1(const py::object &o, py::ssiz
 }
 
 /**
+ * \brief The plane's nfreq channel weights: required_vec1(), with no negative weight.
+ */
+std::vector<float> plane_weights(const py::object &o, py::ssize_t nfreq)
+{
+  std::vector<float> weights = required_vec1<float>(o, nfreq, "weights");
+  if (std::any_of(weights.begin(), weights.end(), [](const float w) { return w < 0.F; }))
+  {
+    throw std::invalid_argument(where("weights") + ": the weights must not be negative");
+  }
+  return weights;
+}
+
+/**
  * \brief Hands a vector over to numpy without a copy.
  *
  * \param v      the vector, moved from; numpy owns it from then on
@@ -717,7 +730,7 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
  * \param stokes_index     the plane's slot in `cube`
  * \param u_index          U's slot in `cube` for P, else None
  * \param nonzero_gate     nfreq flags of the channels with data
- * \param weights          nfreq channel weights
+ * \param weights          nfreq channel weights, not negative
  * \param bmaj             nfreq beam major axes, or None without a per-plane beam
  * \param bmin             nfreq beam minor axes, or None
  * \param bpa              nfreq beam position angles, or None
@@ -776,7 +789,7 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
     }
   }
   in.nonzero_gate = required_vec1<uint8_t>(nonzero_gate, nfreq, "nonzero_gate");
-  in.weights = required_vec1<float>(weights, nfreq, "weights");
+  in.weights = plane_weights(weights, nfreq);
   plane_beam(config, bmaj, bmin, bpa, in.bmaj, in.bmin, in.bpa);
 
   SpectronPlaneResult out;
@@ -918,7 +931,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
       plane.cube_u_band_stride = slot_u ? plane.cube_band_stride : 0;
     }
     plane.nonzero_gate = required_vec1<uint8_t>(d["nonzero_gate"], nfreq, "nonzero_gate");
-    plane.weights = required_vec1<float>(d["weights"], nfreq, "weights");
+    plane.weights = plane_weights(d["weights"], nfreq);
     plane_beam(config, get(d, "bmaj"), get(d, "bmin"), get(d, "bpa"), plane.bmaj, plane.bmin, plane.bpa);
     plane.group_index = d["group"].cast<size_t>();
     if (plane.group_index >= lot.groups.size())
