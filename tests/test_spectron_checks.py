@@ -126,3 +126,29 @@ def test_fixed_kernel_of_the_wrong_size(halfsize, n_values, use_gpu):
     _, images = make_inputs()
     with pytest.raises(ValueError, match=r"fixed_kernel must hold \(2 \* fixed_halfsize \+ 1\)\^2 values"):
         make_run(cfg, [images], use_gpu=use_gpu)
+
+
+def test_u_slot_is_the_plane_slot():
+    """P is formed in its own slot, so its U slot must be another one."""
+    with pytest.raises(ValueError, match="u_index is the slot P is formed in"):
+        run_with(stokes_index=0, u_index=0)
+
+
+def test_two_planes_on_the_same_slot_in_a_lot():
+    """Two planes writing into the same (stokes_index, time_index) slot would race."""
+    cube, groups, planes = make_lot()
+    planes.append(dict(planes[0]))
+    with pytest.raises(ValueError, match="two planes have the same stokes_index and time_index"):
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)
+
+
+@pytest.mark.parametrize("p_slot, u_slot", [(0, 1), (1, 0)])
+def test_p_plane_reading_a_slot_another_plane_writes_in_a_lot(p_slot, u_slot):
+    """A P plane formed in p_slot while another plane processes it (a Q plane), or reading as U a slot another plane
+    processes (a U plane), would race: the lot has a plane on each slot at every time."""
+    cube, groups, planes = make_lot()
+    for plane in planes:
+        if plane["stokes_index"] == p_slot:
+            plane["u_index"] = u_slot
+    with pytest.raises(ValueError, match="a P plane reads a U slot that a plane writes into"):
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)

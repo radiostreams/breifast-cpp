@@ -5,6 +5,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -716,6 +717,10 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
   {
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
   }
+  if (!u_index.is_none() && u_index.cast<std::int32_t>() == stokes_index)
+  {
+    throw std::invalid_argument(where("u_index") + ": u_index is the slot P is formed in");
+  }
   // planes in another memory order (a store kept in (l, m) order, read as (m, l)), or channels the kernel cannot step
   // through (a reversed channel axis), are copied into C-contiguous buffers for the plane, and the slot the kernel
   // changes is written back after it
@@ -849,6 +854,8 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   };
 
   std::vector<std::pair<size_t, size_t>> plane_copies; // per plane: copy index of its slot and of U's (or SIZE_MAX)
+  std::set<char *> written; // the slots the planes write into: their own, P formed in Q's
+  std::set<char *> read_u;  // the U slots, which P planes only read
   for (const auto &item : planes)
   {
     const py::dict d = py::reinterpret_borrow<py::dict>(item);
@@ -857,6 +864,14 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
     char *slot = slot_of(d["stokes_index"].cast<std::int32_t>(), time_index);
     const py::object u_index = get(d, "u_index");
     char *slot_u = u_index.is_none() ? nullptr : slot_of(u_index.cast<std::int32_t>(), time_index);
+    if (!written.insert(slot).second)
+    {
+      throw std::invalid_argument(where("planes") + ": two planes have the same stokes_index and time_index");
+    }
+    if (slot_u != nullptr)
+    {
+      read_u.insert(slot_u);
+    }
     if (copy_cube)
     {
       const size_t i_slot = copy_of(slot);
@@ -879,6 +894,10 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
       throw std::invalid_argument(where("planes") + ": group outside the groups");
     }
     lot.planes.push_back(std::move(plane));
+  }
+  if (std::ranges::any_of(read_u, [&](char *slot_u) { return written.contains(slot_u); }))
+  {
+    throw std::invalid_argument(where("planes") + ": a P plane reads a U slot that a plane writes into");
   }
 
   xt::uvector<float, HostAllocator<float>> copy;
