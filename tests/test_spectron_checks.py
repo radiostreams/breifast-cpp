@@ -10,13 +10,13 @@ breifast_helpers = pytest.importorskip("breifast_helpers")
 
 
 def run_with(cfg=None, group=0, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
-             weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32)):
+             weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32), use_gpu=False):
     cube, images = make_inputs()
     cfg = cfg if cfg is not None else make_config("mad")
     return breifast_helpers.process_plane_spectron(
-        make_run(cfg, [images], chanwidth=chanwidth), cube, group, stokes_index, u_index, nonzero_gate, weights,
-        np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32),
-        [5.0] * len(SLICES))
+        make_run(cfg, [images], chanwidth=chanwidth, use_gpu=use_gpu), cube, group, stokes_index, u_index,
+        nonzero_gate, weights, np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32),
+        np.zeros(NFREQ, np.float32), [5.0] * len(SLICES))
 
 
 @pytest.mark.parametrize("slice_", [(-1, 1, "S"), (1, 1, "S"), (1, 0, "S"), (0, NFREQ + 1, "S")])
@@ -27,11 +27,11 @@ def test_band_slice_outside_the_channels(slice_):
         run_with(cfg)
 
 
-@pytest.mark.parametrize("max_sigma_bin", [0, -3])
-def test_max_sigma_bin_not_positive(max_sigma_bin):
+@pytest.mark.parametrize("max_sigma_bin", [0, -3, 1537])
+def test_max_sigma_bin_outside_its_range(max_sigma_bin):
     cfg = make_config("mad")
     cfg.max_sigma_bin = max_sigma_bin
-    with pytest.raises(ValueError, match="max_sigma_bin must be positive"):
+    with pytest.raises(ValueError, match="max_sigma_bin must be between 1 and 1536"):
         run_with(cfg)
 
 
@@ -128,6 +128,15 @@ def test_fixed_kernel_of_the_wrong_size(halfsize, n_values, use_gpu):
         make_run(cfg, [images], use_gpu=use_gpu)
 
 
+@pytest.mark.parametrize("use_gpu", [False, GPU])
+def test_largest_max_sigma_bin(use_gpu):
+    """At max_sigma_bin = 1536 the GPU's three block histograms take 36 KiB of shared memory, under the 48 KiB a
+    kernel launches with by default along with its static shared memory."""
+    cfg = make_config("mad")
+    cfg.max_sigma_bin = 1536
+    run_with(cfg, use_gpu=use_gpu)
+
+
 def test_u_slot_is_the_plane_slot():
     """P is formed in its own slot, so its U slot must be another one."""
     with pytest.raises(ValueError, match="u_index is the slot P is formed in"):
@@ -199,3 +208,13 @@ def test_unaligned_weights():
     with pytest.raises(ValueError, match=f"weights: {ALIGNED_MESSAGE}"):
         run_with(weights=unaligned(np.ones(NFREQ, np.float32)))
 
+
+def test_boxsize_too_large():
+    """The donut width 2 * (boxsize // 2) + 1 must stay within 16 bits, so that its square fits in 32."""
+    _, images = make_inputs()
+    cfg = make_config("mad")
+    cfg.boxsize = 65536
+    with pytest.raises(ValueError, match="boxsize must be at most 65535"):
+        make_run(cfg, [images])
+    cfg.boxsize = 65535
+    make_run(cfg, [images])

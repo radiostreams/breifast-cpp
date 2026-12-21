@@ -1085,7 +1085,8 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   }
 
   const std::int32_t donut_width = 2 * (config.boxsize / 2) + 1;
-  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<std::size_t>(donut_width * donut_width));
+  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<std::size_t>(donut_width) *
+                                                               static_cast<std::size_t>(donut_width));
   GpuSpectronPlaneState state{.modified_channels = std::vector<bool>(n_channels, false)};
   // procres runs the slices in reverse
   for (std::size_t i_slice = config.band_slices.size(); i_slice-- > 0;)

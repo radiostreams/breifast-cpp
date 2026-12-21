@@ -883,7 +883,8 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
   }
   const std::span<const bool> usable(reinterpret_cast<const bool *>(out.usable.data()), out.usable.size());
   const std::int32_t donut_width = 2 * (config.boxsize / 2) + 1;
-  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(donut_width * donut_width));
+  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(donut_width) *
+                                                               static_cast<size_t>(donut_width));
 
   // procres runs the slices in reverse
   for (size_t i_slice = config.band_slices.size(); i_slice-- > 0;)

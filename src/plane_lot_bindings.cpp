@@ -120,7 +120,7 @@ void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char
 /**
  * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
  *        32-bit signed integers, sizes that are not negative, a fixed beam kernel of (2 fixed_halfsize + 1)^2 values, a
- *        positive max_sigma_bin, band slices inside the channels and as many dipole y, x and flux values.
+ *        max_sigma_bin between 1 and 1536, band slices inside the channels and as many dipole y, x and flux values.
  *
  * \param config  the run's settings
  */
@@ -138,6 +138,10 @@ void check_config(const SpectronConfig &config)
                                 ": boxsize, inner_boxsize, edge_margin, fixed_halfsize, flood_cell_size, "
                                 "flood_cell_max and flood_cell_hard must be non-negative");
   }
+  if (config.boxsize > std::numeric_limits<std::uint16_t>::max())
+  {
+    throw std::invalid_argument(where("config") + ": boxsize must be at most 65535");
+  }
   if (config.fixed_beam)
   {
     const std::uint64_t side = 2 * static_cast<std::uint64_t>(config.fixed_halfsize) + 1;
@@ -146,9 +150,9 @@ void check_config(const SpectronConfig &config)
       throw std::invalid_argument(where("config") + ": fixed_kernel must hold (2 * fixed_halfsize + 1)^2 values");
     }
   }
-  if (config.max_sigma_bin <= 0)
+  if (config.max_sigma_bin <= 0 || config.max_sigma_bin > 1536)
   {
-    throw std::invalid_argument(where("config") + ": max_sigma_bin must be positive");
+    throw std::invalid_argument(where("config") + ": max_sigma_bin must be between 1 and 1536");
   }
   for (const auto &slice : config.band_slices)
   {
