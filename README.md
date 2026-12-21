@@ -63,10 +63,9 @@ contains GPU support. The planes add into the run's own copies of `pb_ivar`, the
 accumulators and the maxima; `finish()` copies them back into the caller's
 arrays.
 
-- A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
-  raises `ImportError` when no device is available.
-- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` when
-  `use_gpu=True` is passed.
+- `has_gpu` is true only in a GPU build with a visible CUDA device. Elsewhere
+  (a CPU-only build, or a GPU build without a device) `import breifast_helpers`
+  still works, and passing `use_gpu=True` raises `RuntimeError`.
 - An invalid config or input raises `ValueError` naming it, e.g.
   `spectron: config: max_sigma_bin must be positive`. In
   `process_lot_spectron`, a plane that fails while running gives
