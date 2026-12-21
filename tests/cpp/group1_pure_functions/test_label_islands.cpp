@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -299,6 +300,20 @@ constexpr size_t cells_n_x = 10;
 constexpr size_t cell_size = 4;
 constexpr size_t n_cells = 3 * 3;
 } // namespace
+
+TEST_CASE("label_islands refuses an image or a local noise shaped unlike the masks", "[label_islands]")
+{
+  const auto mask = make_mask({{false, true, true}, {false, true, true}});
+  const auto plane = make_plane({{1.F, 2.F, 3.F}, {4.F, 5.F, 6.F}});
+  const auto narrower = make_plane({{1.F, 2.F}, {3.F, 4.F}});
+  const auto shorter = make_plane({{1.F, 2.F, 3.F}});
+
+  CHECK_THROWS_AS(label_islands(mask, narrower, plane), std::logic_error);
+  CHECK_THROWS_AS(label_islands(mask, shorter, plane), std::logic_error);
+  CHECK_THROWS_AS(label_islands(mask, plane, narrower), std::logic_error);
+  CHECK_THROWS_AS(label_islands(mask, plane, shorter), std::logic_error);
+  CHECK_NOTHROW(label_islands(mask, plane, plane));
+}
 
 TEST_CASE("count_islands_per_cell counts the islands of each cell and the flooded cells", "[count_islands_per_cell]")
 {
