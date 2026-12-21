@@ -66,6 +66,22 @@ bool contiguous_planes(const py::array &a)
 }
 
 /**
+ * \brief Whether the kernel can work in `cube` itself: C-contiguous planes, and channels a whole number of floats apart,
+ *        in increasing order and not overlapping.
+ *
+ * Anything else (a reversed channel axis, a band stride of 0, overlapping bands) goes through a C-contiguous copy.
+ *
+ * \param cube  the (..., nfreq, [time,] ny, nx) cube, channels on axis 1
+ * \return true when the kernel can take pointers into it
+ */
+bool direct_cube(const py::array &cube)
+{
+  const auto nd = cube.ndim();
+  const py::ssize_t plane_bytes = cube.shape(nd - 2) * cube.shape(nd - 1) * cube.itemsize();
+  return contiguous_planes(cube) && cube.strides(1) % cube.itemsize() == 0 && cube.strides(1) >= plane_bytes;
+}
+
+/**
  * \brief Checks that the last two axes of `a` are a C-contiguous (ny, nx) plane.
  *
  * For caller-owned arrays the kernel writes into (the accumulators), which procres allocates in C order.
@@ -692,9 +708,10 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
   {
     throw std::invalid_argument(where("stokes_index") + ": stokes_index or u_index outside the cube");
   }
-  // planes in another memory order (a store kept in (l, m) order, read as (m, l)) are copied into C-contiguous
-  // buffers for the plane, and the slot the kernel changes is written back after it
-  const bool copy_cube = !contiguous_planes(cube);
+  // planes in another memory order (a store kept in (l, m) order, read as (m, l)), or channels the kernel cannot step
+  // through (a reversed channel axis), are copied into C-contiguous buffers for the plane, and the slot the kernel
+  // changes is written back after it
+  const bool copy_cube = !direct_cube(cube);
   SpectronPlaneInputs in = run.groups[group].inputs;
   in.slice_threshold = checked_thresholds(config, std::move(slice_threshold));
   auto *base = static_cast<char *>(cube.mutable_data());
@@ -782,7 +799,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
   }
   check_shape(cube, ny, nx, "cube");
-  const bool copy_cube = !contiguous_planes(cube);
+  const bool copy_cube = !direct_cube(cube);
   if (slice_threshold.size() != run.groups.size())
   {
     throw std::invalid_argument(where("slice_threshold") + ": one list per group");

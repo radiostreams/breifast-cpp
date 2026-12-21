@@ -18,6 +18,12 @@ def transposed_memory(a):
     return np.swapaxes(np.ascontiguousarray(np.swapaxes(a, -1, -2)), -1, -2)
 
 
+def reversed_bands(a):
+    """Same values and axes as the cube `a`, with its channel axis (axis 1) stored in reverse: a negative band
+    stride."""
+    return np.flip(np.ascontiguousarray(np.flip(a, axis=1)), axis=1)
+
+
 def make_config(estimator):
     cfg = breifast_helpers.SpectronConfig()
     cfg.ny, cfg.nx, cfg.nfreq = NY, NX, NFREQ
@@ -122,6 +128,22 @@ def test_transposed_planes_give_identical_results(estimator):
         assert_same(ref, res, f"call {call}")
         # the cube is changed in place as with C-contiguous planes (single-band slices replaced by SNR)
         np.testing.assert_array_equal(np.asarray(t_cube), ref_cube)
+
+
+@pytest.mark.parametrize("estimator", ["mad", "rms"])
+def test_reversed_band_axis_gives_identical_results(estimator):
+    """A cube whose channel axis has a negative stride (a view like cube[:, ::-1]) gives what the same values in C
+    order give, and is written in place the same way."""
+    cube, images = make_inputs()
+    ref_cube = cube.copy()
+    ref = run(make_config(estimator), ref_cube, images)
+    assert len(ref["detections"]["x"]) > 0, "the test field must produce detections"
+
+    r_cube = reversed_bands(cube)
+    assert r_cube.strides[1] < 0
+    res = run(make_config(estimator), r_cube, images)
+    assert_same(ref, res)
+    np.testing.assert_array_equal(np.asarray(r_cube), ref_cube)
 
 
 def test_run_keeps_its_own_copies():

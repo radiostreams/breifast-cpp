@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from test_spectron_layout import (NFREQ, NX, NY, SLICES, assert_same, make_config, make_inputs, make_run,
-                                  transposed_memory)
+                                  reversed_bands, transposed_memory)
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
@@ -74,7 +74,7 @@ def run_lot(cfg, cube, groups, planes, accumulators, pb_ivar, maxima):
     return results
 
 
-@pytest.mark.parametrize("layout", ["contiguous", "transposed"])
+@pytest.mark.parametrize("layout", ["contiguous", "transposed", "reversed_bands"])
 def test_lot_matches_plane_by_plane(layout):
     cube, groups, planes = make_lot()
 
@@ -85,8 +85,10 @@ def test_lot_matches_plane_by_plane(layout):
     assert all(ref_acc[s]["spvar_sum"].any() and ref_pb_ivar[s].any() for s in range(N_STOKES)), \
         "every slot's accumulators must receive something"
 
-    lot_cube = cube.copy() if layout == "contiguous" else transposed_memory(cube)
+    lot_cube = {"contiguous": np.copy, "transposed": transposed_memory, "reversed_bands": reversed_bands}[layout](cube)
     lot_groups = groups
+    if layout == "reversed_bands":
+        assert lot_cube.strides[1] < 0
     if layout == "transposed":
         assert not lot_cube[0, 0, 0].flags.c_contiguous
         # the group images too, as procres' (l, m) stores read as (m, l), and a band axis of stride 0
