@@ -857,6 +857,8 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
 
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out)
 {
+  BREIFAST_CHECK(in.pb_ivar == nullptr || !in.pb_ivar_locks.empty(), "pb_ivar comes with its locks");
+  BREIFAST_CHECK(!in.accumulate || !in.accumulate->locks.empty(), "the accumulators come with their locks");
   // kept per thread from plane to plane: allocating the full-image buffers afresh for every plane costs more than the
   // plane itself at high thread counts
   thread_local ProcessBandScratch scratch;
