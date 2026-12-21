@@ -192,15 +192,22 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
  *
  * \param locks     one lock per chunk; a single lock adds every pixel at once
  * \param n_pixels  number of pixels
- * \param add       `add(begin, end)` adds pixels `[begin, end)`; chunk 0 starts at `begin == 0`
+ * \param add       `add(begin, end)` adds pixels `[begin, end)`; only chunk 0 starts at `begin == 0`, empty chunks are
+ *                  skipped
  */
 template <typename Add> void add_by_chunks(std::span<std::mutex> locks, const size_t n_pixels, Add add)
 {
   const size_t n_chunks = locks.size();
   for (size_t chunk = 0; chunk < n_chunks; ++chunk)
   {
+    const size_t begin = chunk * n_pixels / n_chunks;
+    const size_t end = (chunk + 1) * n_pixels / n_chunks;
+    if (begin == end)
+    {
+      continue;
+    }
     const std::lock_guard<std::mutex> guard(locks[chunk]);
-    add(chunk * n_pixels / n_chunks, (chunk + 1) * n_pixels / n_chunks);
+    add(begin, end);
   }
 }
 
