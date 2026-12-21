@@ -32,7 +32,6 @@
           cuda.cuda_nvtx
         ];
         shellHook = ''
-          export PKG_CONFIG_PATH="${pkgs.python3Packages.numpy}/${pkgs.python3.sitePackages}/numpy/_core/lib/pkgconfig:$PKG_CONFIG_PATH"
           export CC=/usr/bin/gcc
           export CXX=/usr/bin/g++
           # nvcc takes the nix CUDA headers and static runtime by flag, and links with the system ld and glibc.
