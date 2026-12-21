@@ -35,6 +35,7 @@ float run_median(const std::vector<float> &values, float scale, MedianScratch &s
 float run_median(const std::vector<float> &values, float scale = 1.F)
 {
   MedianScratch scratch;
+  scratch.ensure();
   return run_median(values, scale, scratch);
 }
 
@@ -142,6 +143,7 @@ TEST_CASE("gpu_nanmedian_abs gives the same results through a reused scratch", "
 {
   // The scratch keeps the previous call's select state and lower key: each call must reset them.
   MedianScratch scratch;
+  scratch.ensure();
   CHECK_THAT(run_median({5.F, 1.F, 3.F}, 1.F, scratch), WithinRel(3.F));
   CHECK_THAT(run_median({-8.F, 2.F, 4.F, 6.F}, 1.F, scratch), WithinRel(5.F));
   CHECK_THAT(run_median({-8.F, 2.F, 4.F, 6.F}, 2.F, scratch), WithinRel(10.F));

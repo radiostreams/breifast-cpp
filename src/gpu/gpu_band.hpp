@@ -117,7 +117,7 @@ struct GpuBandWorkspace
   LabelScratch label_scratch;
   IslandScratch island_scratch;
 
-  DeviceVector<IslandLabel> label_count{1};
+  DeviceVector<IslandLabel> label_count;
 
   MedianScratch median_scratch;
 };
@@ -148,11 +148,11 @@ struct GpuBandResult
   DeviceVector<unsigned long long> histogram1;
   DeviceVector<unsigned long long> histogram2;
 
-  DeviceVector<float> min_sigma{1};
-  DeviceVector<float> max_sigma{1};
-  DeviceVector<float> median_noise{1};
-  DeviceVector<float> rms_floor{1};
-  DeviceVector<float> global_mad{1};
+  DeviceVector<float> min_sigma;
+  DeviceVector<float> max_sigma;
+  DeviceVector<float> median_noise;
+  DeviceVector<float> rms_floor;
+  DeviceVector<float> global_mad;
 };
 
 /**
@@ -262,6 +262,9 @@ struct GpuSpectronIslands
  * The plane's cube and per-channel flags, its inverse-variance sums and moments, the slice buffers, the band workspace
  * and outputs of the process_lot path, and the stream they all run on. The beam kernel and the PSF geometry are
  * assigned per slice.
+ *
+ * A slot is constructed on the caller's thread, outside its stream's scope, so construction allocates nothing:
+ * ensure() allocates every buffer, from the plane's thread inside the slot's StreamScope.
  */
 struct GpuSpectronSlot
 {
@@ -292,8 +295,8 @@ struct GpuSpectronSlot
 
   // the slice
   DeviceVector<bool> accept_mask;         ///< [n_pixels] OR of the usable channels' accept masks
-  DeviceVector<int> accept_any{1};        ///< whether a pixel of accept_mask is set
-  DeviceVector<int> image_any_nonzero{1}; ///< whether a pixel of the slice image is nonzero
+  DeviceVector<int> accept_any;        ///< whether a pixel of accept_mask is set
+  DeviceVector<int> image_any_nonzero; ///< whether a pixel of the slice image is nonzero
   DeviceVector<double> band_coefficients; ///< [nfreq] of GpuNoiseTerms
   DeviceVector<float> beam_kernel;
   DeviceVector<std::uint8_t> psf_region;

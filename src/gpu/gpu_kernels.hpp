@@ -32,7 +32,14 @@ constexpr IslandLabel background_label = ~0U;
 struct MedianScratch
 {
   static constexpr std::size_t histogram_bins = 2048;
-  DeviceVector<std::uint32_t> words{histogram_bins + 6};
+  /**
+   * \brief Allocates the words, on the calling thread's local_stream(), see DeviceVector::ensure.
+   */
+  void ensure()
+  {
+    words.ensure(histogram_bins + 6);
+  }
+  DeviceVector<std::uint32_t> words;
 };
 
 /**

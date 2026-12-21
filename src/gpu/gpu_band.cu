@@ -55,6 +55,8 @@ void GpuBandWorkspace::ensure(const GpuPlaneInput &input)
 
   labels.ensure(n_pixels);
   label_scratch.ensure(n_pixels);
+  label_count.ensure(1);
+  median_scratch.ensure();
 }
 
 void GpuBandResult::ensure(const std::size_t n_islands, const std::size_t histogram_bins)

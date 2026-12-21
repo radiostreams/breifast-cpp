@@ -94,6 +94,7 @@ std::vector<float> run_gpu_rms_noise_map(const std::vector<float> &plane_values,
 
   const Stream stream;
   MedianScratch scratch;
+  scratch.ensure();
   DeviceVector<float> median(1);
   gpu_rms_noise_map(device_plane, rows, cols, box, device_scratch, device_out, median, scratch, stream);
   const float folded_median = download_scalar(median.data(), stream);

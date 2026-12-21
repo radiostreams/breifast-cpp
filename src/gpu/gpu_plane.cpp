@@ -200,8 +200,16 @@ void GpuSpectronSlot::ensure(const SpectronConfig &config, const bool polarized,
     band_squares.ensure(n_channels * n_pixels);
   }
   accept_mask.ensure(n_pixels);
+  accept_any.ensure(1);
+  image_any_nonzero.ensure(1);
   band_coefficients.ensure(n_channels);
   workspace.ensure(GpuPlaneInput{.n_y = config.ny, .n_x = config.nx, .boxsize = config.boxsize});
+  // the band's scalars: the noise stage writes global_mad and rms_floor before result.ensure() runs
+  result.min_sigma.ensure(1);
+  result.max_sigma.ensure(1);
+  result.median_noise.ensure(1);
+  result.rms_floor.ensure(1);
+  result.global_mad.ensure(1);
 }
 
 namespace

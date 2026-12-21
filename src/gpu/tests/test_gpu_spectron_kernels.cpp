@@ -367,6 +367,7 @@ TEST_CASE("gpu_nanmedian_abs gives the CPU's NaN-skipping median", "[gpu][spectr
 {
   const Stream stream;
   breifast::gpu::MedianScratch scratch;
+  scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -426,6 +427,7 @@ TEST_CASE("gpu_rms_noise_map leaves the non-finite pixels out, as the CPU rms_no
 {
   const Stream stream;
   breifast::gpu::MedianScratch median_scratch;
+  median_scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -498,6 +500,7 @@ TEST_CASE("gpu_spectron_noise_map gives the CPU's noise map, inverse-variance su
   namespace cpu = breifast::plane_lot::detail;
   const Stream stream;
   breifast::gpu::MedianScratch median_scratch;
+  median_scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   constexpr std::size_t n_pixels = 10007; // not a multiple of 4: the last values go one by one
@@ -1579,7 +1582,24 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   constexpr std::size_t n_pixels = 42;
 
   breifast::gpu::GpuSpectronSlot slot;
+  // construction allocates nothing: a slot is built on the caller's thread, outside its stream's scope
+  CHECK(slot.accept_any.empty());
+  CHECK(slot.image_any_nonzero.empty());
+  CHECK(slot.workspace.label_count.empty());
+  CHECK(slot.workspace.median_scratch.words.empty());
+  CHECK(slot.result.min_sigma.empty());
+  CHECK(slot.result.global_mad.empty());
+
   slot.ensure(config, false, true);
+  CHECK(slot.accept_any.size() == 1);
+  CHECK(slot.image_any_nonzero.size() == 1);
+  CHECK(slot.workspace.label_count.size() == 1);
+  CHECK(slot.workspace.median_scratch.words.size() == breifast::gpu::MedianScratch::histogram_bins + 6);
+  CHECK(slot.result.min_sigma.size() == 1);
+  CHECK(slot.result.max_sigma.size() == 1);
+  CHECK(slot.result.median_noise.size() == 1);
+  CHECK(slot.result.rms_floor.size() == 1);
+  CHECK(slot.result.global_mad.size() == 1);
   CHECK(slot.cube.size() >= 3 * n_pixels);
   CHECK(slot.cube_u.empty());
   CHECK(slot.usable.size() >= 3);
