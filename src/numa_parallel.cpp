@@ -1,7 +1,6 @@
 #include "numa_parallel.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <numeric>
 #include <vector>
 
@@ -51,13 +50,6 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
       arena_concurrency[order[i]]++;
     }
   }
-
-  std::cerr << "[numa] nodes=" << numa_nodes.size();
-  for (size_t i = 0; i < numa_nodes.size(); ++i)
-  {
-    std::cerr << " [" << numa_nodes[i] << "]=" << arena_concurrency[i];
-  }
-  std::cerr << std::endl;
 
   std::vector<tbb::task_arena> arenas;
   arenas.reserve(numa_nodes.size());
