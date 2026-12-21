@@ -7,6 +7,7 @@ name = "breifast-helpers-cpp"
 version = "0.1.1"
 description = "C++/CUDA-accelerated helper routines for breifast (pybind11/xtensor bindings)"
 requires-python = ">=3.9"
+dependencies = ["numpy"]
 
 [tool.meson-python.args]
 setup = ["-Dbuildtype=release", "-Db_ndebug=true"]

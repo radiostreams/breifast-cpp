@@ -55,6 +55,10 @@ The GPU build needs nvcc and a CUDA 12.x toolkit. `-Dgpu_arch` selects the
 device architecture and defaults to `sm_90` (H100). It links the CUDA runtime
 statically and uses the system driver at runtime.
 
+A pip build or install needs `--no-build-isolation`, with the dependencies
+above already in place (the nix shell, or `scripts/deps-without-nix.sh`
+without nix); an isolated build cannot find the C++ headers.
+
 ## Python API
 
 `SpectronRun` accepts `use_gpu=False` (default) to run its planes on the CPU
