@@ -5,7 +5,7 @@
 
 #include "host_memory.hpp"
 
-using breifast::HostCube;
+using breifast::HostVector;
 using breifast::HostMemoryPool;
 
 // The pool is process-wide: each case uses sizes of its own, so that blocks left by another case do not interfere.
@@ -81,14 +81,13 @@ TEST_CASE("HostMemoryPool frees its cached blocks and tries again when an alloca
   pool.set_block_functions(&HostMemoryPool::heap_block, &free_heap_block);
 }
 
-TEST_CASE("A HostCube reuses the memory of a destroyed cube of the same shape", "[host_memory]")
+TEST_CASE("A HostVector reuses the memory of a destroyed vector of the same size", "[host_memory]")
 {
   const float *first_data = nullptr;
   {
-    HostCube cube = HostCube::from_shape({3, 5, 7});
-    cube.fill(1.F);
-    first_data = cube.data();
+    HostVector<float> vector(105, 1.F);
+    first_data = vector.data();
   }
-  HostCube cube = HostCube::from_shape({3, 5, 7});
-  CHECK(cube.data() == first_data);
+  const HostVector<float> vector(105);
+  CHECK(vector.data() == first_data);
 }
