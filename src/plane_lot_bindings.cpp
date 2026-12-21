@@ -1051,13 +1051,13 @@ void init_spectron_bindings(py::module_ &m)
             {
               c.noise_estimator = SpectronConfig::NoiseEstimator::rms;
             }
-            else if (s == "thermal")
+            else if (s == "mad")
             {
-              throw std::invalid_argument("the thermal noise estimator is not supported");
+              c.noise_estimator = SpectronConfig::NoiseEstimator::mad;
             }
             else
             {
-              c.noise_estimator = SpectronConfig::NoiseEstimator::mad;
+              throw std::invalid_argument("noise_estimator must be \"rms\" or \"mad\", not \"" + s + "\"");
             }
           })
       .def_readwrite("boxsize", &SpectronConfig::boxsize)

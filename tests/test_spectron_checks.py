@@ -209,6 +209,20 @@ def test_unaligned_weights():
         run_with(weights=unaligned(np.ones(NFREQ, np.float32)))
 
 
+@pytest.mark.parametrize("estimator", ["gmad", "thermal", "RMS", ""])
+def test_unknown_noise_estimator(estimator):
+    cfg = make_config("mad")
+    with pytest.raises(ValueError, match='noise_estimator must be "rms" or "mad"'):
+        cfg.noise_estimator = estimator
+
+
+@pytest.mark.parametrize("estimator", ["rms", "mad"])
+def test_known_noise_estimator(estimator):
+    cfg = make_config("mad")
+    cfg.noise_estimator = estimator
+    assert cfg.noise_estimator == estimator
+
+
 def test_boxsize_too_large():
     """The donut width 2 * (boxsize // 2) + 1 must stay within 16 bits, so that its square fits in 32."""
     _, images = make_inputs()

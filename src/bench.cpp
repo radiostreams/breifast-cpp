@@ -90,9 +90,9 @@ SpectronConfig read_config(const json &j)
   }
   config.subtract_mean = j.value("subtract_mean", config.subtract_mean);
   const std::string estimator = j.value("noise_estimator", std::string("rms"));
-  if (estimator == "thermal")
+  if (estimator != "rms" && estimator != "mad")
   {
-    throw std::invalid_argument("the thermal noise estimator is not supported");
+    throw std::invalid_argument("noise_estimator must be \"rms\" or \"mad\", not \"" + estimator + "\"");
   }
   config.noise_estimator =
       estimator == "rms" ? SpectronConfig::NoiseEstimator::rms : SpectronConfig::NoiseEstimator::mad;
