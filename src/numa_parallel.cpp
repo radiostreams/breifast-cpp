@@ -84,7 +84,7 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
         });
   };
 
-  __itt_resume();
+  const IttScope itt_scope;
   // A plane that throws cancels the planes not started yet, and wait() rethrows its exception once every slice has
   // stopped. The calling thread runs queued slices while it waits instead of sitting idle.
   tbb::task_group task_group;
@@ -93,7 +93,6 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
     task_group.run([&, node]() { run_slice(node); });
   }
   task_group.wait();
-  __itt_pause();
 }
 
 } // namespace breifast
