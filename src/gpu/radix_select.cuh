@@ -293,6 +293,7 @@ __global__ void __launch_bounds__(block_size, radix_min_blocks<Source>())
   }
 
   __threadfence();
+  __syncthreads();
   __shared__ bool last_block;
   if (threadIdx.x == 0)
   {

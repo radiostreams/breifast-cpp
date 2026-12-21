@@ -404,6 +404,40 @@ TEST_CASE("gpu_donut_median_abs covers a stamp larger than a block against a hos
   CHECK_THAT(out[1], WithinRel(host_lmad(odd_stamp, lmad_scale)));
 }
 
+TEST_CASE("gpu_donut_median_abs gives the right median over many runs on a stamp that fills every block",
+          "[gpu][island_stamps]")
+{
+  // 201x201 = 40401 pixels, more than stamp_blocks blocks of 256 threads. Every block flushes its counts into the
+  // stamp's histogram per pass; a block that counts itself done before all its threads have flushed lets the last
+  // block read partial counts.
+  constexpr size_t side = 201;
+  constexpr int repeats = 100;
+  std::vector<float> stamp(side * side);
+  uint32_t state = 5U;
+  for (auto &value : stamp)
+  {
+    state = state * 1664525U + 1013904223U;
+    value = static_cast<float>(static_cast<int>((state >> 8) % 2001) - 1000) / 8.F;
+  }
+  const float expected = host_lmad(stamp, lmad_scale);
+
+  const StampLayout layout({stamp});
+  DeviceVector<float> device_out(1);
+  IslandScratch scratch;
+  scratch.ensure(1);
+  const Stream stream;
+  int wrong = 0;
+  for (int run = 0; run < repeats; ++run)
+  {
+    gpu_donut_median_abs(layout.windows, 1, lmad_scale, device_out, scratch, stream);
+    if (!WithinRel(expected).match(download(device_out, stream)[0]))
+    {
+      ++wrong;
+    }
+  }
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("gpu_stamp_abs_extreme matches numpy's max(abs(min), abs(max)) on a seeded 5x5 stamp",
           "[gpu][island_stamps]")
 {

@@ -98,6 +98,7 @@ __global__ void donut_median_abs_kernel(const StampWindows windows, std::int32_t
   }
 
   __threadfence();
+  __syncthreads();
   __shared__ bool last_block;
   if (threadIdx.x == 0)
   {

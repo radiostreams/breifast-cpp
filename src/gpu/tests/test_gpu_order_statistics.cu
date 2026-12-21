@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,29 @@ std::vector<float> lcg_values(size_t n, uint32_t seed)
     value = static_cast<float>(static_cast<int>((state >> 8) % 20001) - 10000) / 64.F;
   }
   return values;
+}
+
+/**
+ * \brief Host oracle for the median of the absolute values: the middle rank, averaged with the one below for even n.
+ *
+ * \param values  the values, n >= 1
+ * \return the median of their absolute values
+ */
+float host_median_abs(std::vector<float> values)
+{
+  for (auto &value : values)
+  {
+    value = std::fabs(value);
+  }
+  const size_t n = values.size();
+  std::nth_element(values.begin(), values.begin() + n / 2, values.end());
+  const float upper = values[n / 2];
+  if (n % 2 == 1)
+  {
+    return upper;
+  }
+  const float lower = *std::max_element(values.begin(), values.begin() + n / 2);
+  return (lower + upper) / 2.F;
 }
 } // namespace
 
@@ -147,4 +171,33 @@ TEST_CASE("gpu_nanmedian_abs gives the same results through a reused scratch", "
   CHECK_THAT(run_median({5.F, 1.F, 3.F}, 1.F, scratch), WithinRel(3.F));
   CHECK_THAT(run_median({-8.F, 2.F, 4.F, 6.F}, 1.F, scratch), WithinRel(5.F));
   CHECK_THAT(run_median({-8.F, 2.F, 4.F, 6.F}, 2.F, scratch), WithinRel(10.F));
+}
+
+TEST_CASE("gpu_nanmedian_abs gives the right median over many runs on an array that fills every block",
+          "[gpu][order_statistics]")
+{
+  // Every block flushes its counts into one histogram per pass. A block that counts itself done before all its threads
+  // have flushed lets the last block read partial counts: a wrong median now and then.
+  constexpr int repeats = 100;
+  for (const size_t n : {size_t{4000001}, size_t{4000000}})
+  {
+    const auto values = lcg_values(n, 3);
+    const float expected = host_median_abs(values);
+    const auto device_values = upload(values);
+    DeviceVector<float> device_median(1);
+    MedianScratch scratch;
+    scratch.ensure();
+    const Stream stream;
+    int wrong = 0;
+    for (int run = 0; run < repeats; ++run)
+    {
+      gpu_nanmedian_abs(device_values, n, device_median, 1.F, scratch, stream);
+      if (!WithinRel(expected).match(download_scalar(device_median.data(), stream)))
+      {
+        ++wrong;
+      }
+    }
+    INFO("n=" << n);
+    CHECK(wrong == 0);
+  }
 }
