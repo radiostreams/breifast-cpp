@@ -88,7 +88,7 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
     const auto in_range = bin_index >= xsimd::batch<float>(0.F) &&
                           bin_index < xsimd::batch<float>(static_cast<float>(2 * params.max_sigma_bin));
     alignas(64) int32_t bins[xsimd::batch<float>::size];
-    xsimd::batch_cast<int32_t>(bin_index).store_aligned(bins);
+    xsimd::batch_cast<int32_t>(xsimd::select(in_range, bin_index, xsimd::batch<float>(0.F))).store_aligned(bins);
     const auto add_to_histogram = [&](std::span<std::int64_t> histogram, const xsimd::batch_bool<float> &mask)
     {
       for (auto bits = (mask && in_range).mask(); bits != 0; bits &= bits - 1)
