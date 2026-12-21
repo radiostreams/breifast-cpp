@@ -152,20 +152,11 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(GpuSpectronRun &gpu_run, c
         {
           for (std::size_t index = next++; index < lot.planes.size(); index = next++)
           {
-            const SpectronLotPlane &plane = lot.planes[index];
-            SpectronPlaneInputs in = lot.groups.at(plane.group_index);
-            in.nonzero_gate = plane.nonzero_gate;
-            in.weights = plane.weights;
-            in.bmaj = plane.bmaj;
-            in.bmin = plane.bmin;
-            in.bpa = plane.bpa;
-            in.cube = plane.cube;
-            in.cube_band_stride = plane.cube_band_stride;
-            in.cube_u = plane.cube_u;
-            in.cube_u_band_stride = plane.cube_u_band_stride;
+            SpectronPlaneInputs in = plane_inputs(lot, index);
             try
             {
-              gpu_spectron_plane(slot, gpu_run, plane.group_index, config, in, accumulate_lock, results[index]);
+              gpu_spectron_plane(slot, gpu_run, lot.planes[index].group_index, config, in, accumulate_lock,
+                                 results[index]);
             }
             catch (...)
             {

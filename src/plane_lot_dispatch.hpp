@@ -535,7 +535,7 @@ struct SpectronLotPlane
  *
  * procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; with the windowed tail
  * calibration on, a lot never straddles a calibration window, so the thresholds stay the same for all its planes. A
- * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: run_spectron_lot fills
+ * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: plane_inputs fills
  * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane.
  */
 struct SpectronLot
@@ -543,6 +543,15 @@ struct SpectronLot
   std::vector<SpectronLotPlane> planes;
   std::vector<SpectronPlaneInputs> groups;
 };
+
+/**
+ * \brief The inputs of the lot's plane `index`: its group's, with the plane's cube slots, gate, weights and beam.
+ *
+ * \param lot    the lot
+ * \param index  the plane, in `lot.planes`
+ * \return the plane's inputs
+ */
+SpectronPlaneInputs plane_inputs(const SpectronLot &lot, size_t index);
 
 /**
  * \brief Runs process_spectron_plane on every plane of the lot, in parallel (numa_parallel_for).

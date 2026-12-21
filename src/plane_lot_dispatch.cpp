@@ -969,6 +969,22 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
   }
 }
 
+SpectronPlaneInputs plane_inputs(const SpectronLot &lot, size_t index)
+{
+  const SpectronLotPlane &plane = lot.planes[index];
+  SpectronPlaneInputs in = lot.groups.at(plane.group_index);
+  in.nonzero_gate = plane.nonzero_gate;
+  in.weights = plane.weights;
+  in.bmaj = plane.bmaj;
+  in.bmin = plane.bmin;
+  in.bpa = plane.bpa;
+  in.cube = plane.cube;
+  in.cube_band_stride = plane.cube_band_stride;
+  in.cube_u = plane.cube_u;
+  in.cube_u_band_stride = plane.cube_u_band_stride;
+  return in;
+}
+
 std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, SpectronLot &lot, int num_threads,
                                                   std::vector<std::exception_ptr> &errors)
 {
@@ -977,17 +993,7 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
 
   const auto process_one = [&](size_t index)
   {
-    const SpectronLotPlane &plane = lot.planes[index];
-    SpectronPlaneInputs in = lot.groups.at(plane.group_index);
-    in.nonzero_gate = plane.nonzero_gate;
-    in.weights = plane.weights;
-    in.bmaj = plane.bmaj;
-    in.bmin = plane.bmin;
-    in.bpa = plane.bpa;
-    in.cube = plane.cube;
-    in.cube_band_stride = plane.cube_band_stride;
-    in.cube_u = plane.cube_u;
-    in.cube_u_band_stride = plane.cube_u_band_stride;
+    SpectronPlaneInputs in = plane_inputs(lot, index);
     process_spectron_plane(config, in, results[index]);
   };
 
