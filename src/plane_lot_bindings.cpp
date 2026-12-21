@@ -385,6 +385,18 @@ py::array checked_sum(const py::object &o, py::ssize_t lead, py::ssize_t ny, py:
 }
 
 /**
+ * \brief Copies a caller's array the planes add into: `caller` keeps where it came from, for finish.
+ *
+ * \return the copy's data
+ */
+template <typename T> T *copy_sum(py::array a, HostVector<T> &copy, T *&caller)
+{
+  caller = static_cast<T *>(a.mutable_data());
+  copy = HostVector<T>(caller, caller + a.size());
+  return copy.data();
+}
+
+/**
  * \brief Copies the arrays every plane of a Stokes slot shares into a group, and points the group's inputs at them.
  *
  * Leaves the per-plane fields (cube slots, nonzero gate, weights, beam) and slice_threshold to the caller. pb_ivar and
@@ -437,10 +449,7 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
   const py::object pb_ivar = get(d, "pb_ivar");
   if (!pb_ivar.is_none())
   {
-    py::array pb_ivar_array = checked_sum(pb_ivar, nfreq, ny, nx, "pb_ivar");
-    group.caller_pb_ivar = static_cast<double *>(pb_ivar_array.mutable_data());
-    group.pb_ivar = HostVector<double>(group.caller_pb_ivar, group.caller_pb_ivar + pb_ivar_array.size());
-    in.pb_ivar = group.pb_ivar.data();
+    in.pb_ivar = copy_sum(checked_sum(pb_ivar, nfreq, ny, nx, "pb_ivar"), group.pb_ivar, group.caller_pb_ivar);
     in.pb_ivar_locks = run.pb_ivar_locks;
   }
 
@@ -476,44 +485,20 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
     SpectronPlaneInputs::Accumulators &sums = in.accumulate.emplace();
     SpectronPlaneInputs::Accumulators &caller_sums = group.caller_sums.emplace();
 
-    py::array spvar_sum = checked_sum(acc["spvar_sum"], 0, ny, nx, "spvar_sum");
-    caller_sums.spvar_sum = static_cast<double *>(spvar_sum.mutable_data());
-    group.spvar_sum = HostVector<double>(caller_sums.spvar_sum, caller_sums.spvar_sum + spvar_sum.size());
-    sums.spvar_sum = group.spvar_sum.data();
-
-    py::array spskew_sum = checked_sum(acc["spskew_sum"], 0, ny, nx, "spskew_sum");
-    caller_sums.spskew_sum = static_cast<double *>(spskew_sum.mutable_data());
-    group.spskew_sum = HostVector<double>(caller_sums.spskew_sum, caller_sums.spskew_sum + spskew_sum.size());
-    sums.spskew_sum = group.spskew_sum.data();
-
-    py::array spkurt_sum = checked_sum(acc["spkurt_sum"], 0, ny, nx, "spkurt_sum");
-    caller_sums.spkurt_sum = static_cast<double *>(spkurt_sum.mutable_data());
-    group.spkurt_sum = HostVector<double>(caller_sums.spkurt_sum, caller_sums.spkurt_sum + spkurt_sum.size());
-    sums.spkurt_sum = group.spkurt_sum.data();
-
-    py::array spinvvar_sum = checked_sum(acc["spinvvar_sum"], 0, ny, nx, "spinvvar_sum");
-    caller_sums.spinvvar_sum = static_cast<double *>(spinvvar_sum.mutable_data());
-    group.spinvvar_sum =
-        HostVector<double>(caller_sums.spinvvar_sum, caller_sums.spinvvar_sum + spinvvar_sum.size());
-    sums.spinvvar_sum = group.spinvvar_sum.data();
-
-    py::array spmodel_sum = checked_sum(acc["spmodel_sum"], 0, ny, nx, "spmodel_sum");
-    caller_sums.spmodel_sum = static_cast<double *>(spmodel_sum.mutable_data());
-    group.spmodel_sum = HostVector<double>(caller_sums.spmodel_sum, caller_sums.spmodel_sum + spmodel_sum.size());
-    sums.spmodel_sum = group.spmodel_sum.data();
-
-    caller_sums.spvar_counts = static_cast<int64_t *>(cnt.mutable_data());
-    group.spvar_counts = HostVector<int64_t>(caller_sums.spvar_counts, caller_sums.spvar_counts + cnt.size());
-    sums.spvar_counts = group.spvar_counts.data();
-
-    py::array pb_var_sum = checked_sum(acc["pb_var_sum"], nfreq, ny, nx, "pb_var_sum");
-    caller_sums.pb_var_sum = static_cast<double *>(pb_var_sum.mutable_data());
-    group.pb_var_sum = HostVector<double>(caller_sums.pb_var_sum, caller_sums.pb_var_sum + pb_var_sum.size());
-    sums.pb_var_sum = group.pb_var_sum.data();
-
-    caller_sums.pb_var_counts = static_cast<int64_t *>(pbc.mutable_data());
-    group.pb_var_counts = HostVector<int64_t>(caller_sums.pb_var_counts, caller_sums.pb_var_counts + pbc.size());
-    sums.pb_var_counts = group.pb_var_counts.data();
+    sums.spvar_sum = copy_sum(checked_sum(acc["spvar_sum"], 0, ny, nx, "spvar_sum"), group.spvar_sum,
+                              caller_sums.spvar_sum);
+    sums.spskew_sum = copy_sum(checked_sum(acc["spskew_sum"], 0, ny, nx, "spskew_sum"), group.spskew_sum,
+                               caller_sums.spskew_sum);
+    sums.spkurt_sum = copy_sum(checked_sum(acc["spkurt_sum"], 0, ny, nx, "spkurt_sum"), group.spkurt_sum,
+                               caller_sums.spkurt_sum);
+    sums.spinvvar_sum = copy_sum(checked_sum(acc["spinvvar_sum"], 0, ny, nx, "spinvvar_sum"), group.spinvvar_sum,
+                                 caller_sums.spinvvar_sum);
+    sums.spmodel_sum = copy_sum(checked_sum(acc["spmodel_sum"], 0, ny, nx, "spmodel_sum"), group.spmodel_sum,
+                                caller_sums.spmodel_sum);
+    sums.spvar_counts = copy_sum(cnt, group.spvar_counts, caller_sums.spvar_counts);
+    sums.pb_var_sum = copy_sum(checked_sum(acc["pb_var_sum"], nfreq, ny, nx, "pb_var_sum"), group.pb_var_sum,
+                               caller_sums.pb_var_sum);
+    sums.pb_var_counts = copy_sum(pbc, group.pb_var_counts, caller_sums.pb_var_counts);
 
     sums.spvar_max = run.spvar_max.data();
     sums.spkurt_max = run.spkurt_max.data();
@@ -587,13 +572,10 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::li
     }
     const py::ssize_t n_slots = spvar_max_dims.shape(0);
 
-    py::array spvar_max_array = checked_sum(spvar_max, n_slots, config.ny, config.nx, "spvar_max");
-    run->caller_spvar_max = static_cast<double *>(spvar_max_array.mutable_data());
-    run->spvar_max = HostVector<double>(run->caller_spvar_max, run->caller_spvar_max + spvar_max_array.size());
-
-    py::array spkurt_max_array = checked_sum(spkurt_max, n_slots, config.ny, config.nx, "spkurt_max");
-    run->caller_spkurt_max = static_cast<double *>(spkurt_max_array.mutable_data());
-    run->spkurt_max = HostVector<double>(run->caller_spkurt_max, run->caller_spkurt_max + spkurt_max_array.size());
+    copy_sum(checked_sum(spvar_max, n_slots, config.ny, config.nx, "spvar_max"), run->spvar_max,
+             run->caller_spvar_max);
+    copy_sum(checked_sum(spkurt_max, n_slots, config.ny, config.nx, "spkurt_max"), run->spkurt_max,
+             run->caller_spkurt_max);
   }
   for (const auto &item : groups)
   {
