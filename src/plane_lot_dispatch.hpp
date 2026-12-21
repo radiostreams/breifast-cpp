@@ -115,6 +115,23 @@ struct SpectronConfig
 };
 
 /**
+ * \brief The noise estimator named `name`, "rms" or "mad"; throws std::invalid_argument for any other name.
+ *
+ * \param name  the estimator's name
+ * \return the estimator
+ */
+SpectronConfig::NoiseEstimator noise_estimator_from(const std::string &name);
+
+/**
+ * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
+ *        32-bit signed integers, sizes that are not negative, a fixed beam kernel of (2 fixed_halfsize + 1)^2 values, a
+ *        max_sigma_bin between 1 and 1536, band slices inside the channels and as many dipole y, x and flux values.
+ *
+ * \param config  the run's settings; throws std::invalid_argument naming the setting that fails
+ */
+void check_config(const SpectronConfig &config);
+
+/**
  * \brief Per-plane inputs. Arrays are indexed by the Stokes slot procres uses for this plane (Q's for P).
  */
 struct SpectronPlaneInputs

@@ -1,5 +1,9 @@
 #include <algorithm>
+#include <limits>
+#include <set>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include <oneapi/tbb/concurrent_unordered_map.h>
@@ -26,6 +30,72 @@
 
 namespace breifast
 {
+SpectronConfig::NoiseEstimator noise_estimator_from(const std::string &name)
+{
+  if (name == "rms")
+  {
+    return SpectronConfig::NoiseEstimator::rms;
+  }
+  if (name == "mad")
+  {
+    return SpectronConfig::NoiseEstimator::mad;
+  }
+  throw std::invalid_argument("noise_estimator must be \"rms\" or \"mad\", not \"" + name + "\"");
+}
+
+void check_config(const SpectronConfig &config)
+{
+  const std::string prefix = "spectron: config: ";
+  if (config.ny <= 0 || config.nx <= 0 ||
+      static_cast<std::int64_t>(config.ny) * config.nx > std::numeric_limits<std::int32_t>::max())
+  {
+    throw std::invalid_argument(prefix + "ny * nx must be between 1 and 2^31 - 1 pixels");
+  }
+  if (config.boxsize < 0 || config.inner_boxsize < 0 || config.edge_margin < 0 || config.fixed_halfsize < 0 ||
+      config.flood_cell_size < 0 || config.flood_cell_max < 0 || config.flood_cell_hard < 0)
+  {
+    throw std::invalid_argument(prefix +
+                                "boxsize, inner_boxsize, edge_margin, fixed_halfsize, flood_cell_size, "
+                                "flood_cell_max and flood_cell_hard must be non-negative");
+  }
+  if (config.boxsize > std::numeric_limits<std::uint16_t>::max())
+  {
+    throw std::invalid_argument(prefix + "boxsize must be at most 65535");
+  }
+  if (config.fixed_beam)
+  {
+    const std::uint64_t side = 2 * static_cast<std::uint64_t>(config.fixed_halfsize) + 1;
+    if (config.fixed_kernel.size() != side * side)
+    {
+      throw std::invalid_argument(prefix + "fixed_kernel must hold (2 * fixed_halfsize + 1)^2 values");
+    }
+  }
+  if (config.max_sigma_bin <= 0 || config.max_sigma_bin > 1536)
+  {
+    throw std::invalid_argument(prefix + "max_sigma_bin must be between 1 and 1536");
+  }
+  std::set<std::string> labels;
+  for (const auto &slice : config.band_slices)
+  {
+    if (slice.start < 0 || slice.stop <= slice.start || slice.stop > config.nfreq)
+    {
+      throw std::invalid_argument(prefix + "band slice " + slice.label + " has the channel range [" +
+                                  std::to_string(slice.start) + ", " + std::to_string(slice.stop) +
+                                  "), empty or outside the " + std::to_string(config.nfreq) + " channels");
+    }
+    if (!labels.insert(slice.label).second)
+    {
+      throw std::invalid_argument(prefix + "band slice label " + slice.label + " is used twice");
+    }
+  }
+  if (config.dipole_source_y.size() != config.dipole_source_x.size() ||
+      config.dipole_source_flux.size() != config.dipole_source_x.size())
+  {
+    throw std::invalid_argument(prefix +
+                                "dipole_source_x, dipole_source_y and dipole_source_flux must have the same length");
+  }
+}
+
 const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
                                                    std::int32_t boxsize)
 {
