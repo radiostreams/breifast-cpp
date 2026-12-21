@@ -154,6 +154,7 @@ void check_config(const SpectronConfig &config)
   {
     throw std::invalid_argument(where("config") + ": max_sigma_bin must be between 1 and 1536");
   }
+  std::set<std::string> labels;
   for (const auto &slice : config.band_slices)
   {
     if (slice.start < 0 || slice.stop <= slice.start || slice.stop > config.nfreq)
@@ -161,6 +162,10 @@ void check_config(const SpectronConfig &config)
       throw std::invalid_argument(where("config") + ": band slice " + slice.label + " has the channel range [" +
                                   std::to_string(slice.start) + ", " + std::to_string(slice.stop) +
                                   "), empty or outside the " + std::to_string(config.nfreq) + " channels");
+    }
+    if (!labels.insert(slice.label).second)
+    {
+      throw std::invalid_argument(where("config") + ": band slice label " + slice.label + " is used twice");
     }
   }
   if (config.dipole_source_y.size() != config.dipole_source_x.size() ||

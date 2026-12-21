@@ -42,6 +42,13 @@ def test_stokes_slot_outside_the_cube(stokes_index, u_index):
         run_with(stokes_index=stokes_index, u_index=u_index)
 
 
+def test_band_slice_label_used_twice():
+    cfg = make_config("mad")
+    cfg.set_band_slices(SLICES[:-1] + [(0, 1, "S"), (1, 2, "S")])
+    with pytest.raises(ValueError, match="band slice label S is used twice"):
+        run_with(cfg)
+
+
 def test_group_outside_the_run():
     # run_with's run has one group
     with pytest.raises(ValueError, match="group: outside the run's groups"):
