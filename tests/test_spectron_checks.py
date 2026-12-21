@@ -3,7 +3,7 @@ cannot take."""
 import numpy as np
 import pytest
 
-from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs, make_run
+from test_spectron_layout import NFREQ, SLICES, make_config, make_inputs, make_run, run_plane
 from test_spectron_lot import make_accumulators, make_lot, run_lot
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
@@ -152,3 +152,50 @@ def test_p_plane_reading_a_slot_another_plane_writes_in_a_lot(p_slot, u_slot):
             plane["u_index"] = u_slot
     with pytest.raises(ValueError, match="a P plane reads a U slot that a plane writes into"):
         run_lot(make_config("mad"), cube, groups, planes, None, None, None)
+
+
+def unaligned(a):
+    """A copy of `a` whose data starts one byte past an aligned address."""
+    buf = np.zeros(a.nbytes + 1, np.uint8)
+    out = buf[1:].view(a.dtype).reshape(a.shape)
+    out[...] = a
+    assert not out.flags.aligned
+    return out
+
+
+ALIGNED_MESSAGE = "the array's data is not aligned to its dtype"
+
+
+@pytest.mark.parametrize("name", ["mean_image", "selfnoise"])      # a (nfreq, ny, nx) image and a (ny, nx) one
+def test_unaligned_image(name):
+    _, images = make_inputs()
+    images[name] = unaligned(images[name])
+    with pytest.raises(ValueError, match=f"{name}: {ALIGNED_MESSAGE}"):
+        make_run(make_config("mad"), [images])
+
+
+def test_unaligned_cube():
+    cube, images = make_inputs()
+    with pytest.raises(ValueError, match=f"cube: {ALIGNED_MESSAGE}"):
+        run_plane(make_run(make_config("mad"), [images]), unaligned(cube))
+
+
+def test_unaligned_cube_in_a_lot():
+    cube, groups, planes = make_lot()
+    with pytest.raises(ValueError, match=f"cube: {ALIGNED_MESSAGE}"):
+        run_lot(make_config("mad"), unaligned(cube), groups, planes, None, None, None)
+
+
+@pytest.mark.parametrize("name", ["spvar_sum", "spvar_counts", "pb_var_counts"])
+def test_unaligned_accumulator(name):
+    cube, groups, planes = make_lot()
+    accumulators, pb_ivar, maxima = make_accumulators()
+    accumulators[0][name] = unaligned(accumulators[0][name])
+    with pytest.raises(ValueError, match=f"{name}: {ALIGNED_MESSAGE}"):
+        run_lot(make_config("mad"), cube, groups, planes, accumulators, pb_ivar, maxima)
+
+
+def test_unaligned_weights():
+    with pytest.raises(ValueError, match=f"weights: {ALIGNED_MESSAGE}"):
+        run_with(weights=unaligned(np.ones(NFREQ, np.float32)))
+

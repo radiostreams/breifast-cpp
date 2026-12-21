@@ -78,15 +78,23 @@ void gather_planes(const char *src, std::ptrdiff_t nb, std::ptrdiff_t sb, std::p
 {
   constexpr std::ptrdiff_t B = 64;
   for (std::ptrdiff_t b = 0; b < nb; ++b)
+  {
     for (std::ptrdiff_t y0 = 0; y0 < ny; y0 += B)
+    {
       for (std::ptrdiff_t x0 = 0; x0 < nx; x0 += B)
+      {
         for (std::ptrdiff_t y = y0; y < std::min(y0 + B, ny); ++y)
         {
           const char *row = src + b * sb + y * sy;
           T *out = dst + (static_cast<size_t>(b) * ny + y) * nx;
           for (std::ptrdiff_t x = x0; x < std::min(x0 + B, nx); ++x)
+          {
             out[x] = *reinterpret_cast<const T *>(row + x * sx);
+          }
         }
+      }
+    }
+  }
 }
 
 /**
@@ -107,14 +115,22 @@ void scatter_planes(const T *src, std::ptrdiff_t nb, char *dst, std::ptrdiff_t s
 {
   constexpr std::ptrdiff_t B = 64;
   for (std::ptrdiff_t b = 0; b < nb; ++b)
+  {
     for (std::ptrdiff_t y0 = 0; y0 < ny; y0 += B)
+    {
       for (std::ptrdiff_t x0 = 0; x0 < nx; x0 += B)
+      {
         for (std::ptrdiff_t y = y0; y < std::min(y0 + B, ny); ++y)
         {
           char *row = dst + b * sb + y * sy;
           const T *in = src + (static_cast<size_t>(b) * ny + y) * nx;
           for (std::ptrdiff_t x = x0; x < std::min(x0 + B, nx); ++x)
+          {
             *reinterpret_cast<T *>(row + x * sx) = in[x];
+          }
         }
+      }
+    }
+  }
 }
 } // namespace breifast

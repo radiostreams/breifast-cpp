@@ -55,6 +55,21 @@ void check_shape(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char 
 }
 
 /**
+ * \brief Checks that the data of `a` is aligned to its dtype: the kernels read and write it through typed pointers,
+ *        and aligning it is the caller's job (np.require(a, requirements="A")).
+ *
+ * \param a     the array to check
+ * \param name  the argument's name, for the error message
+ */
+void check_aligned(const py::array &a, const char *name)
+{
+  if ((a.flags() & py::detail::npy_api::NPY_ARRAY_ALIGNED_) == 0)
+  {
+    throw std::invalid_argument(where(name) + ": the array's data is not aligned to its dtype");
+  }
+}
+
+/**
  * \brief Whether the last two axes of `a` are a C-contiguous (ny, nx) plane.
  *
  * \param a  the array to test
@@ -83,7 +98,7 @@ bool direct_cube(const py::array &cube)
 }
 
 /**
- * \brief Checks that the last two axes of `a` are a C-contiguous (ny, nx) plane.
+ * \brief Checks that the last two axes of `a` are a C-contiguous, aligned (ny, nx) plane.
  *
  * For caller-owned arrays the kernel writes into (the accumulators), which procres allocates in C order.
  *
@@ -95,6 +110,7 @@ bool direct_cube(const py::array &cube)
 void check_planes(const py::array &a, py::ssize_t ny, py::ssize_t nx, const char *name)
 {
   check_shape(a, ny, nx, name);
+  check_aligned(a, name);
   if (!contiguous_planes(a))
   {
     throw std::invalid_argument(where(name) + ": planes must be C-contiguous");
@@ -169,6 +185,7 @@ const T *copy_plane(const py::object &o, HostVector<T> &out, py::ssize_t ny, py:
     throw std::invalid_argument(where(name) + ": expected a 2D array of the right dtype");
   }
   check_shape(a, ny, nx, name);
+  check_aligned(a, name);
   out.resize(static_cast<size_t>(ny * nx));
   gather_planes<T>(static_cast<const char *>(a.data()), 1, 0, a.strides(0), a.strides(1), ny, nx, out.data());
   return out.data();
@@ -196,6 +213,7 @@ BandArray<T> copy_bands(const py::object &o, HostVector<T> &out, py::ssize_t nfr
     throw std::invalid_argument(where(name) + ": expected a (nfreq, ny, nx) array of the right dtype");
   }
   check_shape(a, ny, nx, name);
+  check_aligned(a, name);
   const py::ssize_t nb = a.shape(0) == 1 || a.strides(0) == 0 ? 1 : nfreq;
   out.resize(static_cast<size_t>(nb * ny * nx));
   gather_planes<T>(static_cast<const char *>(a.data()), nb, a.strides(0), a.strides(1), a.strides(2), ny, nx,
@@ -216,6 +234,7 @@ template <typename T> std::vector<T> vec1(const py::object &o, py::ssize_t n, co
   {
     throw std::invalid_argument(where(name) + ": expected a 1D array of length nfreq");
   }
+  check_aligned(a, name);
   std::vector<T> v(static_cast<size_t>(n));
   for (py::ssize_t i = 0; i < n; ++i)
   {
@@ -490,6 +509,7 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
       throw std::invalid_argument(where("counts") + ": expected writeable int64 spvar_counts (ny, nx), pb_var_counts (nfreq)");
     }
     check_planes(cnt, ny, nx, "spvar_counts");
+    check_aligned(pbc, "pb_var_counts");
     SpectronPlaneInputs::Accumulators &sums = in.accumulate.emplace();
     SpectronPlaneInputs::Accumulators &caller_sums = group.caller_sums.emplace();
 
@@ -712,6 +732,7 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
     throw std::invalid_argument(where("cube") + ": expected a writeable float32 (stokes, nfreq, ny, nx) array");
   }
   check_shape(cube, ny, nx, "cube");
+  check_aligned(cube, "cube");
   const auto in_cube = [&](const std::int32_t index) { return index >= 0 && index < cube.shape(0); };
   if (!in_cube(stokes_index) || (!u_index.is_none() && !in_cube(u_index.cast<std::int32_t>())))
   {
@@ -812,6 +833,7 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
                                 ": expected a writeable float32 (polarization, nfreq, time, ny, nx) array");
   }
   check_shape(cube, ny, nx, "cube");
+  check_aligned(cube, "cube");
   const bool copy_cube = !direct_cube(cube);
   if (slice_threshold.size() != run.groups.size())
   {
