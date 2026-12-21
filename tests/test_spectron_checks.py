@@ -108,3 +108,21 @@ def test_dipole_sources_of_different_lengths(field):
     with pytest.raises(ValueError,
                        match="dipole_source_x, dipole_source_y and dipole_source_flux must have the same length"):
         run_with(cfg)
+
+
+GPU = pytest.param(True, marks=pytest.mark.skipif(not getattr(breifast_helpers, "has_gpu", False),
+                                                  reason="GPU build required"))
+
+
+@pytest.mark.parametrize("use_gpu", [False, GPU])
+@pytest.mark.parametrize("halfsize, n_values", [(3, 0), (3, 48), (3, 50), (2 ** 31 - 1, 9)])
+def test_fixed_kernel_of_the_wrong_size(halfsize, n_values, use_gpu):
+    """A fixed beam kernel must hold (2 * fixed_halfsize + 1)^2 values, checked when the run is built on either
+    backend. The largest half size overflows 2 * fixed_halfsize + 1 in 32 bits."""
+    cfg = make_config("mad")
+    cfg.fixed_beam = True
+    cfg.fixed_halfsize = halfsize
+    cfg.fixed_kernel = [1.0] * n_values
+    _, images = make_inputs()
+    with pytest.raises(ValueError, match=r"fixed_kernel must hold \(2 \* fixed_halfsize \+ 1\)\^2 values"):
+        make_run(cfg, [images], use_gpu=use_gpu)
