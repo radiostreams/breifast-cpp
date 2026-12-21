@@ -348,7 +348,7 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
     if (value != 0.F)
     {
       moments.sum += value;
-      moments.sum_squares += value * value;
+      moments.sum_squares += static_cast<double>(value) * value;
       ++moments.count;
     }
   }
@@ -395,7 +395,7 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
 
     const auto mean = sum / static_cast<float>(count);
     const auto mean_square = sum_square / static_cast<float>(count);
-    const auto var = mean_square - mean * mean;
+    const auto var = fmax(mean_square - mean * mean, 0.0);
     out_std[i_stamp] = sqrtf(static_cast<float>(var));
   }
 }
