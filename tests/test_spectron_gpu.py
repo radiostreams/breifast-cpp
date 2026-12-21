@@ -19,7 +19,8 @@ N_TIMES, N_SLOTS = 3, 2
 RTOL = 1e-4
 ATOL_FRACTION = 1e-4   # of the largest |value| of each array
 
-CASES = ["base", "polarized", "band_noise_models", "fixed_beam", "no_accumulators", "skip_detection", "no_mean"]
+CASES = ["base", "polarized", "band_noise_models", "fixed_beam", "no_accumulators", "skip_detection", "no_mean",
+         "broadcast_flux_cutoff", "broadcast_snr_cutoff"]
 
 
 def make_case(case, estimator):
@@ -50,6 +51,13 @@ def make_case(case, estimator):
         d["nm_noise_band"] = None
         if case == "band_noise_models":
             d["nm_noise_band"] = np.abs(rng.normal(0, 1e-7, (NFREQ, NY, NX))).astype(np.float32)
+        # one cutoff map per band and the other shared by every band: the two maps have different band strides
+        if case == "broadcast_flux_cutoff":
+            d["snr_cutoff"] = np.stack([np.full((NY, NX), 0.5 + c, np.float32) for c in range(NFREQ)])
+            d["flux_cutoff"] = np.broadcast_to(d["flux_cutoff"][:1], d["flux_cutoff"].shape)
+        if case == "broadcast_snr_cutoff":
+            d["snr_cutoff"] = np.broadcast_to(np.full((1, NY, NX), 1.0, np.float32), (NFREQ, NY, NX))
+            d["flux_cutoff"] = np.stack([np.full((NY, NX), 1e-6 * (1 + c), np.float32) for c in range(NFREQ)])
         d["pb_ivar"] = np.zeros((NFREQ, NY, NX))
         if case != "no_accumulators":
             d["accumulators"] = {name: np.zeros((NY, NX)) for name in ("spvar_sum", "spskew_sum", "spkurt_sum",

@@ -381,12 +381,6 @@ common::SnrFilterSummary gpu_spectron_snr_stage(GpuSpectronSlot &slot, const Gpu
 
   const float *snr_cutoff = group.snr_cutoff.plane(0);
   const float *flux_cutoff = group.flux_cutoff.plane(0);
-  // gpu_snr_and_filters takes one stride for both maps
-  BREIFAST_CHECK(snr_cutoff == nullptr || flux_cutoff == nullptr ||
-                     group.snr_cutoff.band_stride == group.flux_cutoff.band_stride,
-                 "the SNR and flux cutoff maps are both per band or both shared");
-  const std::size_t cutoff_stride =
-      snr_cutoff != nullptr ? group.snr_cutoff.band_stride : group.flux_cutoff.band_stride;
   common::SnrFilterParams params;
   params.inv_band_size = 1.F / static_cast<float>(slice.stop - slice.start);
   params.band_start = slice.start;
@@ -397,11 +391,12 @@ common::SnrFilterSummary gpu_spectron_snr_stage(GpuSpectronSlot &slot, const Gpu
   params.threshold = threshold;
   // a single-band slice reads its channel: the mean of one channel is that channel
   const bool *usable = slice.stop - slice.start == 1 ? nullptr : slot.usable.data();
-  gpu_snr_and_filters(workspace.plane.data(), workspace.noise_map.data(), snr_cutoff, flux_cutoff, cutoff_stride,
-                      usable, result.median_noise.data(), n_pixels, params, workspace.snr.data(),
-                      slot.accept_mask.data(), workspace.mask.data(), result.histogram0.data(),
-                      result.histogram1.data(), result.histogram2.data(), result.min_sigma.data(),
-                      result.max_sigma.data(), workspace.labels.data(), Stream::local_stream());
+  gpu_snr_and_filters(workspace.plane.data(), workspace.noise_map.data(), snr_cutoff, flux_cutoff,
+                      group.snr_cutoff.band_stride, group.flux_cutoff.band_stride, usable, result.median_noise.data(),
+                      n_pixels, params, workspace.snr.data(), slot.accept_mask.data(), workspace.mask.data(),
+                      result.histogram0.data(), result.histogram1.data(), result.histogram2.data(),
+                      result.min_sigma.data(), result.max_sigma.data(), workspace.labels.data(),
+                      Stream::local_stream());
 
   // min_sigma, max_sigma, global_mad, rms_floor, median_noise
   const std::array<const DeviceVector<float> *, 5> device_values{

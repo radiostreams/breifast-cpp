@@ -756,10 +756,10 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     DeviceVector<float> device_max(1);
     DeviceVector<breifast::gpu::IslandLabel> device_labels(n_pixels);
     breifast::gpu::gpu_snr_and_filters(device_plane, device_noise, cutoffs ? device_snr_cutoff.data() : nullptr,
-                                       cutoffs ? device_flux_cutoff.data() : nullptr, cutoff_stride, device_usable,
-                                       device_median_noise, n_pixels, params, device_snr, device_accept, device_mask,
-                                       device_histograms[0], device_histograms[1], device_histograms[2], device_min,
-                                       device_max, device_labels, stream);
+                                       cutoffs ? device_flux_cutoff.data() : nullptr, cutoff_stride, cutoff_stride,
+                                       device_usable, device_median_noise, n_pixels, params, device_snr,
+                                       device_accept, device_mask, device_histograms[0], device_histograms[1],
+                                       device_histograms[2], device_min, device_max, device_labels, stream);
     const auto snr = download(device_snr, stream);
     const auto mask = download(device_mask.data(), n_pixels, stream);
     const auto min_sigma = download(device_min, stream);
