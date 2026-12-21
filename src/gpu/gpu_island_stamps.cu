@@ -394,10 +394,11 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
       return;
     }
 
-    const auto mean = sum / static_cast<float>(count);
-    const auto mean_square = sum_square / static_cast<float>(count);
-    const auto var = fmax(mean_square - mean * mean, 0.0);
-    out_std[i_stamp] = sqrtf(static_cast<float>(var));
+    const double mean = sum / static_cast<double>(count);
+    const double mean_square = sum_square / static_cast<double>(count);
+    const double var = mean_square - mean * mean;
+    // a NaN pixel keeps the NaN, a rounding below zero gives zero
+    out_std[i_stamp] = sqrtf(static_cast<float>(var < 0.0 ? 0.0 : var));
   }
 }
 

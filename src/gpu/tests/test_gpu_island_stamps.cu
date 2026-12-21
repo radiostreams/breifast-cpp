@@ -731,6 +731,13 @@ TEST_CASE("gpu_donut_std of large, nearly constant pixels", "[gpu][island_stamps
   CHECK(out <= 1e-6F * 1000.1F);
 }
 
+TEST_CASE("gpu_donut_std is NaN when a pixel is NaN, as xt::stddev", "[gpu][island_stamps]")
+{
+  std::vector<float> stamp = lcg_stamp(7U, 2);
+  stamp[3] = std::numeric_limits<float>::quiet_NaN();
+  CHECK(std::isnan(run_donut_std(stamp)));
+}
+
 TEST_CASE("gpu_stamp_beam_chi2 matches numpy on a seeded 5x5 stamp against a Gaussian kernel",
           "[gpu][island_stamps]")
 {
