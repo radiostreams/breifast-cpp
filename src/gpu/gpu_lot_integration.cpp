@@ -141,7 +141,7 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(GpuSpectronRun &gpu_run, c
 
   // One task per slot, each taking the next plane until none is left. A plane that throws leaves its result empty and
   // its exception in `errors`, as run_spectron_lot; its slot's stream is waited for, since the plane may have left
-  // copies into host memory it owned.
+  // copies from or into the slot's page-locked buffers in flight.
   std::mutex accumulate_lock;
   std::atomic<std::size_t> next{0};
   tbb::task_group tasks;

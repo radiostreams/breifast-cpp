@@ -1601,7 +1601,9 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   CHECK(slot.result.rms_floor.size() == 1);
   CHECK(slot.result.global_mad.size() == 1);
   CHECK(slot.cube.size() >= 3 * n_pixels);
+  CHECK(slot.staging.size() == 3 * n_pixels);
   CHECK(slot.cube_u.empty());
+  CHECK(slot.staging_u.empty());
   CHECK(slot.usable.size() >= 3);
   CHECK(slot.inv_var.size() >= n_pixels);
   CHECK(slot.band_squares.empty());
@@ -1611,6 +1613,7 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   // a P plane that keeps its moments
   slot.ensure(config, true, false);
   CHECK(slot.cube_u.size() >= 3 * n_pixels);
+  CHECK(slot.staging_u.size() == 3 * n_pixels);
   CHECK(slot.sum4.size() >= n_pixels);
   CHECK(slot.band_squares.size() >= 3 * n_pixels);
 

@@ -8,6 +8,7 @@
 
 #include "gpu_kernels.hpp"
 #include "gpu_runtime.hpp"
+#include "host_memory_pool.hpp"
 
 namespace breifast
 {
@@ -283,6 +284,8 @@ struct GpuSpectronSlot
   // the plane
   DeviceVector<float> cube;           ///< [nfreq, n_pixels]; P after stage 1
   DeviceVector<float> cube_u;         ///< [nfreq, n_pixels], for P
+  std::vector<float, HostAllocator<float>> staging;   ///< [nfreq, n_pixels] page-locked copy of the cube, both ways
+  std::vector<float, HostAllocator<float>> staging_u; ///< [nfreq, n_pixels] page-locked copy of the U cube, for P
   DeviceVector<float> weights;        ///< [nfreq]
   DeviceVector<int> any_finite_flags; ///< [nfreq] nonzero for a channel with a finite pixel
   DeviceVector<bool> usable;          ///< [nfreq]

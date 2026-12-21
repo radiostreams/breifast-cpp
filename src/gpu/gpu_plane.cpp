@@ -183,9 +183,11 @@ void GpuSpectronSlot::ensure(const SpectronConfig &config, const bool polarized,
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
   const auto n_channels = static_cast<std::size_t>(config.nfreq);
   cube.ensure(n_channels * n_pixels);
+  staging.resize(n_channels * n_pixels);
   if (polarized)
   {
     cube_u.ensure(n_channels * n_pixels);
+    staging_u.resize(n_channels * n_pixels);
   }
   weights.ensure(n_channels);
   any_finite_flags.ensure(n_channels);
@@ -978,23 +980,22 @@ void gpu_spectron_variance(GpuSpectronSlot &slot, GpuSpectronGroup &group, const
 }
 
 /**
- * \brief Copies channels of the plane's device cube back into its host cube, through its page-locked copy.
+ * \brief Copies channels of the plane's device cube back into its host cube, through the slot's page-locked copy.
  *
- * \param slot      the plane's buffers, with the cube
- * \param staging   [nfreq, n_pixels] the plane's page-locked copy, free to overwrite
+ * \param slot      [in,out] the plane's buffers, with the cube; its staging copy is overwritten
  * \param in        [in,out] the plane's host inputs, whose cube is written
  * \param config    the run's settings
  * \param channels  [nfreq] the channels to copy
  */
-void download_cube(const GpuSpectronSlot &slot, HostVector<float> &staging, SpectronPlaneInputs &in,
-                   const SpectronConfig &config, const std::vector<bool> &channels)
+void download_cube(GpuSpectronSlot &slot, SpectronPlaneInputs &in, const SpectronConfig &config,
+                   const std::vector<bool> &channels)
 {
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
   for (std::size_t b = 0; b < channels.size(); ++b)
   {
     if (channels[b])
     {
-      CHECK_GPU(cudaMemcpyAsync(staging.data() + b * n_pixels, slot.cube.data() + b * n_pixels,
+      CHECK_GPU(cudaMemcpyAsync(slot.staging.data() + b * n_pixels, slot.cube.data() + b * n_pixels,
                                 n_pixels * sizeof(float), cudaMemcpyDeviceToHost, Stream::local_stream()));
     }
   }
@@ -1003,7 +1004,7 @@ void download_cube(const GpuSpectronSlot &slot, HostVector<float> &staging, Spec
   {
     if (channels[b])
     {
-      std::copy_n(staging.data() + b * n_pixels, n_pixels, in.cube + b * in.cube_band_stride);
+      std::copy_n(slot.staging.data() + b * n_pixels, n_pixels, in.cube + b * in.cube_band_stride);
     }
   }
 }
@@ -1033,24 +1034,20 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   const bool polarized = in.cube_u != nullptr;
 
   slot.ensure(config, polarized, in.accumulate.has_value());
-  // the cube goes up through page-locked copies, which the GPU reads at full speed; the pool reuses them by size, so a
-  // run page-locks one per plane in flight, once
-  HostVector<float> staging(n_channels * n_pixels);
+  // the cube goes up through the slot's page-locked copy, which the GPU reads at full speed
   for (std::size_t b = 0; b < n_channels; ++b)
   {
-    std::copy_n(in.cube + b * in.cube_band_stride, n_pixels, staging.data() + b * n_pixels);
+    std::copy_n(in.cube + b * in.cube_band_stride, n_pixels, slot.staging.data() + b * n_pixels);
   }
-  CHECK_GPU(cudaMemcpyAsync(slot.cube.data(), staging.data(), n_channels * n_pixels * sizeof(float),
+  CHECK_GPU(cudaMemcpyAsync(slot.cube.data(), slot.staging.data(), n_channels * n_pixels * sizeof(float),
                             cudaMemcpyHostToDevice, Stream::local_stream()));
-  HostVector<float> staging_u;
   if (polarized)
   {
-    staging_u.resize(n_channels * n_pixels);
     for (std::size_t b = 0; b < n_channels; ++b)
     {
-      std::copy_n(in.cube_u + b * in.cube_u_band_stride, n_pixels, staging_u.data() + b * n_pixels);
+      std::copy_n(in.cube_u + b * in.cube_u_band_stride, n_pixels, slot.staging_u.data() + b * n_pixels);
     }
-    CHECK_GPU(cudaMemcpyAsync(slot.cube_u.data(), staging_u.data(), n_channels * n_pixels * sizeof(float),
+    CHECK_GPU(cudaMemcpyAsync(slot.cube_u.data(), slot.staging_u.data(), n_channels * n_pixels * sizeof(float),
                               cudaMemcpyHostToDevice, Stream::local_stream()));
   }
   slot.weights.assign(in.weights.data(), n_channels);
@@ -1073,7 +1070,7 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   {
     if (polarized)
     {
-      download_cube(slot, staging, in, config, std::vector<bool>(n_channels, true));
+      download_cube(slot, in, config, std::vector<bool>(n_channels, true));
     }
     out.returned_early = true;
     return;
@@ -1101,6 +1098,6 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
     gpu_spectron_variance(slot, group, config, in, usable, state, accumulate_lock, out);
   }
 
-  download_cube(slot, staging, in, config, polarized ? std::vector<bool>(n_channels, true) : state.modified_channels);
+  download_cube(slot, in, config, polarized ? std::vector<bool>(n_channels, true) : state.modified_channels);
 }
 } // namespace breifast::gpu
