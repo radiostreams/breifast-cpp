@@ -103,9 +103,10 @@ struct GpuBandWorkspace
   /**
    * \brief Grows the per-pixel buffers for a plane like `input`; the contents are unspecified after growing.
    *
-   * \param input  the plane whose size the buffers must fit
+   * \param input          the plane whose size the buffers must fit
+   * \param rms_estimator  grow the RMS map and its scratch too
    */
-  void ensure(const GpuPlaneInput &input);
+  void ensure(const GpuPlaneInput &input, bool rms_estimator);
 
   DeviceVector<float> plane;
   DeviceVector<float> noise_map;

@@ -1609,6 +1609,7 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   CHECK(slot.band_squares.empty());
   CHECK(slot.accept_mask.size() >= n_pixels);
   CHECK(slot.workspace.labels.size() >= n_pixels);
+  CHECK(slot.workspace.rms_map.size() >= n_pixels); // the default estimator is RMS
 
   // a P plane that keeps its moments
   slot.ensure(config, true, false);
@@ -1620,4 +1621,12 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   slot.islands.ensure(5);
   CHECK(slot.islands.kept.size() >= 5);
   CHECK(slot.islands.separation.size() >= 5);
+
+  // the MAD estimator has no RMS map
+  config.noise_estimator = breifast::SpectronConfig::NoiseEstimator::mad;
+  breifast::gpu::GpuSpectronSlot mad_slot;
+  mad_slot.ensure(config, false, true);
+  CHECK(mad_slot.workspace.rms_map.empty());
+  CHECK(mad_slot.workspace.rms_scratch.empty());
+  CHECK(mad_slot.workspace.noise_map.size() >= n_pixels);
 }

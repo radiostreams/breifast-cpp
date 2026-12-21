@@ -43,15 +43,18 @@ template <typename T> void copy_scalar(const DeviceVector<T> &device, T &host, c
 }
 } // namespace
 
-void GpuBandWorkspace::ensure(const GpuPlaneInput &input)
+void GpuBandWorkspace::ensure(const GpuPlaneInput &input, const bool rms_estimator)
 {
   const std::size_t n_pixels = input.n_pixels();
   plane.ensure(n_pixels);
   noise_map.ensure(n_pixels);
   snr.ensure(n_pixels);
   mask.ensure(n_pixels);
-  rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
-  rms_map.ensure(n_pixels);
+  if (rms_estimator)
+  {
+    rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
+    rms_map.ensure(n_pixels);
+  }
 
   labels.ensure(n_pixels);
   label_scratch.ensure(n_pixels);
