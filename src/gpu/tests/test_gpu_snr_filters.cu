@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gpu_kernels.hpp"
@@ -259,7 +260,7 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
     const float snr = valid ? plane_val / noise : 0.F;
 
     bool mask = accepted[i_pixel] == '1';
-    mask &= valid;
+    mask &= valid && std::isfinite(snr);
     const bool mask0 = mask;
 
     float snr_cutoff_threshold = 0.F;
@@ -321,9 +322,23 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
   return out;
 }
 
-void check_snr_and_filters_matches_host(size_t n)
+/**
+ * \brief Runs gpu_snr_and_filters on an n-pixel ramp with every stage enabled and compares it with
+ * host_snr_and_filters.
+ *
+ * Every pixel is accepted and its noise is at most 1.04, under the rejection threshold 1.2.
+ *
+ * \param n                number of pixels
+ * \param plane_overrides  (pixel, value) pairs written over the ramp of the plane
+ * \return what the GPU gave
+ */
+Outputs check_snr_and_filters_matches_host(size_t n, const std::vector<std::pair<size_t, float>> &plane_overrides = {})
 {
-  const std::vector<float> plane_values = make_pattern(n, 0.5F, 7, 50);
+  std::vector<float> plane_values = make_pattern(n, 0.5F, 7, 50);
+  for (const auto &[i_pixel, value] : plane_overrides)
+  {
+    plane_values[i_pixel] = value;
+  }
   std::vector<float> noise_values(n);
   for (size_t i_pixel = 0; i_pixel < n; ++i_pixel)
   {
@@ -359,6 +374,7 @@ void check_snr_and_filters_matches_host(size_t n)
   CHECK_THAT(out.histograms, RangeEquals(expected.histograms));
   CHECK(out.min_sigma == expected.min_sigma);
   CHECK(out.max_sigma == expected.max_sigma);
+  return out;
 }
 } // namespace
 
@@ -454,6 +470,60 @@ TEST_CASE("gpu_snr_and_filters returns the empty summary and zero histograms whe
   {
     CHECK_THAT(histogram, Equals(std::vector<unsigned long long>(2 * max_sigma_bin, 0)));
   }
+}
+
+TEST_CASE("gpu_snr_and_filters leaves an infinite SNR out of the mask, the histograms and the sigma range",
+          "[gpu][snr_and_filters]")
+{
+  // 37 pixels is not a multiple of 4, so every pixel takes the scalar loop. Pixel 30 (SNR 4.04) and pixel 35 (SNR
+  // 2.44) pass every stage and are the only pixels of bins 9 and 7. An infinite plane value under their valid noise
+  // gives an infinite SNR, which passes every comparison of the cascade.
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  std::vector<float> with_inf = plane;
+  with_inf[30] = inf;
+  with_inf[35] = -inf;
+
+  const auto reference = run_gpu_snr_and_filters(plane, noise_map, snr_cutoff, flux_cutoff, default_params(), accept);
+  const auto out = run_gpu_snr_and_filters(with_inf, noise_map, snr_cutoff, flux_cutoff, default_params(), accept);
+
+  REQUIRE(reference.mask[30] == '1');
+  REQUIRE(reference.mask[35] == '1');
+  CHECK(out.snr[30] == inf);
+  CHECK(out.snr[35] == -inf);
+  CHECK(out.mask[30] == '0');
+  CHECK(out.mask[35] == '0');
+  for (size_t i_histogram = 0; i_histogram < 3; ++i_histogram)
+  {
+    std::vector<unsigned long long> expected = reference.histograms[i_histogram];
+    REQUIRE(expected[9] == 1);
+    REQUIRE(expected[7] == 1);
+    expected[9] = 0;
+    expected[7] = 0;
+    CHECK_THAT(out.histograms[i_histogram], Equals(expected));
+  }
+  CHECK(out.min_sigma == reference.min_sigma);
+  CHECK(out.max_sigma < 2.44F);
+  CHECK(std::isfinite(out.max_sigma));
+}
+
+TEST_CASE("gpu_snr_and_filters leaves infinite SNRs out of the mask and the sigma range in the float4 loop",
+          "[gpu][snr_and_filters]")
+{
+  // 512 pixels with the cutoff maps 512 apart: every pixel takes the float4 loop. The four pixels sit in the four
+  // lanes of their float4. An infinite SNR passes every comparison of the cascade: only the finiteness check keeps
+  // it out.
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  const std::vector<std::pair<size_t, float>> infinite_pixels = {{100, inf}, {201, -inf}, {302, inf}, {403, -inf}};
+
+  const auto out = check_snr_and_filters_matches_host(512, infinite_pixels);
+
+  for (const auto &[i_pixel, value] : infinite_pixels)
+  {
+    CHECK(out.snr[i_pixel] == value);
+    CHECK(out.mask[i_pixel] == '0');
+  }
+  CHECK(std::isfinite(out.min_sigma));
+  CHECK(std::isfinite(out.max_sigma));
 }
 
 TEST_CASE("gpu_snr_and_filters covers the partial last block of a 1000-pixel plane", "[gpu][snr_and_filters]")

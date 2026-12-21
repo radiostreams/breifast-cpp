@@ -98,7 +98,7 @@ __global__ void __launch_bounds__(block_size, 4)
     const bool valid = noise != 0.F && isfinite(noise);
     snr = valid ? plane_val / noise : 0.F;
 
-    const bool mask0 = mask_in && valid;
+    const bool mask0 = mask_in && valid && isfinite(snr);
     const bool mask1 = mask0 && (!snr_cutoff_enabled || fabsf(snr) >= snr_threshold);
     const bool mask2 = mask1 && (!flux_cutoff_enabled || fabsf(plane_val) >= flux_threshold);
     const bool mask3 = mask2 && (noise_rejection_disabled || noise <= noise_rejection_threshold);

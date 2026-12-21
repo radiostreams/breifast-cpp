@@ -77,8 +77,11 @@ def make_case(case, estimator):
     return cfg, cube, groups, maxima, planes
 
 
-def run(case, estimator, use_gpu):
+def run(case, estimator, use_gpu, cube_values=()):
+    """`cube_values` are (channel, time, y, x, value) written into slot 0 of the cube."""
     cfg, cube, groups, maxima, planes = make_case(case, estimator)
+    for c, t, y, x, value in cube_values:
+        cube[0, c, t, y, x] = value
     baseline_flux = make_inputs(seed=100)[1]["baseline_flux"]
     spectron_run = breifast_helpers.SpectronRun(cfg, groups, np.ones(NFREQ, np.float32), baseline_flux,
                                                 use_gpu=use_gpu, **(maxima or {}))
@@ -128,6 +131,26 @@ def test_gpu_lot_matches_cpu(case, estimator):
             assert_close(a["accumulators"], b["accumulators"], f"group {g} accumulators")
     if cpu_maxima is not None:
         assert_close(cpu_maxima, gpu_maxima, "maxima")
+
+
+def test_gpu_lot_with_infinite_pixels_matches_cpu():
+    """An infinite pixel of the cube under a finite noise gives an infinite SNR, which the CPU leaves out of the
+    detections and the sigma range. The MAD noise is a median, so one infinite pixel leaves the noise around it finite;
+    the pixels are more than a boxsize from the sources, with +inf in channel 0 and -inf in channel 1."""
+    infinite_pixels = [(0, 0, 80, 65, np.inf), (1, 2, 12, 10, -np.inf)]
+    cpu_cube, cpu_groups, _, cpu = run("base", "mad", use_gpu=False, cube_values=infinite_pixels)
+    gpu_cube, gpu_groups, _, gpu = run("base", "mad", use_gpu=True, cube_values=infinite_pixels)
+
+    for i, (a, b) in enumerate(zip(cpu, gpu)):
+        assert "error" not in a, a.get("error")
+        assert "error" not in b, b.get("error")
+        assert a["maxsig"] is None or np.isfinite(a["maxsig"]), f"plane {i}"
+        assert a["minsig"] is None or np.isfinite(a["minsig"]), f"plane {i}"
+        assert_close(a, b, f"plane {i}")
+    assert_close(cpu_cube, gpu_cube, "cube")
+    for g, (a, b) in enumerate(zip(cpu_groups, gpu_groups)):
+        assert_close(a["pb_ivar"], b["pb_ivar"], f"group {g} pb_ivar")
+        assert_close(a["accumulators"], b["accumulators"], f"group {g} accumulators")
 
 
 @pytest.mark.skipif(not PATHS, reason=f"no reference planes under {REFERENCE_DIR}")
