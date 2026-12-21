@@ -826,7 +826,8 @@ py::dict process_plane_spectron(const SpectronRun &run, py::array cube, std::siz
  * \param planes           one dict per plane: time_index, stokes_index, u_index (None but for P), nonzero_gate,
  *                         weights, bmaj, bmin, bpa (None without a per-plane beam), group
  * \param slice_threshold  one list per group of the run, with one detection threshold per band slice
- * \param num_threads      total number of threads; `<= 0` uses every core
+ * \param num_threads      threads of the CPU planes and of the cube copies; `<= 0` uses every core. The planes of a
+ *                         GPU run run on its GPU slots, as many as the GPU memory allows, up to 16
  * \return one dict per plane, as process_plane_spectron returns, or {"error": message} for a plane that failed
  */
 py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::list &planes,
