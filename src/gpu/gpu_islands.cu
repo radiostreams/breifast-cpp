@@ -363,10 +363,18 @@ __global__ void label_stats_finalize_kernel(const IslandLabel n_labels, const st
   }
 
   const unsigned long long key = value_keys[label];
+  out_local_noise[label] = local_noise_max[label];
+  if (key == 0)
+  {
+    // every pixel of the island is NaN: the CPU's defaults
+    value[label] = -FLT_MAX;
+    peak_y[label] = 0;
+    peak_x[label] = 0;
+    return;
+  }
   const unsigned int abs_bits = static_cast<unsigned int>(key >> 32);
   const unsigned int index = 0xFFFFFFFFU - static_cast<unsigned int>(key & 0xFFFFFFFFULL);
   value[label] = __uint_as_float(abs_bits);
-  out_local_noise[label] = local_noise_max[label];
   const auto width = static_cast<unsigned int>(n_x);
   peak_y[label] = static_cast<std::int64_t>(index / width);
   peak_x[label] = static_cast<std::int64_t>(index % width);

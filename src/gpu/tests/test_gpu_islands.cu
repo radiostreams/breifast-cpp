@@ -337,6 +337,29 @@ TEST_CASE("gpu_label_stats leaves a label without pixels at its defaults", "[gpu
   CHECK_THAT(actual.local_noise, Equals(expected.local_noise));
 }
 
+TEST_CASE("gpu_label_stats gives an island of NaN pixels the CPU's defaults", "[gpu][label_stats]")
+{
+  // island 1 is all NaN, island 2 is not
+  constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<IslandLabel> labels = {0, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2, 2};
+  const std::vector<float> image = {1.F, nan, nan, 4.F, 5.F, nan, 7.F, -8.F, 9.F, 10.F, 11.F, -2.F};
+  const std::vector<float> local_noise = {1.F, 2.F, 3.F, 4.F, 5.F, 6.F, 7.F, 8.F, 9.F, 10.F, 11.F, 12.F};
+
+  const auto actual = run_stats(labels, image, local_noise, 4, 2);
+  const auto expected = host_reference(labels, image, local_noise, 4, 2);
+
+  CHECK(actual.island_size[0] == 3U);
+  CHECK(actual.value[0] == -std::numeric_limits<float>::max());
+  CHECK(actual.local_noise[0] == 6.F);
+  CHECK(actual.peak_y[0] == 0);
+  CHECK(actual.peak_x[0] == 0);
+  CHECK_THAT(actual.value, Equals(expected.value));
+  CHECK_THAT(actual.local_noise, Equals(expected.local_noise));
+  CHECK_THAT(actual.peak_y, Equals(expected.peak_y));
+  CHECK_THAT(actual.peak_x, Equals(expected.peak_x));
+  CHECK_THAT(actual.island_size, Equals(expected.island_size));
+}
+
 TEST_CASE("gpu_label_stats matches a host reference across many blocks", "[gpu][label_stats]")
 {
   constexpr size_t n_x = 1025;
