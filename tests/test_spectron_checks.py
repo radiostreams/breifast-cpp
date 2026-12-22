@@ -189,6 +189,13 @@ def test_u_slot_is_the_plane_slot():
         run_with(stokes_index=0, u_index=0)
 
 
+def test_unknown_plane_key_in_a_lot():
+    cube, groups, planes = make_lot()
+    planes[1]["bmja"] = planes[1].pop("bmaj")
+    with pytest.raises(ValueError, match="planes: unknown key bmja"):
+        run_lot(make_config("mad"), cube, groups, planes, None, None, None)
+
+
 def test_two_planes_on_the_same_slot_in_a_lot():
     """Two planes writing into the same (stokes_index, time_index) slot would race."""
     cube, groups, planes = make_lot()

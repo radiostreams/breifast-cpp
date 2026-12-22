@@ -849,6 +849,8 @@ py::list process_lot_spectron(const SpectronRun &run, py::array cube, const py::
   for (const auto &item : planes)
   {
     const py::dict d = py::reinterpret_borrow<py::dict>(item);
+    check_keys(d, {"time_index", "stokes_index", "u_index", "nonzero_gate", "weights", "bmaj", "bmin", "bpa", "group"},
+               "planes");
     SpectronLotPlane plane;
     const auto time_index = d["time_index"].cast<std::int32_t>();
     char *slot = slot_of(d["stokes_index"].cast<std::int32_t>(), time_index);
