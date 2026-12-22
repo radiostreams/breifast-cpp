@@ -25,14 +25,7 @@
 #include <string>
 #include <vector>
 
-#include <xtensor/containers/xarray.hpp>
-#include <xtensor/core/xmath.hpp>
-#include <xtensor/core/xshape.hpp>
-#include <xtensor/core/xtensor_forward.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/reducers/xreducer.hpp>
-#include <xtensor/views/xslice.hpp>
-#include <xtensor/views/xview.hpp>
+#include <xtensor/containers/xtensor.hpp>
 
 #include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"

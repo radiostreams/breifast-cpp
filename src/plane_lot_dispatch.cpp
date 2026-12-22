@@ -6,16 +6,6 @@
 #include <string>
 #include <type_traits>
 
-#include <oneapi/tbb/concurrent_unordered_map.h>
-#include <oneapi/tbb/enumerable_thread_specific.h>
-#include <oneapi/tbb/mutex.h>
-
-#include <xsimd/xsimd.hpp>
-#include <xtensor/core/xnoalias.hpp>
-#include <xtensor/core/xtensor_forward.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/reducers/xreducer.hpp>
-
 #include "common/check.hpp"
 #include "cpu/island_stamps.hpp"
 #include "cpu/islands.hpp"

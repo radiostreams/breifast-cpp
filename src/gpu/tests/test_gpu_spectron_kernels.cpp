@@ -16,6 +16,8 @@
 #include <vector>
 
 #include <xtensor/containers/xadapt.hpp>
+#include <xtensor/core/xmath.hpp>
+#include <xtensor/generators/xbuilder.hpp>
 
 #include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"

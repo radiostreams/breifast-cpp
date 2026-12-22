@@ -12,10 +12,6 @@
 #include <array>
 #include <cmath>
 #include <numeric>
-#include <xtensor/containers/xadapt.hpp>
-#include <xtensor/core/xmath.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/views/xindex_view.hpp>
 
 #include "common/check.hpp"
 #include "islands.hpp"
