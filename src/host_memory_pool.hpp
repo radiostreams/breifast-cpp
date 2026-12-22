@@ -50,6 +50,9 @@ public:
   /**
    * \brief Sets the function that allocates the blocks the pool does not have yet, and the one that frees them.
    *
+   * Call it before the pool's first take(): memory from the old allocate function would be freed with the new free
+   * function.
+   *
    * \param allocate_block  the new allocation function
    * \param free_block      the function that frees what `allocate_block` returns
    */
