@@ -510,7 +510,7 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
 }
 
 /**
- * \brief Checks that `slice_threshold` has one threshold per band slice.
+ * \brief Checks that `slice_threshold` has one positive threshold per band slice.
  *
  * \param config           the run's settings
  * \param slice_threshold  the thresholds
@@ -521,6 +521,13 @@ std::vector<double> checked_thresholds(const SpectronConfig &config, std::vector
   if (slice_threshold.size() != config.band_slices.size())
   {
     throw std::invalid_argument(where("slice_threshold") + ": one threshold per band slice");
+  }
+  for (const double threshold : slice_threshold)
+  {
+    if (!(threshold > 0.))
+    {
+      throw std::invalid_argument(where("slice_threshold") + ": every threshold must be positive");
+    }
   }
   return slice_threshold;
 }

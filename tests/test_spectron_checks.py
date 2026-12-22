@@ -10,13 +10,14 @@ breifast_helpers = pytest.importorskip("breifast_helpers")
 
 
 def run_with(cfg=None, group=0, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
-             weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32), use_gpu=False):
+             weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32), use_gpu=False,
+             slice_threshold=None):
     cube, images = make_inputs()
     cfg = cfg if cfg is not None else make_config("mad")
     return breifast_helpers.process_plane_spectron(
         make_run(cfg, [images], chanwidth=chanwidth, use_gpu=use_gpu), cube, group, stokes_index, u_index,
         nonzero_gate, weights, np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32),
-        np.zeros(NFREQ, np.float32), [5.0] * len(SLICES))
+        np.zeros(NFREQ, np.float32), slice_threshold if slice_threshold is not None else [5.0] * len(SLICES))
 
 
 @pytest.mark.parametrize("slice_", [(-1, 1, "S"), (1, 1, "S"), (1, 0, "S"), (0, NFREQ + 1, "S")])
@@ -33,6 +34,12 @@ def test_max_sigma_bin_outside_its_range(max_sigma_bin):
     cfg.max_sigma_bin = max_sigma_bin
     with pytest.raises(ValueError, match="max_sigma_bin must be between 1 and 1536"):
         run_with(cfg)
+
+
+@pytest.mark.parametrize("threshold", [0.0, -1.0, float("nan")])
+def test_slice_threshold_not_positive(threshold):
+    with pytest.raises(ValueError, match="every threshold must be positive"):
+        run_with(slice_threshold=[5.0] * (len(SLICES) - 1) + [threshold])
 
 
 @pytest.mark.parametrize("stokes_index, u_index", [(1, None), (-1, None), (0, 1), (0, -1)])
