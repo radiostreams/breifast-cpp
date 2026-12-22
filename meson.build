@@ -229,6 +229,7 @@ test_breifast_core_sources = cpu_sources + [
   'tests/cpp/group1_pure_functions/test_linear_polarized_intensity.cpp',
   'tests/cpp/group1_pure_functions/test_island_boost.cpp',
   'tests/cpp/group1_pure_functions/test_median.cpp',
+  'tests/cpp/group1_pure_functions/test_numa_parallel.cpp',
   'tests/cpp/group1_pure_functions/test_host_memory.cpp',
   'tests/cpp/group1_pure_functions/test_or_accept_masks.cpp',
   'tests/cpp/group1_pure_functions/test_subtract_into.cpp',
