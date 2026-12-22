@@ -541,6 +541,8 @@ std::vector<double> checked_thresholds(const SpectronConfig &config, std::vector
  *        owns.
  *
  * The arrays the planes add into (pb_ivar, the accumulators and the maxima) are copied too; finish copies them back.
+ * The run keeps only the `groups` list alive: the caller leaves its dicts and their pb_ivar and accumulator arrays in
+ * place until finish.
  *
  * \param config         the run's settings, copied
  * \param groups         one dict per Stokes slot, as make_group takes
@@ -1026,7 +1028,8 @@ void init_spectron_bindings(py::module_ &m)
       .def_readwrite("dipole_source_flux", &SpectronConfig::dipole_source_flux)
       .def_readwrite("dipole_radius", &SpectronConfig::dipole_radius);
 
-  // the run keeps `groups`, `spvar_max` and `spkurt_max` alive: finish copies into their arrays
+  // the run keeps `groups`, `spvar_max` and `spkurt_max` alive: finish copies into their arrays. The arrays in the
+  // groups' dicts must stay in place until finish (make_run).
   py::class_<SpectronRun>(m, "SpectronRun",
                           "One run of the spectron path: its settings and a copy of the arrays the planes read and add "
                           "into")
