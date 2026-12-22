@@ -144,7 +144,7 @@ struct SpectronPlaneInputs
   std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
-  std::vector<float> weights;        ///< nfreq, float32 as procres has them, not negative
+  std::vector<float> weights;        ///< nfreq, float32 as procres has them, non-negative numbers
   std::vector<float> chanwidth;      ///< nfreq
   BandArray<uint8_t> accept_mask;    ///< (nfreq, ny, nx)
   BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
@@ -541,7 +541,7 @@ struct SpectronLotPlane
   std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
-  std::vector<float> weights;        ///< nfreq, not negative
+  std::vector<float> weights;        ///< nfreq, non-negative numbers
   std::vector<float> bmaj;           ///< nfreq, when beam_size and no fixed beam
   std::vector<float> bmin;           ///< nfreq, when beam_size and no fixed beam
   std::vector<float> bpa;            ///< nfreq, when beam_size and no fixed beam

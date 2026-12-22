@@ -206,14 +206,14 @@ template <typename T> std::vector<T> required_vec1(const py::object &o, py::ssiz
 }
 
 /**
- * \brief The plane's nfreq channel weights: required_vec1(), with no negative weight.
+ * \brief The plane's nfreq channel weights: required_vec1(), with no negative or NaN weight.
  */
 std::vector<float> plane_weights(const py::object &o, py::ssize_t nfreq)
 {
   std::vector<float> weights = required_vec1<float>(o, nfreq, "weights");
-  if (std::any_of(weights.begin(), weights.end(), [](const float w) { return w < 0.F; }))
+  if (std::any_of(weights.begin(), weights.end(), [](const float w) { return !(w >= 0.F); }))
   {
-    throw std::invalid_argument(where("weights") + ": the weights must not be negative");
+    throw std::invalid_argument(where("weights") + ": the weights must be non-negative numbers");
   }
   return weights;
 }

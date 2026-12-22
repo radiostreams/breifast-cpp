@@ -261,15 +261,17 @@ def test_known_noise_estimator(estimator):
 
 
 def test_negative_weight():
-    with pytest.raises(ValueError, match="weights: the weights must not be negative"):
+    with pytest.raises(ValueError, match="weights: the weights must be non-negative numbers"):
         run_with(weights=np.array([1.0, -1.0], np.float32))
+    with pytest.raises(ValueError, match="weights: the weights must be non-negative numbers"):
+        run_with(weights=np.array([1.0, np.nan], np.float32))
     run_with(weights=np.array([1.0, 0.5], np.float32))
 
 
 def test_negative_weight_in_a_lot():
     cube, groups, planes = make_lot()
     planes[0]["weights"] = np.array([1.0, -1.0], np.float32)
-    with pytest.raises(ValueError, match="weights: the weights must not be negative"):
+    with pytest.raises(ValueError, match="weights: the weights must be non-negative numbers"):
         run_lot(make_config("mad"), cube, groups, planes, None, None, None)
 
 
