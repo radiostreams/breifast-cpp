@@ -51,6 +51,10 @@ void check_config(const SpectronConfig &config)
   {
     throw std::invalid_argument(prefix + "ny * nx must be between 1 and 2^31 - 1 pixels");
   }
+  if (config.nfreq <= 0)
+  {
+    throw std::invalid_argument(prefix + "nfreq must be positive");
+  }
   if (config.boxsize < 0 || config.inner_boxsize < 0 || config.edge_margin < 0 || config.fixed_halfsize < 0 ||
       config.flood_cell_size < 0 || config.flood_cell_max < 0 || config.flood_cell_hard < 0)
   {

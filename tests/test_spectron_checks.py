@@ -36,6 +36,15 @@ def test_max_sigma_bin_outside_its_range(max_sigma_bin):
         run_with(cfg)
 
 
+@pytest.mark.parametrize("nfreq", [0, -1])
+def test_nfreq_not_positive(nfreq):
+    cfg = make_config("mad")
+    cfg.nfreq = nfreq
+    cfg.set_band_slices([])
+    with pytest.raises(ValueError, match="nfreq must be positive"):
+        run_with(cfg)
+
+
 @pytest.mark.parametrize("threshold", [0.0, -1.0, float("nan")])
 def test_slice_threshold_not_positive(threshold):
     with pytest.raises(ValueError, match="every threshold must be positive"):
