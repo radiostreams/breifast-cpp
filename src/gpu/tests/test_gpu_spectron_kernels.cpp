@@ -254,11 +254,9 @@ TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu
   {
     INFO("band [" << band_start << ", " << band_stop << ")");
     float weights_sum = 0.F;
-    std::int32_t n_used = 0;
     for (std::int32_t c = band_start; c < band_stop; ++c)
     {
       weights_sum += usable[static_cast<std::size_t>(c)] ? weights[static_cast<std::size_t>(c)] : 0.F;
-      n_used += usable[static_cast<std::size_t>(c)];
     }
     const float inv_weights_sum = 1.F / weights_sum;
     std::vector<float> expected(n_pixels);
@@ -268,8 +266,8 @@ TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu
     }
     else
     {
-      breifast::plane_lot::detail::weighted_band_image(cube, stride, weights, {}, 0, n_pixels, band_start, band_stop,
-                                                       inv_weights_sum, 1.F / static_cast<float>(n_used), expected,
+      breifast::plane_lot::detail::weighted_band_image(cube, stride, weights, n_pixels, band_start, band_stop,
+                                                       inv_weights_sum, expected,
                                                        {usable_flags.get(), static_cast<std::size_t>(n_channels)});
     }
     const bool expected_any = !std::ranges::all_of(expected, [](float v) { return v == 0.F; });

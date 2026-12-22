@@ -27,31 +27,26 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
                      std::span<const bool> usable = {});
 
 /**
- * \brief Weighted mean of the band's usable channels, minus their mean image when one is given.
+ * \brief Weighted mean of the band's usable channels.
  *
- * `out[p] = sum_c cube[c, p] * weights[c] * inv_weights_sum - sum_c mean_image[c, p] * inv_band_size`, c over the
- * usable channels of `[band_start, band_stop)`. The first usable channel assigns and the others add, and the mean term
- * follows each channel's value, so the rounding is the same as a per-pixel loop over the channels. Writes `out_plane`
- * completely.
+ * `out[p] = sum_c cube[c, p] * weights[c] * inv_weights_sum`, c over the usable channels of `[band_start, band_stop)`.
+ * The first usable channel assigns and the others add, so the rounding is the same as a per-pixel loop over the
+ * channels. Writes `out_plane` completely.
  *
  * \param cube              `[n_channels, n_pixels]` values, channel major
  * \param cube_stride       elements between two channels of `cube`
  * \param weights           one weight per channel, indexed by the absolute channel
- * \param mean_image        `[n_channels, n_pixels]` values, or empty for no subtraction
- * \param mean_image_stride elements between two channels of `mean_image` (0 for one image shared by all channels)
  * \param n_pixels          number of pixels per channel
  * \param band_start        first channel of the band
  * \param band_stop         one past the last channel of the band
  * \param inv_weights_sum   1 / sum of the weights of the band's usable channels
- * \param inv_band_size     1 / number of usable channels of the band
  * \param out_plane         [out] `[n_pixels]` weighted band image
  * \param usable            one flag per channel, indexed by the absolute channel, or empty to use every channel; the
  *                          band needs at least one usable channel
  */
 void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
-                         std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
-                         const std::int32_t band_start, const std::int32_t band_stop, const float inv_weights_sum,
-                         const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable = {});
+                         const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
+                         const float inv_weights_sum, std::span<float> out_plane, std::span<const bool> usable = {});
 
 /**
  * \brief Mean over the usable channels of `[band_start, band_stop)` of a `[n_channels, n_pixels]` array.

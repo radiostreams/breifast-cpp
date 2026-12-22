@@ -140,16 +140,15 @@ std::span<const T> band_span(const T *data, std::ptrdiff_t band_stride, std::int
  * \param in       the plane's inputs; [in,out] a single-band slice's channel gets the mean-subtracted image
  * \param slice    the band slice
  * \param usable   one flag per channel
- * \param n_used   number of usable channels in the slice
- * \param sumww    sum of their weights
+ * \param sumww    sum of the weights of the slice's usable channels
  * \param plane    [out] `[n_pixels]` the slice's image
  * \param mask     [out] `[n_pixels]` the accept mask
  * \param mean     [out] `[n_pixels]` workspace for the mean image of a multi-band slice
  * \return false when the slice is skipped
  */
 bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                 std::span<const bool> usable, std::int32_t n_used, float sumww, std::span<float> plane,
-                 std::span<bool> mask, std::span<float> mean)
+                 std::span<const bool> usable, float sumww, std::span<float> plane, std::span<bool> mask,
+                 std::span<float> mean)
 {
   const size_t n_pixels = plane.size();
   const bool single = slice.stop - slice.start == 1;
@@ -161,8 +160,8 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
   else
   {
     plane_lot::detail::weighted_band_image(band_span<float>(in.cube, in.cube_band_stride, config.nfreq, n_pixels),
-                                           in.cube_band_stride, in.weights, {}, 0, n_pixels, slice.start, slice.stop,
-                                           1.F / sumww, 1.F / static_cast<float>(n_used), plane, usable);
+                                           in.cube_band_stride, in.weights, n_pixels, slice.start, slice.stop,
+                                           1.F / sumww, plane, usable);
   }
   const auto accept_mask = band_span(reinterpret_cast<const bool *>(in.accept_mask.data), in.accept_mask.band_stride,
                                      config.nfreq, n_pixels);
@@ -801,7 +800,7 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   scratch.plane.resize({n_y, n_x});
   scratch.image_mask.resize({n_y, n_x});
   scratch.mean_image.resize(n_pixels);
-  if (!slice_image(config, in, slice, usable, n_used, sumww, {scratch.plane.data(), n_pixels},
+  if (!slice_image(config, in, slice, usable, sumww, {scratch.plane.data(), n_pixels},
                    {scratch.image_mask.data(), n_pixels}, scratch.mean_image))
   {
     return;
