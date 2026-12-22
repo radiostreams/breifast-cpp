@@ -156,8 +156,6 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
 
 template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, std::int32_t,
                                std::int32_t, std::span<float>);
-template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
-                                std::int32_t, std::span<float>);
 
 float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
                       std::int32_t band_stop)

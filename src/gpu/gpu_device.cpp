@@ -14,19 +14,6 @@
 
 namespace breifast::gpu
 {
-GpuDeviceSummary gpu_device_summary(int device_id)
-{
-  cudaDeviceProp prop;
-  CHECK_GPU(cudaGetDeviceProperties(&prop, device_id));
-  return GpuDeviceSummary{prop.name,
-                          prop.major,
-                          prop.minor,
-                          prop.totalGlobalMem,
-                          prop.multiProcessorCount,
-                          prop.maxThreadsPerBlock,
-                          prop.maxThreadsPerMultiProcessor};
-}
-
 namespace
 {
 /**

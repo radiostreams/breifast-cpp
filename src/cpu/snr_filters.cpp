@@ -45,9 +45,6 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
   const bool flux_cutoff_enabled = !flux_cutoff_plane.empty();
   const float *const flux_cutoff_ptr = flux_cutoff_plane.data();
 
-#if SCALAR
-  const size_t first_scalar_pixel = 0;
-#else
   const xsimd::batch_bool<float> snr_cutoff_disabled(!snr_cutoff_enabled);
   const xsimd::batch_bool<float> flux_cutoff_disabled(!flux_cutoff_enabled);
   const xsimd::batch_bool<float> noise_rejection_disabled(params.reject_noise_threshold == 0.F);
@@ -77,8 +74,6 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
     const auto mask1 = mask0 && (snr_cutoff_disabled || xsimd::abs(snr) >= snr_cutoff_threshold_vec);
     const auto mask2 = mask1 && (flux_cutoff_disabled || xsimd::abs(plane_val) >= flux_cutoff_threshold_vec);
     const auto mask3 = mask2 && (noise_rejection_disabled || noise_vec <= noise_rejection_threshold);
-
-    mask3.store_unaligned(image_mask_ptr + i_pixel);
 
     // floor before the offset: snr + max_sigma_bin rounds up to the next bin within an ulp below an edge
     auto bin_index = xsimd::floor(snr) + xsimd::batch<float>(static_cast<float>(params.max_sigma_bin));
@@ -116,7 +111,6 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
   local_min_sigma = xsimd::reduce_min(min_sigma_vec);
   local_max_sigma = xsimd::reduce_max(max_sigma_vec);
   const size_t first_scalar_pixel = n_vector_pixels;
-#endif
 
   // Epilog of the xsimd loop: the pixels past the last whole batch.
   for (size_t i_pixel = first_scalar_pixel; i_pixel < n_pixels; ++i_pixel)
@@ -134,8 +128,6 @@ SnrFilterSummary snr_and_filters(std::span<const float> plane, std::span<const f
     const auto mask2 = mask1 && (!flux_cutoff_enabled || std::abs(plane_ptr[i_pixel]) >= flux_cutoff_threshold);
     const auto mask3 = mask2 && (params.reject_noise_threshold == 0.F ||
                                  noise_map_ptr[i_pixel] <= params.median_noise * params.reject_noise_threshold);
-
-    image_mask_ptr[i_pixel] = mask3;
 
     float bin_value = std::floor(snr_ptr[i_pixel]) + static_cast<float>(params.max_sigma_bin);
     if (bin_value == static_cast<float>(2 * params.max_sigma_bin))
