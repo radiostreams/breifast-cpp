@@ -19,6 +19,7 @@
 
 #ifdef BREIFAST_HAVE_GPU
 #include "gpu/gpu_device.hpp"
+#include "gpu/gpu_kernels.hpp"
 #include "gpu/gpu_plane.hpp"
 #endif
 
@@ -564,6 +565,10 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const py::li
   {
 #ifdef BREIFAST_HAVE_GPU
     gpu::require_cuda_device();
+    if (config.noise_estimator == SpectronConfig::NoiseEstimator::rms)
+    {
+      gpu::check_gpu_rms_box(config.ny, config.nx, config.boxsize);
+    }
 #else
     throw std::runtime_error("breifast_helpers built without GPU support");
 #endif

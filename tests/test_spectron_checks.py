@@ -174,6 +174,14 @@ def test_slice_weights_summing_to_zero(use_gpu):
         run_with(weights=np.zeros(NFREQ, np.float32), use_gpu=use_gpu)
 
 
+@pytest.mark.parametrize("use_gpu", [GPU])
+def test_gpu_rms_box_too_large(use_gpu):
+    cfg = make_config("rms")
+    cfg.ny, cfg.boxsize = 2049, 515
+    with pytest.raises(ValueError, match="takes boxes of at most 513"):
+        run_with(cfg, use_gpu=use_gpu)
+
+
 @pytest.mark.parametrize("use_gpu", [False, GPU])
 def test_largest_max_sigma_bin(use_gpu):
     """At max_sigma_bin = 1536 the GPU's three block histograms take 36 KiB of shared memory, under the 48 KiB a
