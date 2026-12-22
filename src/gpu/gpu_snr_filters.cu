@@ -160,36 +160,42 @@ __global__ void __launch_bounds__(block_size, 4)
     float4 snr_cutoff_sum = {0.F, 0.F, 0.F, 0.F};
     float4 flx_cutoff_sum = {0.F, 0.F, 0.F, 0.F};
 
-    const float4 *snr_cutoff_at =
-        reinterpret_cast<const float4 *>(snr_cutoff + params.band_start * snr_cutoff_stride) + i4;
-    for (auto i_channel = params.band_start; snr_cutoff_enabled && i_channel < params.band_stop;
-         ++i_channel, snr_cutoff_at += snr_cutoff_stride / 4)
+    if (snr_cutoff_enabled)
     {
-      if (!counted(i_channel))
+      const float4 *snr_cutoff_at =
+          reinterpret_cast<const float4 *>(snr_cutoff + params.band_start * snr_cutoff_stride) + i4;
+      for (auto i_channel = params.band_start; i_channel < params.band_stop;
+           ++i_channel, snr_cutoff_at += snr_cutoff_stride / 4)
       {
-        continue;
+        if (!counted(i_channel))
+        {
+          continue;
+        }
+        const float4 snr_cutoff_value = *snr_cutoff_at;
+        snr_cutoff_sum.x += snr_cutoff_value.x;
+        snr_cutoff_sum.y += snr_cutoff_value.y;
+        snr_cutoff_sum.z += snr_cutoff_value.z;
+        snr_cutoff_sum.w += snr_cutoff_value.w;
       }
-      const float4 snr_cutoff_value = *snr_cutoff_at;
-      snr_cutoff_sum.x += snr_cutoff_value.x;
-      snr_cutoff_sum.y += snr_cutoff_value.y;
-      snr_cutoff_sum.z += snr_cutoff_value.z;
-      snr_cutoff_sum.w += snr_cutoff_value.w;
     }
 
-    const float4 *flux_cutoff_at =
-        reinterpret_cast<const float4 *>(flux_cutoff + params.band_start * flux_cutoff_stride) + i4;
-    for (auto i_channel = params.band_start; flux_cutoff_enabled && i_channel < params.band_stop;
-         ++i_channel, flux_cutoff_at += flux_cutoff_stride / 4)
+    if (flux_cutoff_enabled)
     {
-      if (!counted(i_channel))
+      const float4 *flux_cutoff_at =
+          reinterpret_cast<const float4 *>(flux_cutoff + params.band_start * flux_cutoff_stride) + i4;
+      for (auto i_channel = params.band_start; i_channel < params.band_stop;
+           ++i_channel, flux_cutoff_at += flux_cutoff_stride / 4)
       {
-        continue;
+        if (!counted(i_channel))
+        {
+          continue;
+        }
+        const float4 flx_cutoff_value = *flux_cutoff_at;
+        flx_cutoff_sum.x += flx_cutoff_value.x;
+        flx_cutoff_sum.y += flx_cutoff_value.y;
+        flx_cutoff_sum.z += flx_cutoff_value.z;
+        flx_cutoff_sum.w += flx_cutoff_value.w;
       }
-      const float4 flx_cutoff_value = *flux_cutoff_at;
-      flx_cutoff_sum.x += flx_cutoff_value.x;
-      flx_cutoff_sum.y += flx_cutoff_value.y;
-      flx_cutoff_sum.z += flx_cutoff_value.z;
-      flx_cutoff_sum.w += flx_cutoff_value.w;
     }
 
     float4 snr4;
