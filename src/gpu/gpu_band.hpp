@@ -22,45 +22,6 @@ struct SpectronConfig;
 namespace breifast::gpu
 {
 /**
- * \brief The inputs every band of a plane shares, built once per plane.
- *
- * Device pointers (null for an absent optional input) and the plane-wide settings.
- */
-struct GpuPlaneInput
-{
-  float *cube = nullptr;             ///< [n_channels, n_y, n_x]; a single-channel band writes its SNR into its channel
-  const float *weights = nullptr;    ///< [n_channels]
-  const float *mean_image = nullptr; ///< [n_channels, n_y, n_x]; null unless the mean is subtracted
-  const float *selfnoise_offset = nullptr; ///< [n_y, n_x]
-  const float *selfnoise_raw = nullptr;    ///< [n_y, n_x]
-  const float *dde_noise = nullptr;        ///< [n_y, n_x]
-  const float *snr_cutoff = nullptr;       ///< [n_channels, n_y, n_x], optional
-  const float *flux_cutoff = nullptr;      ///< [n_channels, n_y, n_x], optional
-  const float *baseline_flux = nullptr;    ///< [n_y, n_x], optional
-
-  std::int32_t n_y = 0;
-  std::int32_t n_x = 0;
-  std::int32_t n_channels = 0;
-
-  std::int32_t boxsize = 0;
-  std::int32_t inner_boxsize = 0;
-  std::int32_t histogram_detail = 0;
-  std::int32_t max_sigma_bin = 0;
-
-  float ddenoise_scaling_factor = 1.F;
-  float reject_noise_threshold = 0.F;
-  float threshold = 0.F;
-  float max_to_std_ratio = 0.F;
-
-  bool use_rms_noise_estimator = false;
-
-  std::size_t n_pixels() const
-  {
-    return static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
-  }
-};
-
-/**
  * \brief The per-island outputs of a band, declared once.
  *
  * IslandColumns<DeviceVector> on the device and IslandColumns<std::vector> on the host. tie() lists every column, for
@@ -101,12 +62,14 @@ template <template <class...> class Vector> struct IslandColumns
 struct GpuBandWorkspace
 {
   /**
-   * \brief Grows the per-pixel buffers for a plane like `input`; the contents are unspecified after growing.
+   * \brief Grows the per-pixel buffers for an n_y x n_x plane; the contents are unspecified after growing.
    *
-   * \param input          the plane whose size the buffers must fit
+   * \param n_y            rows of the plane
+   * \param n_x            columns of the plane
+   * \param boxsize        box size of the RMS map
    * \param rms_estimator  grow the RMS map and its scratch too
    */
-  void ensure(const GpuPlaneInput &input, bool rms_estimator);
+  void ensure(std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize, bool rms_estimator);
 
   DeviceVector<float> plane;
   DeviceVector<float> noise_map;

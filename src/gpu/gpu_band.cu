@@ -38,16 +38,17 @@ void copy_columns(const Device &device, const Host &host, std::size_t count, cud
 }
 } // namespace
 
-void GpuBandWorkspace::ensure(const GpuPlaneInput &input, const bool rms_estimator)
+void GpuBandWorkspace::ensure(const std::int32_t n_y, const std::int32_t n_x, const std::int32_t boxsize,
+                              const bool rms_estimator)
 {
-  const std::size_t n_pixels = input.n_pixels();
+  const std::size_t n_pixels = static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
   plane.ensure(n_pixels);
   noise_map.ensure(n_pixels);
   snr.ensure(n_pixels);
   mask.ensure(n_pixels);
   if (rms_estimator)
   {
-    rms_scratch.ensure(gpu_rms_noise_map_scratch_size(input.n_y, input.n_x, input.boxsize));
+    rms_scratch.ensure(gpu_rms_noise_map_scratch_size(n_y, n_x, boxsize));
     rms_map.ensure(n_pixels);
   }
 
