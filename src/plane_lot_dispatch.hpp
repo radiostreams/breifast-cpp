@@ -524,6 +524,46 @@ inline float spectron_slice_weight_sum(const SpectronPlaneInputs &in, const Spec
 }
 
 /**
+ * \brief The island count of each flood cell of a slice.
+ *
+ * \param config  the run's settings
+ * \param peaks   the slice's islands
+ * \param out     [in,out] the plane's result; flood_dropped_cells is added to
+ * \return the island count of each `flood_cell_size` cell, row major; empty when the flood cap is off or the slice
+ *         has at most `flood_cell_max` islands
+ */
+std::vector<std::int32_t> spectron_flood_cell_counts(const SpectronConfig &config,
+                                                     std::span<const islands::IslandLabels::PeakInfo> peaks,
+                                                     SpectronPlaneResult &out);
+
+/**
+ * \brief The beam of a band slice, the same for all its detections.
+ */
+struct SpectronSliceBeam
+{
+  std::int32_t halfsize = 0;                              ///< beam kernel half-width
+  std::span<const float> kernel;                          ///< the fixed kernel, or the kernel buffer
+  std::optional<plane_lot::detail::PsfStampGeometry> psf; ///< nullopt without beam_size
+  double dipole_radius = 0.;                              ///< max(dipole_radius * bmaj, 2); 0 without dipole test
+};
+
+/**
+ * \brief The beam kernel, PSF-shape geometry and dipole radius of a band slice.
+ *
+ * \param config         the run's settings
+ * \param in             the plane's inputs, providing the per-band beam axes and weights
+ * \param slice          the band slice
+ * \param usable         one flag per channel
+ * \param n_used         number of usable channels in the slice
+ * \param sumww          sum of the weights of the slice's usable channels
+ * \param kernel_buffer  [out] receives the slice's kernel when there is no fixed beam
+ * \return the slice's beam; empty without beam_size
+ */
+SpectronSliceBeam spectron_slice_beam(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                      const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                      std::int32_t n_used, float sumww, xt::xtensor<float, 2> &kernel_buffer);
+
+/**
  * \brief One (interval, Stokes) plane of a spectron lot: what changes from plane to plane.
  */
 struct SpectronLotPlane

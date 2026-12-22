@@ -442,20 +442,7 @@ std::vector<std::int32_t> spectron_detection_islands(ProcessBandScratch &scratch
   plane_lot::detail::threshold_mask({scratch.snr.data(), n_pixels}, {scratch.image_mask.data(), n_pixels}, threshold,
                                     {scratch.image_mask.data(), n_pixels});
   islands::label_islands(scratch.islands, scratch.image_mask, scratch.snr, scratch.noise_map);
-
-  const auto &peaks = scratch.islands.peak_per_label;
-  std::vector<std::int32_t> cell_counts;
-  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
-      peaks.size() > static_cast<size_t>(config.flood_cell_max))
-  {
-    const auto cell_size = static_cast<size_t>(config.flood_cell_size);
-    const auto n_y = static_cast<size_t>(config.ny);
-    const auto n_x = static_cast<size_t>(config.nx);
-    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
-    out.flood_dropped_cells +=
-        static_cast<std::int32_t>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
-  }
-  return cell_counts;
+  return spectron_flood_cell_counts(config, scratch.islands.peak_per_label, out);
 }
 
 /**
@@ -546,59 +533,6 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
     return std::nullopt;
   }
   return kept;
-}
-
-/**
- * \brief The beam of a band slice, the same for all its detections.
- */
-struct SpectronSliceBeam
-{
-  std::int32_t halfsize = 0;                              ///< beam kernel half-width
-  std::span<const float> kernel;                          ///< the fixed kernel, or scratch.beam_kernel
-  std::optional<plane_lot::detail::PsfStampGeometry> psf; ///< nullopt without beam_size
-  double dipole_radius = 0.;                              ///< max(dipole_radius * bmaj, 2); 0 without dipole test
-};
-
-/**
- * \brief The beam kernel, PSF-shape geometry and dipole radius of a band slice.
- *
- * \param scratch  [out] `beam_kernel` receives the slice's kernel when there is no fixed beam
- * \param config   the run's settings
- * \param in       the plane's inputs, providing the per-band beam axes and weights
- * \param slice    the band slice
- * \param usable   one flag per channel
- * \param n_used   number of usable channels in the slice
- * \param sumww    sum of the weights of the slice's usable channels
- * \return the slice's beam; empty without beam_size
- */
-SpectronSliceBeam spectron_slice_beam(ProcessBandScratch &scratch, const SpectronConfig &config,
-                                      const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                                      std::span<const bool> usable, std::int32_t n_used, float sumww)
-{
-  SpectronSliceBeam beam;
-  if (!config.beam_size)
-  {
-    return beam;
-  }
-  const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
-  if (config.fixed_beam)
-  {
-    beam.halfsize = config.fixed_halfsize;
-    beam.kernel = config.fixed_kernel;
-  }
-  else
-  {
-    beam.halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
-    scratch.beam_kernel = build_gaussian_beam_kernel(beam.halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
-    beam.kernel = {scratch.beam_kernel.data(), scratch.beam_kernel.size()};
-  }
-  const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
-  beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
-  if (!config.dipole_source_x.empty())
-  {
-    beam.dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
-  }
-  return beam;
 }
 
 /**
@@ -747,7 +681,7 @@ void spectron_detections(ProcessBandScratch &scratch, const SpectronConfig &conf
   {
     return;
   }
-  const auto beam = spectron_slice_beam(scratch, config, in, slice, usable, n_used, sumww);
+  const auto beam = spectron_slice_beam(config, in, slice, usable, n_used, sumww, scratch.beam_kernel);
   for (islands::IslandLabel label = 1; label <= peaks.size(); ++label)
   {
     const auto kept = spectron_keep_island(scratch, config, peaks[label - 1], cell_counts, out);
@@ -924,6 +858,54 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
   out.model_excess = {};
 }
 } // namespace
+
+std::vector<std::int32_t> spectron_flood_cell_counts(const SpectronConfig &config,
+                                                     std::span<const islands::IslandLabels::PeakInfo> peaks,
+                                                     SpectronPlaneResult &out)
+{
+  std::vector<std::int32_t> cell_counts;
+  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
+      peaks.size() > static_cast<size_t>(config.flood_cell_max))
+  {
+    const auto cell_size = static_cast<size_t>(config.flood_cell_size);
+    const auto n_y = static_cast<size_t>(config.ny);
+    const auto n_x = static_cast<size_t>(config.nx);
+    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
+    out.flood_dropped_cells +=
+        static_cast<std::int32_t>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
+  }
+  return cell_counts;
+}
+
+SpectronSliceBeam spectron_slice_beam(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                      const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                      std::int32_t n_used, float sumww, xt::xtensor<float, 2> &kernel_buffer)
+{
+  SpectronSliceBeam beam;
+  if (!config.beam_size)
+  {
+    return beam;
+  }
+  const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
+  if (config.fixed_beam)
+  {
+    beam.halfsize = config.fixed_halfsize;
+    beam.kernel = config.fixed_kernel;
+  }
+  else
+  {
+    beam.halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
+    kernel_buffer = build_gaussian_beam_kernel(beam.halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
+    beam.kernel = {kernel_buffer.data(), kernel_buffer.size()};
+  }
+  const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
+  beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
+  if (!config.dipole_source_x.empty())
+  {
+    beam.dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
+  }
+  return beam;
+}
 
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out)
 {

@@ -634,16 +634,8 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   const auto n_y = static_cast<std::size_t>(config.ny);
   const auto n_x = static_cast<std::size_t>(config.nx);
 
-  // the island count of each flood cell, as spectron_detection_islands
-  std::vector<std::int32_t> cell_counts;
+  const auto cell_counts = spectron_flood_cell_counts(config, peaks, out);
   const auto cell_size = static_cast<std::size_t>(config.flood_cell_size);
-  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
-      n_islands > static_cast<std::size_t>(config.flood_cell_max))
-  {
-    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
-    out.flood_dropped_cells += static_cast<std::int32_t>(
-        islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
-  }
 
   // the tests of spectron_keep_island, and the donut extreme and snr_extended_box of spectron_measure_island
   std::vector<std::uint8_t> kept(n_islands, 0);
@@ -684,43 +676,26 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
     extended_box[i] = adjacent_noise != 0.F ? flux / adjacent_noise : 0.F;
   }
 
-  // the slice's beam, as spectron_slice_beam; the host arrays stay alive until the copies end at the sync below
+  // the slice's beam; the host arrays stay alive until the copies end at the sync below
   GpuBandWorkspace &workspace = slot.workspace;
   GpuBandResult &result = slot.result;
-  std::int32_t beam_halfsize = 0;
-  float kernel_sum = 0.F;
   xt::xtensor<float, 2> kernel;
-  std::optional<plane_lot::detail::PsfStampGeometry> geometry;
+  const auto beam = spectron_slice_beam(config, in, slice, usable, n_used, sumww, kernel);
+  float kernel_sum = 0.F;
   PsfGeometry psf;
-  double dipole_radius = 0.;
-  if (config.beam_size)
+  if (beam.psf)
   {
-    const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
-    std::span<const float> beam_kernel = config.fixed_kernel;
-    beam_halfsize = config.fixed_halfsize;
-    if (!config.fixed_beam)
-    {
-      beam_halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
-      kernel = build_gaussian_beam_kernel(beam_halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
-      beam_kernel = {kernel.data(), kernel.size()};
-    }
-    slot.beam_kernel.assign(beam_kernel.data(), beam_kernel.size());
-    kernel_sum = beam_kernel_sum(beam_kernel.data(), beam_halfsize);
-    const std::int32_t pad = std::max(beam_halfsize, config.boxsize / 2 + 1);
-    geometry = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
+    slot.beam_kernel.assign(beam.kernel.data(), beam.kernel.size());
+    kernel_sum = beam_kernel_sum(beam.kernel.data(), beam.halfsize);
     static_assert(sizeof(plane_lot::detail::PsfRegion) == sizeof(std::uint8_t));
-    slot.psf_region.assign(reinterpret_cast<const std::uint8_t *>(geometry->region.data()), geometry->region.size());
-    slot.psf_core_template.assign(geometry->core_template.data(), geometry->core_template.size());
+    slot.psf_region.assign(reinterpret_cast<const std::uint8_t *>(beam.psf->region.data()), beam.psf->region.size());
+    slot.psf_core_template.assign(beam.psf->core_template.data(), beam.psf->core_template.size());
     psf = {.region = slot.psf_region.data(),
            .core_template = slot.psf_core_template.data(),
-           .radius = geometry->radius,
-           .dilation_steps = geometry->dilation_steps,
-           .core_template_sum2 = geometry->core_template_sum2,
-           .n_core = static_cast<std::uint32_t>(geometry->n_core)};
-    if (!config.dipole_source_x.empty())
-    {
-      dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
-    }
+           .radius = beam.psf->radius,
+           .dilation_steps = beam.psf->dilation_steps,
+           .core_template_sum2 = beam.psf->core_template_sum2,
+           .n_core = static_cast<std::uint32_t>(beam.psf->n_core)};
   }
 
   // the host's extremes (NaN for a donut with a NaN), keep flags and snr_extended_box
@@ -739,17 +714,17 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   };
   if (config.beam_size)
   {
-    StampWindows beam = windows;
-    beam.radius = beam_halfsize;
-    gpu_stamp_beam_chi2(beam, slot.beam_kernel.data(), kernel_sum, n_labels, result.islands.stamp_extreme.data(),
+    StampWindows beam_stamps = windows;
+    beam_stamps.radius = beam.halfsize;
+    gpu_stamp_beam_chi2(beam_stamps, slot.beam_kernel.data(), kernel_sum, n_labels, result.islands.stamp_extreme.data(),
                         1.F / max_to_std, result.islands.beam_chi2.data(), Stream::local_stream());
     StampWindows psf_stamps = windows;
-    psf_stamps.radius = geometry->radius;
+    psf_stamps.radius = beam.psf->radius;
     gpu_stamp_psf_shape(psf_stamps, workspace.labels.data(), result.islands.flux.data(), n_labels, psf,
                         slot.islands.isolation.data(), slot.islands.isolation_without_others.data(),
                         slot.islands.core_correlation.data(), Stream::local_stream());
   }
-  if (dipole_radius > 0.)
+  if (beam.dipole_radius > 0.)
   {
     const GpuDipoleSources sources{
         .x = gpu_run.dipole_source_x.data(),
@@ -757,7 +732,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
         .flux = gpu_run.dipole_source_flux.data(),
         .n = config.dipole_source_x.size()};
     gpu_island_dipole(workspace.plane.data(), config.ny, config.nx, result.islands.peak_y.data(),
-                      result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, dipole_radius,
+                      result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, beam.dipole_radius,
                       slot.islands.source_flux.data(), slot.islands.mirror_ratio.data(), slot.islands.separation.data(),
                       Stream::local_stream());
   }
@@ -789,7 +764,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   std::vector<double> source_flux;
   std::vector<double> mirror_ratio;
   std::vector<double> separation;
-  if (dipole_radius > 0.)
+  if (beam.dipole_radius > 0.)
   {
     download_into(source_flux, slot.islands.source_flux, n_islands);
     download_into(mirror_ratio, slot.islands.mirror_ratio, n_islands);
@@ -815,7 +790,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
     const float donut_lmad = host.islands.donut_lmad[i];
     const float base_noise = rms_estimator ? host.islands.rms_at_peak[i] : noise.global_mad;
     islands::DipoleMeasure dipole;
-    if (dipole_radius > 0.)
+    if (beam.dipole_radius > 0.)
     {
       dipole = {.source_flux = source_flux[i], .mirror_ratio = mirror_ratio[i], .separation = separation[i]};
     }
