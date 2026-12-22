@@ -69,6 +69,14 @@ def test_unknown_group_key():
         make_run(make_config("mad"), [images])
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, None])
+def test_accept_mask_must_be_bool(dtype):
+    _, images = make_inputs()
+    images["accept_mask"] = None if dtype is None else images["accept_mask"].astype(dtype)
+    with pytest.raises(ValueError, match="accept_mask: expected a bool array"):
+        make_run(make_config("mad"), [images])
+
+
 def test_accumulators_need_the_maxima():
     _, groups, _ = make_lot()
     acc, pb_ivar, _ = make_accumulators()

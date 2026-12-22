@@ -403,7 +403,7 @@ template <typename T> T *copy_sum(py::array a, HostVector<T> &copy, T *&caller)
  * the accumulators are copied too; the group keeps where they came from, for finish.
  *
  * \param run            [in,out] the run: its settings, and the maxima and locks the group points to
- * \param d              the group's arrays by name: accept_mask, mean_image, snr_cutoff, flux_cutoff,
+ * \param d              the group's arrays by name: accept_mask (bool), mean_image, snr_cutoff, flux_cutoff,
  *                       selfnoise_offset, dde_noise, nm_noise, nm_noise_band, noise_scale_sqrt, selfnoise, pb_ivar,
  *                       accumulators (the names of SpectronPlaneInputs::Accumulators, which defines them)
  * \param chanwidth      the run's nfreq channel widths
@@ -424,8 +424,12 @@ SpectronGroup make_group(SpectronRun &run, const py::dict &d, const std::vector<
   SpectronGroup group;
   SpectronPlaneInputs &in = group.inputs;
   in.chanwidth = chanwidth;
-  in.accept_mask = copy_bands<uint8_t>(py::array(get(d, "accept_mask")).view("uint8"), group.accept_mask, nfreq, ny,
-                                       nx, "accept_mask");
+  py::array accept_mask = get(d, "accept_mask");
+  if (!is_dtype<bool>(accept_mask))
+  {
+    throw std::invalid_argument(where("accept_mask") + ": expected a bool array");
+  }
+  in.accept_mask = copy_bands<uint8_t>(accept_mask.view("uint8"), group.accept_mask, nfreq, ny, nx, "accept_mask");
   in.mean_image = copy_bands<float>(get(d, "mean_image"), group.mean_image, nfreq, ny, nx, "mean_image");
   if (config.subtract_mean && !in.mean_image)
   {
