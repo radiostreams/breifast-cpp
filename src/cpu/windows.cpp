@@ -110,7 +110,9 @@ void rms_noise_map(std::span<const float> plane, const std::int32_t n_y, const s
       // a window without a finite pixel gives 0, as spectron's make_noise_map does
       const std::int64_t count = column_counts[i_x];
       out_rms[i_y * n_x + i_x] =
-          count == 0 ? 0.F : static_cast<float>(std::sqrt(column_accumulators[i_x] / static_cast<double>(count)));
+          count == 0 ? 0.F
+                     : static_cast<float>(std::sqrt(
+                           (column_accumulators[i_x] < 0.0 ? 0.0 : column_accumulators[i_x]) / static_cast<double>(count)));
     }
 
     const std::int32_t entering_row = i_y + window_size - radius;

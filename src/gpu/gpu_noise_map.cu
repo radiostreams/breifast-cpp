@@ -503,7 +503,7 @@ __global__ void box_rms(const PrefixArrays<double> squares, const PrefixArrays<s
   const std::int32_t area = (row_max - row_min + 1) * (col_max - col_min + 1);
   const std::int32_t count = *any_non_finite != 0 ? box_total(counts) : area; // at most 1025^2: exact in float
   rms[static_cast<size_t>(y) * static_cast<size_t>(n_cols) + static_cast<size_t>(x)] =
-      count == 0 ? 0.F : sqrtf(static_cast<float>(box_sum) / static_cast<float>(count));
+      count == 0 ? 0.F : static_cast<float>(sqrt((box_sum < 0.0 ? 0.0 : box_sum) / static_cast<double>(count)));
 }
 
 /**
