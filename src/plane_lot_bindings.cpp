@@ -378,7 +378,7 @@ py::array checked_sum(const py::object &o, py::ssize_t lead, py::ssize_t ny, py:
   }
   py::array a = o;
   if (!is_dtype<double>(a) || !a.writeable() || a.ndim() != (lead ? 3 : 2) || (lead && a.shape(0) != lead) ||
-      a.strides(0) != (lead ? ny * nx : nx) * 8)
+      !(a.flags() & py::array::c_style))
   {
     throw std::invalid_argument(where(name) + ": expected a writeable contiguous float64 array");
   }

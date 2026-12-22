@@ -136,31 +136,40 @@ else
   itt_dep = declare_dependency()
 endif
 
-# The CPU kernels (src/cpu) and the dispatch. Compiled by every target that uses them, so that each target's
-# own compiler arguments apply. test_gpu takes the kernels alone, for the host helpers of the GPU spectron code.
-cpu_kernel_sources = [
-  'src/cpu/channel_reductions.cpp',
-  'src/cpu/island_stamps.cpp',
-  'src/cpu/islands.cpp',
-  'src/cpu/order_statistics.cpp',
-  'src/cpu/pointwise.cpp',
-  'src/cpu/scalar_reductions.cpp',
-  'src/cpu/snr_filters.cpp',
-  'src/cpu/windows.cpp',
-]
-cpu_sources = ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp']
-cpu_sources += cpu_kernel_sources
-cpu_source_files = files(cpu_sources)
-cpu_kernel_files = files(cpu_kernel_sources)
+# The CPU kernels (src/cpu) and the dispatch, compiled once for every target; position-independent for the extension
+# module. test_gpu links the kernels alone, for the host helpers of the GPU spectron code. TBB and ITT headers only
+# here, as in gpu_host_lib: tbb_build[0] orders the compile after TBB is built, and the targets link both.
+cpu_kernel_lib = static_library('breifast_cpu_kernels',
+  [
+    'src/cpu/channel_reductions.cpp',
+    'src/cpu/island_stamps.cpp',
+    'src/cpu/islands.cpp',
+    'src/cpu/order_statistics.cpp',
+    'src/cpu/pointwise.cpp',
+    'src/cpu/scalar_reductions.cpp',
+    'src/cpu/snr_filters.cpp',
+    'src/cpu/windows.cpp',
+  ],
+  include_directories : include_directories('src'),
+  dependencies : [xtl_dep, xtensor_dep, xsimd_dep],
+  pic : true,
+)
+cpu_lib = static_library('breifast_cpu',
+  ['src/plane_lot_dispatch.cpp', 'src/numa_parallel.cpp', tbb_build[0]],
+  include_directories : include_directories('src'),
+  dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep.partial_dependency(compile_args : true),
+                  itt_dep.partial_dependency(compile_args : true)],
+  pic : true,
+)
 
 if have_gpu
   subdir('src/gpu')
 endif
 
-ext_sources = ['src/plane_lot_bindings.cpp'] + cpu_sources
+ext_sources = ['src/plane_lot_bindings.cpp']
 ext_cpp_args = []
 ext_link_args = ['-static-libstdc++', '-static-libgcc', '-Wl,-z,noexecstack']
-ext_link_with = []
+ext_link_with = [cpu_lib, cpu_kernel_lib]
 ext_deps = [py.dependency(), pybind11_dep, xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep]
 if have_gpu
   ext_cpp_args += ['-DBREIFAST_HAVE_GPU']
@@ -201,14 +210,15 @@ endif
 # bench.cpp replays a spectron lot written by scripts/convert_spectron_dump.py, without Python, for timing and
 # profiling; bench_gpu (src/gpu) adds its GPU path. Built on request: ninja bench, ninja src/gpu/bench_gpu.
 bench = executable('bench',
-  ['src/bench.cpp'] + cpu_sources + [tbb_build],
+  ['src/bench.cpp', tbb_build],
   include_directories : include_directories('src'),
   dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, itt_dep, json_dep],
+  link_with : [cpu_lib, cpu_kernel_lib],
   link_args : ['-static-libstdc++', '-static-libgcc'],
   build_by_default : false,
 )
 
-test_breifast_core_sources = cpu_sources + [
+test_breifast_core_sources = [
   'tests/cpp/group1_pure_functions/test_add_into.cpp',
   'tests/cpp/group1_pure_functions/test_any_finite.cpp',
   'tests/cpp/group1_pure_functions/test_band_mean.cpp',
@@ -244,6 +254,7 @@ test_breifast_core = executable(
   test_breifast_core_sources + [tbb_build, catch2_build],
   include_directories : include_directories('src'),
   dependencies : [xtl_dep, xtensor_dep, xsimd_dep, tbb_dep, catch2_dep, itt_dep],
+  link_with : [cpu_lib, cpu_kernel_lib],
   link_args : ['-static-libstdc++', '-static-libgcc'],
   build_by_default : false,
 )
