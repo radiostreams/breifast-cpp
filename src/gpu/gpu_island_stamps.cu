@@ -97,15 +97,7 @@ __global__ void donut_median_abs_kernel(const StampWindows windows, std::int32_t
     }
   }
 
-  __threadfence();
-  __syncthreads();
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
@@ -172,16 +164,7 @@ __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtrem
     state.min[i_block] = min_value;
     state.max[i_block] = max_value;
   }
-  __threadfence();
-
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
@@ -362,16 +345,7 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
     state.sum_squares[i_block] = total.sum_squares;
     state.count[i_block] = total.count;
   }
-  __threadfence();
-
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
