@@ -36,11 +36,6 @@ void copy_columns(const Device &device, const Host &host, std::size_t count, cud
 {
   (copy_column(std::get<I>(device), std::get<I>(host), count, stream), ...);
 }
-
-template <typename T> void copy_scalar(const DeviceVector<T> &device, T &host, cudaStream_t stream)
-{
-  CHECK_GPU(cudaMemcpyAsync(&host, device.data(), sizeof(T), cudaMemcpyDeviceToHost, stream));
-}
 } // namespace
 
 void GpuBandWorkspace::ensure(const GpuPlaneInput &input, const bool rms_estimator)
@@ -79,17 +74,6 @@ void copy_band_result(const GpuBandResult &source, GpuBandHostResult &destinatio
   const auto host_columns = destination.islands.tie();
   copy_columns(source.islands.tie(), host_columns, count, stream,
                std::make_index_sequence<std::tuple_size_v<decltype(host_columns)>>{});
-
-  copy_column(source.histogram0, destination.histogram0, source.histogram_bins, stream);
-  copy_column(source.histogram1, destination.histogram1, source.histogram_bins, stream);
-  copy_column(source.histogram2, destination.histogram2, source.histogram_bins, stream);
-
-  copy_scalar(source.min_sigma, destination.min_sigma, stream);
-  copy_scalar(source.max_sigma, destination.max_sigma, stream);
-  copy_scalar(source.median_noise, destination.median_noise, stream);
-  copy_scalar(source.rms_floor, destination.rms_floor, stream);
-  copy_scalar(source.global_mad, destination.global_mad, stream);
-
   CHECK_GPU(cudaStreamSynchronize(stream));
 }
 } // namespace breifast::gpu

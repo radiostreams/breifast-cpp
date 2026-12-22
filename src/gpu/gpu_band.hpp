@@ -158,27 +158,17 @@ struct GpuBandResult
 };
 
 /**
- * \brief Host copy of a GpuBandResult: every island column holds label_count entries.
+ * \brief Host copy of a GpuBandResult's island columns, each holding label_count entries.
  */
 struct GpuBandHostResult
 {
   std::size_t label_count = 0;
 
   IslandColumns<std::vector> islands;
-
-  std::vector<unsigned long long> histogram0;
-  std::vector<unsigned long long> histogram1;
-  std::vector<unsigned long long> histogram2;
-
-  float min_sigma = 0.F;
-  float max_sigma = 0.F;
-  float median_noise = 0.F;
-  float rms_floor = 0.F;
-  float global_mad = 0.F;
 };
 
 /**
- * \brief Copies the band outputs of `source` into `destination` and waits for `stream`.
+ * \brief Copies the island columns of `source` into `destination` and waits for `stream`.
  *
  * \param source       the device outputs of the band
  * \param destination  [out] the host copy
