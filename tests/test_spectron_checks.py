@@ -11,13 +11,13 @@ breifast_helpers = pytest.importorskip("breifast_helpers")
 
 def run_with(cfg=None, group=0, stokes_index=0, u_index=None, nonzero_gate=np.ones(NFREQ, bool),
              weights=np.ones(NFREQ, np.float32), chanwidth=np.ones(NFREQ, np.float32), use_gpu=False,
-             slice_threshold=None):
+             slice_threshold=None, bmaj=np.full(NFREQ, 1.2, np.float32), bmin=np.full(NFREQ, 1.0, np.float32),
+             bpa=np.zeros(NFREQ, np.float32)):
     cube, images = make_inputs()
     cfg = cfg if cfg is not None else make_config("mad")
     return breifast_helpers.process_plane_spectron(
         make_run(cfg, [images], chanwidth=chanwidth, use_gpu=use_gpu), cube, group, stokes_index, u_index,
-        nonzero_gate, weights, np.full(NFREQ, 1.2, np.float32), np.full(NFREQ, 1.0, np.float32),
-        np.zeros(NFREQ, np.float32), slice_threshold if slice_threshold is not None else [5.0] * len(SLICES))
+        nonzero_gate, weights, bmaj, bmin, bpa, slice_threshold if slice_threshold is not None else [5.0] * len(SLICES))
 
 
 @pytest.mark.parametrize("slice_", [(-1, 1, "S"), (1, 1, "S"), (1, 0, "S"), (0, NFREQ + 1, "S")])
@@ -43,6 +43,15 @@ def test_nfreq_not_positive(nfreq):
     cfg.set_band_slices([])
     with pytest.raises(ValueError, match="nfreq must be positive"):
         run_with(cfg)
+
+
+@pytest.mark.parametrize("name, value", [("bmaj", np.nan), ("bmaj", -1.0), ("bmin", 0.0), ("bpa", np.inf)])
+def test_beam_axes_out_of_range(name, value):
+    axes = dict(bmaj=np.full(NFREQ, 1.2, np.float32), bmin=np.full(NFREQ, 1.0, np.float32),
+                bpa=np.zeros(NFREQ, np.float32))
+    axes[name][1] = value
+    with pytest.raises(ValueError, match="bmaj and bmin must be positive and finite"):
+        run_with(**axes)
 
 
 @pytest.mark.parametrize("threshold", [0.0, -1.0, float("nan")])

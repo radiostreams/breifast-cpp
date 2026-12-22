@@ -1,6 +1,7 @@
 #include "plane_lot_dispatch.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -653,6 +654,14 @@ void plane_beam(const SpectronConfig &config, py::object bmaj, py::object bmin, 
     if (out_bmaj.empty() || out_bmin.empty() || out_bpa.empty())
     {
       throw std::invalid_argument(where("beam") + ": per-band bmaj/bmin/bpa needed for the per-plane beam");
+    }
+    for (size_t b = 0; b < out_bmaj.size(); ++b)
+    {
+      if (!(out_bmaj[b] > 0.F && out_bmin[b] > 0.F && std::isfinite(out_bmaj[b]) && std::isfinite(out_bmin[b]) &&
+            std::isfinite(out_bpa[b])))
+      {
+        throw std::invalid_argument(where("beam") + ": bmaj and bmin must be positive and finite, bpa finite");
+      }
     }
   }
 }
