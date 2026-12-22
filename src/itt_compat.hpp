@@ -1,6 +1,6 @@
 /**
  * \file itt_compat.hpp
- * \brief VTune ITT collection control, or nothing when built without VTune (meson -Dvtune_root unset).
+ * \brief VTune ITT collection control, or nothing when meson finds no ittnotify.h (ITT_ROOT unset and no oneAPI VTune).
  */
 #pragma once
 #ifdef BREIFAST_HAVE_ITT

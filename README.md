@@ -140,8 +140,8 @@ meson compile wheel-gpu -C builddir
 
 These produce `dist/breifast_helpers_cpp-...whl` and
 `dist-gpu/breifast_helpers_cpp-...whl` respectively, so the two variants can
-coexist. The GPU wheel is built with `-Dgpu=enabled` and hard-requires a CUDA
-device when imported; the default wheel stays CPU-only.
+coexist. The GPU wheel is built with `-Dgpu=enabled` and also imports without a CUDA device (`has_gpu` is false
+there); the default wheel stays CPU-only.
 
 ## CI and releases
 
