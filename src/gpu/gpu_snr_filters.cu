@@ -149,8 +149,7 @@ __global__ void __launch_bounds__(block_size, 4)
   const unsigned int first = blockIdx.x * blockDim.x + threadIdx.x;
   const unsigned int stride = gridDim.x * blockDim.x;
 
-  const unsigned int n4 =
-      n32 % 4 == 0 && snr_cutoff_stride % 4 == 0 && flux_cutoff_stride % 4 == 0 ? n32 / 4 : 0;
+  const unsigned int n4 = snr_cutoff_stride % 4 == 0 && flux_cutoff_stride % 4 == 0 ? n32 / 4 : 0;
   for (unsigned int i4 = first; i4 < n4; i4 += stride)
   {
     const float4 value4 = reinterpret_cast<const float4 *>(plane)[i4];

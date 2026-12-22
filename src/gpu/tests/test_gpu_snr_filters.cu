@@ -140,14 +140,17 @@ struct Outputs
  * \param accepted           the accept mask, one '0' or '1' per pixel
  * \param snr_prefill        value `out_snr` holds before the call
  * \param histogram_prefill  value every histogram bin holds before the call
+ * \param shared_cutoffs     the cutoff vectors hold one map that every channel reads (stride 0)
  * \return the SNR plane, the resulting mask, the three histograms and the sigma range downloaded from the device
  */
 Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const std::vector<float> &noise_values,
                                 const std::vector<float> &snr_cutoff_values, const std::vector<float> &flux_cutoff_values,
                                 const SnrFilterParams &params, const std::string &accepted,
-                                float snr_prefill = 0.F, unsigned long long histogram_prefill = 0)
+                                float snr_prefill = 0.F, unsigned long long histogram_prefill = 0,
+                                bool shared_cutoffs = false)
 {
   const size_t n = plane_values.size();
+  const size_t cutoff_stride = shared_cutoffs ? 0 : n;
   const size_t n_bins = static_cast<size_t>(2 * params.max_sigma_bin);
 
   std::vector<bool> host_mask(n);
@@ -178,7 +181,8 @@ Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const st
 
   const Stream stream;
   gpu_snr_and_filters(device_plane, device_noise, snr_cutoff_values.empty() ? nullptr : device_snr_cutoff.data(),
-                      flux_cutoff_values.empty() ? nullptr : device_flux_cutoff.data(), n, n, nullptr,
+                      flux_cutoff_values.empty() ? nullptr : device_flux_cutoff.data(), cutoff_stride, cutoff_stride,
+                      nullptr,
                       device_median_noise, n, params, device_out, device_accept, device_mask, device_histogram0, device_histogram1,
                       device_histogram2, device_min, device_max, device_labels, stream);
 
@@ -524,6 +528,30 @@ TEST_CASE("gpu_snr_and_filters leaves infinite SNRs out of the mask and the sigm
   }
   CHECK(std::isfinite(out.min_sigma));
   CHECK(std::isfinite(out.max_sigma));
+}
+
+TEST_CASE("gpu_snr_and_filters takes the float4 loop on 37 pixels with shared cutoff maps", "[gpu][snr_and_filters]")
+{
+  // Shared maps (stride 0): 9 groups of 4 pixels and a tail of 1. The same map repeated in every channel (stride
+  // n_pixels, not a multiple of 4) takes the scalar loop for every pixel. Both read the same values.
+  const std::vector<float> snr_map(snr_cutoff.begin(), snr_cutoff.begin() + n_pixels);
+  const std::vector<float> flux_map(flux_cutoff.begin(), flux_cutoff.begin() + n_pixels);
+  std::vector<float> snr_cube;
+  std::vector<float> flux_cube;
+  for (int channel = 0; channel < 3; ++channel)
+  {
+    snr_cube.insert(snr_cube.end(), snr_map.begin(), snr_map.end());
+    flux_cube.insert(flux_cube.end(), flux_map.begin(), flux_map.end());
+  }
+
+  const auto shared = run_gpu_snr_and_filters(plane, noise_map, snr_map, flux_map, default_params(), accept, 0.F, 0, true);
+  const auto repeated = run_gpu_snr_and_filters(plane, noise_map, snr_cube, flux_cube, default_params(), accept);
+
+  CHECK_THAT(shared.snr, Equals(repeated.snr));
+  CHECK(shared.mask == repeated.mask);
+  CHECK(shared.histograms == repeated.histograms);
+  CHECK(shared.min_sigma == repeated.min_sigma);
+  CHECK(shared.max_sigma == repeated.max_sigma);
 }
 
 TEST_CASE("gpu_snr_and_filters covers the partial last block of a 1000-pixel plane", "[gpu][snr_and_filters]")
