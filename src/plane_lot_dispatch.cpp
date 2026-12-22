@@ -794,7 +794,7 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   {
     return;
   }
-  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  const float sumww = spectron_slice_weight_sum(in, slice, usable);
   const auto n_y = static_cast<size_t>(config.ny);
   const auto n_x = static_cast<size_t>(config.nx);
   const size_t n_pixels = n_y * n_x;

@@ -21,6 +21,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -510,6 +511,23 @@ inline SpectronBeamAxes spectron_beam_axes(const SpectronConfig &config, const S
           usable_band_weighted_sum(in.bmaj, in.weights, usable, slice.start, slice.stop) / sumww,
           usable_band_weighted_sum(in.bmin, in.weights, usable, slice.start, slice.stop) / sumww,
           usable_band_weighted_sum(in.bpa, in.weights, usable, slice.start, slice.stop) / sumww};
+}
+
+/**
+ * \brief The sum of the weights of a band slice's usable channels, which the slice image and beam divide by.
+ *
+ * \throws std::invalid_argument when it is not positive
+ */
+inline float spectron_slice_weight_sum(const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
+                                       std::span<const bool> usable)
+{
+  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  if (!(sumww > 0.F))
+  {
+    throw std::invalid_argument("spectron: weights: the usable channels of band slice " + slice.label +
+                                " have no weight");
+  }
+  return sumww;
 }
 
 /**

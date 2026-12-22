@@ -872,7 +872,7 @@ void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_run, Gp
   {
     return;
   }
-  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  const float sumww = spectron_slice_weight_sum(in, slice, usable);
   if (!gpu_spectron_slice_image(slot, group, config, slice, sumww, state))
   {
     return;

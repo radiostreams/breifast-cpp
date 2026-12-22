@@ -160,6 +160,12 @@ def test_fixed_kernel_of_the_wrong_size(halfsize, n_values, use_gpu):
 
 
 @pytest.mark.parametrize("use_gpu", [False, GPU])
+def test_slice_weights_summing_to_zero(use_gpu):
+    with pytest.raises(ValueError, match="have no weight"):
+        run_with(weights=np.zeros(NFREQ, np.float32), use_gpu=use_gpu)
+
+
+@pytest.mark.parametrize("use_gpu", [False, GPU])
 def test_largest_max_sigma_bin(use_gpu):
     """At max_sigma_bin = 1536 the GPU's three block histograms take 36 KiB of shared memory, under the 48 KiB a
     kernel launches with by default along with its static shared memory."""
@@ -257,7 +263,7 @@ def test_known_noise_estimator(estimator):
 def test_negative_weight():
     with pytest.raises(ValueError, match="weights: the weights must not be negative"):
         run_with(weights=np.array([1.0, -1.0], np.float32))
-    run_with(weights=np.array([1.0, 0.0], np.float32))
+    run_with(weights=np.array([1.0, 0.5], np.float32))
 
 
 def test_negative_weight_in_a_lot():
