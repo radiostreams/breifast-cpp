@@ -104,6 +104,23 @@ std::vector<float> rms_of(const std::vector<float> &values, size_t rows, size_t 
                 row_window_counts, column_accumulators, column_counts, out_rms);
   return out_rms;
 }
+
+/**
+ * \brief A 16x16 plane of values around 1e-3 with one 1e10 pixel in the middle.
+ *
+ * The squares of the small values are lost next to the bright one's: once it leaves a window, the sum of the window
+ * can come out below zero.
+ */
+std::vector<float> bright_pixel_plane()
+{
+  std::vector<float> values(16 * 16);
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    values[i] = 1e-3F * static_cast<float>(static_cast<std::int32_t>((37 * i) % 11) - 5);
+  }
+  values[8 * 16 + 8] = 1e10F;
+  return values;
+}
 } // namespace
 
 TEST_CASE("rms_noise_map leaves the non-finite pixels out of the sums and of the counts", "[rms_noise_map]")
@@ -130,4 +147,13 @@ TEST_CASE("rms_noise_map gives 0 for a window without a finite pixel", "[rms_noi
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const std::vector<float> plane_values = {nan, 3.F, std::numeric_limits<float>::infinity(), -4.F, nan};
   CHECK_THAT(rms_of(plane_values, 1, 5, 1), Equals(std::vector<float>{0.F, 3.F, 0.F, 4.F, 0.F}));
+}
+
+TEST_CASE("rms_noise_map stays finite and non-negative after a very bright pixel leaves its windows", "[rms_noise_map]")
+{
+  for (const float value : rms_of(bright_pixel_plane(), 16, 16, 5))
+  {
+    CHECK(std::isfinite(value));
+    CHECK(value >= 0.F);
+  }
 }

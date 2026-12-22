@@ -16,6 +16,8 @@
 #include <vector>
 
 #include <xtensor/containers/xadapt.hpp>
+#include <xtensor/core/xmath.hpp>
+#include <xtensor/generators/xbuilder.hpp>
 
 #include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"
@@ -254,11 +256,9 @@ TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu
   {
     INFO("band [" << band_start << ", " << band_stop << ")");
     float weights_sum = 0.F;
-    std::int32_t n_used = 0;
     for (std::int32_t c = band_start; c < band_stop; ++c)
     {
       weights_sum += usable[static_cast<std::size_t>(c)] ? weights[static_cast<std::size_t>(c)] : 0.F;
-      n_used += usable[static_cast<std::size_t>(c)];
     }
     const float inv_weights_sum = 1.F / weights_sum;
     std::vector<float> expected(n_pixels);
@@ -268,8 +268,8 @@ TEST_CASE("gpu_slice_image gives the CPU's slice image and all-zero test", "[gpu
     }
     else
     {
-      breifast::plane_lot::detail::weighted_band_image(cube, stride, weights, {}, 0, n_pixels, band_start, band_stop,
-                                                       inv_weights_sum, 1.F / static_cast<float>(n_used), expected,
+      breifast::plane_lot::detail::weighted_band_image(cube, stride, weights, n_pixels, band_start, band_stop,
+                                                       inv_weights_sum, expected,
                                                        {usable_flags.get(), static_cast<std::size_t>(n_channels)});
     }
     const bool expected_any = !std::ranges::all_of(expected, [](float v) { return v == 0.F; });
@@ -367,6 +367,7 @@ TEST_CASE("gpu_nanmedian_abs gives the CPU's NaN-skipping median", "[gpu][spectr
 {
   const Stream stream;
   breifast::gpu::MedianScratch scratch;
+  scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -426,6 +427,7 @@ TEST_CASE("gpu_rms_noise_map leaves the non-finite pixels out, as the CPU rms_no
 {
   const Stream stream;
   breifast::gpu::MedianScratch median_scratch;
+  median_scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -498,6 +500,7 @@ TEST_CASE("gpu_spectron_noise_map gives the CPU's noise map, inverse-variance su
   namespace cpu = breifast::plane_lot::detail;
   const Stream stream;
   breifast::gpu::MedianScratch median_scratch;
+  median_scratch.ensure();
   std::vector<std::uint32_t> histogram;
   const float nan = std::numeric_limits<float>::quiet_NaN();
   constexpr std::size_t n_pixels = 10007; // not a multiple of 4: the last values go one by one
@@ -753,10 +756,10 @@ TEST_CASE("gpu_snr_and_filters with usable flags gives the CPU's spectron SNR st
     DeviceVector<float> device_max(1);
     DeviceVector<breifast::gpu::IslandLabel> device_labels(n_pixels);
     breifast::gpu::gpu_snr_and_filters(device_plane, device_noise, cutoffs ? device_snr_cutoff.data() : nullptr,
-                                       cutoffs ? device_flux_cutoff.data() : nullptr, cutoff_stride, device_usable,
-                                       device_median_noise, n_pixels, params, device_snr, device_accept, device_mask,
-                                       device_histograms[0], device_histograms[1], device_histograms[2], device_min,
-                                       device_max, device_labels, stream);
+                                       cutoffs ? device_flux_cutoff.data() : nullptr, cutoff_stride, cutoff_stride,
+                                       device_usable, device_median_noise, n_pixels, params, device_snr,
+                                       device_accept, device_mask, device_histograms[0], device_histograms[1],
+                                       device_histograms[2], device_min, device_max, device_labels, stream);
     const auto snr = download(device_snr, stream);
     const auto mask = download(device_mask.data(), n_pixels, stream);
     const auto min_sigma = download(device_min, stream);
@@ -1579,22 +1582,51 @@ TEST_CASE("GpuSpectronSlot grows the buffers a plane needs", "[gpu][spectron][bu
   constexpr std::size_t n_pixels = 42;
 
   breifast::gpu::GpuSpectronSlot slot;
+  // construction allocates nothing: a slot is built on the caller's thread, outside its stream's scope
+  CHECK(slot.accept_any.empty());
+  CHECK(slot.image_any_nonzero.empty());
+  CHECK(slot.workspace.label_count.empty());
+  CHECK(slot.workspace.median_scratch.words.empty());
+  CHECK(slot.result.min_sigma.empty());
+  CHECK(slot.result.global_mad.empty());
+
   slot.ensure(config, false, true);
+  CHECK(slot.accept_any.size() == 1);
+  CHECK(slot.image_any_nonzero.size() == 1);
+  CHECK(slot.workspace.label_count.size() == 1);
+  CHECK(slot.workspace.median_scratch.words.size() == breifast::gpu::MedianScratch::histogram_bins + 6);
+  CHECK(slot.result.min_sigma.size() == 1);
+  CHECK(slot.result.max_sigma.size() == 1);
+  CHECK(slot.result.median_noise.size() == 1);
+  CHECK(slot.result.rms_floor.size() == 1);
+  CHECK(slot.result.global_mad.size() == 1);
   CHECK(slot.cube.size() >= 3 * n_pixels);
+  CHECK(slot.staging.size() == 3 * n_pixels);
   CHECK(slot.cube_u.empty());
+  CHECK(slot.staging_u.empty());
   CHECK(slot.usable.size() >= 3);
   CHECK(slot.inv_var.size() >= n_pixels);
   CHECK(slot.band_squares.empty());
   CHECK(slot.accept_mask.size() >= n_pixels);
   CHECK(slot.workspace.labels.size() >= n_pixels);
+  CHECK(slot.workspace.rms_map.size() >= n_pixels); // the default estimator is RMS
 
   // a P plane that keeps its moments
   slot.ensure(config, true, false);
   CHECK(slot.cube_u.size() >= 3 * n_pixels);
+  CHECK(slot.staging_u.size() == 3 * n_pixels);
   CHECK(slot.sum4.size() >= n_pixels);
   CHECK(slot.band_squares.size() >= 3 * n_pixels);
 
   slot.islands.ensure(5);
   CHECK(slot.islands.kept.size() >= 5);
   CHECK(slot.islands.separation.size() >= 5);
+
+  // the MAD estimator has no RMS map
+  config.noise_estimator = breifast::SpectronConfig::NoiseEstimator::mad;
+  breifast::gpu::GpuSpectronSlot mad_slot;
+  mad_slot.ensure(config, false, true);
+  CHECK(mad_slot.workspace.rms_map.empty());
+  CHECK(mad_slot.workspace.rms_scratch.empty());
+  CHECK(mad_slot.workspace.noise_map.size() >= n_pixels);
 }

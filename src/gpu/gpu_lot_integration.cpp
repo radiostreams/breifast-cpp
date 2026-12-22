@@ -88,15 +88,17 @@ std::size_t spectron_slot_bytes(const SpectronConfig &config, const SpectronLot 
   const std::size_t cubes = (1 + (polarized ? 1 : 0) + (keeps_moments ? 1 : 0)) * n_channels * n_pixels * sizeof(float);
   // the weights, any_finite_flags, usable and band_coefficients
   const std::size_t channels = n_channels * (sizeof(float) + sizeof(int) + sizeof(bool) + sizeof(double));
-  // GpuBandWorkspace's plane, noise_map, snr and rms_map, and the slot's three moments
-  const std::size_t float_maps = 7 * n_pixels * sizeof(float);
+  const bool rms_estimator = config.noise_estimator == SpectronConfig::NoiseEstimator::rms;
+  // GpuBandWorkspace's plane, noise_map and snr, the slot's three moments, and the RMS map with the RMS estimator
+  const std::size_t float_maps = (6 + (rms_estimator ? 1 : 0)) * n_pixels * sizeof(float);
   // inv_var and model_excess
   const std::size_t double_maps = 2 * n_pixels * sizeof(double);
   // the labels and LabelScratch's root ranks
   const std::size_t label_maps = 2 * n_pixels * sizeof(IslandLabel);
   // the workspace's mask and the slot's accept_mask
   const std::size_t masks = 2 * n_pixels * sizeof(bool);
-  const std::size_t rms_scratch = gpu_rms_noise_map_scratch_size(config.ny, config.nx, config.boxsize) * sizeof(double);
+  const std::size_t rms_scratch =
+      rms_estimator ? gpu_rms_noise_map_scratch_size(config.ny, config.nx, config.boxsize) * sizeof(double) : 0;
   // GpuBandResult's three histograms
   const std::size_t histograms = 3 * 2 * static_cast<std::size_t>(config.max_sigma_bin) * sizeof(unsigned long long);
   return cubes + channels + float_maps + double_maps + label_maps + masks + rms_scratch + histograms;
@@ -141,7 +143,7 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(GpuSpectronRun &gpu_run, c
 
   // One task per slot, each taking the next plane until none is left. A plane that throws leaves its result empty and
   // its exception in `errors`, as run_spectron_lot; its slot's stream is waited for, since the plane may have left
-  // copies into host memory it owned.
+  // copies from or into the slot's page-locked buffers in flight.
   std::mutex accumulate_lock;
   std::atomic<std::size_t> next{0};
   tbb::task_group tasks;
@@ -152,20 +154,11 @@ std::vector<SpectronPlaneResult> run_spectron_lot_gpu(GpuSpectronRun &gpu_run, c
         {
           for (std::size_t index = next++; index < lot.planes.size(); index = next++)
           {
-            SpectronLotPlane &plane = lot.planes[index];
-            SpectronPlaneInputs in = lot.groups.at(plane.group_index);
-            in.nonzero_gate = std::move(plane.nonzero_gate);
-            in.weights = std::move(plane.weights);
-            in.bmaj = std::move(plane.bmaj);
-            in.bmin = std::move(plane.bmin);
-            in.bpa = std::move(plane.bpa);
-            in.cube = plane.cube;
-            in.cube_band_stride = plane.cube_band_stride;
-            in.cube_u = plane.cube_u;
-            in.cube_u_band_stride = plane.cube_u_band_stride;
+            SpectronPlaneInputs in = plane_inputs(lot, index);
             try
             {
-              gpu_spectron_plane(slot, gpu_run, plane.group_index, config, in, accumulate_lock, results[index]);
+              gpu_spectron_plane(slot, gpu_run, lot.planes[index].group_index, config, in, accumulate_lock,
+                                 results[index]);
             }
             catch (...)
             {

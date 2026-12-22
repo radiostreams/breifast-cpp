@@ -275,7 +275,9 @@ private:
  *
  * The implicit pointer conversion keeps kernel call sites short. Memory comes from the device's memory pool
  * (cudaMallocAsync) on the calling thread's local_stream() when the device has one, else from cudaMalloc; it is freed
- * with cudaFree, which also takes pool memory. Copies and memsets run on the stream that allocated the buffer.
+ * with cudaFree, which also takes pool memory. Copies and memsets run on the stream that allocated the buffer. Pool
+ * memory may only be used on its stream: construct with a size, or call ensure(), on the thread that uses the buffer,
+ * inside the StreamScope of the stream it is used on.
  */
 template <typename T> class DeviceVector
 {
@@ -357,7 +359,8 @@ public:
    * one is given back in the order of the stream that allocated it, with no device-wide synchronisation. That only
    * holds when that stream is the calling thread's: a buffer grown from another thread, or allocated synchronously, is
    * freed with cudaFree, which waits for the device. Without pools, everything is synchronous. A buffer from the pool
-   * may only be used on its stream.
+   * may only be used on its stream: call this on the thread that uses the buffer, inside the StreamScope of that
+   * stream.
    *
    * \param n  minimum number of elements
    */

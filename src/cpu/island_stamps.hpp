@@ -47,8 +47,8 @@ struct DonutStats
  * \param plane          `[n_y, n_x]` values, row major
  * \param n_y            number of rows of `plane`
  * \param n_x            number of columns of `plane`
- * \param centre_y       row of the window centre
- * \param centre_x       column of the window centre
+ * \param centre_y       row of the window centre, inside the plane
+ * \param centre_x       column of the window centre, inside the plane
  * \param radius         window half-width
  * \param inner_boxsize  half-width of the inner box, clipped to the window
  * \param donut          [out] workspace, resized to the window size and overwritten with the nonzero pixels

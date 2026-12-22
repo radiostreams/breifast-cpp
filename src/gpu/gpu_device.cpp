@@ -14,19 +14,6 @@
 
 namespace breifast::gpu
 {
-GpuDeviceSummary gpu_device_summary(int device_id)
-{
-  cudaDeviceProp prop;
-  CHECK_GPU(cudaGetDeviceProperties(&prop, device_id));
-  return GpuDeviceSummary{prop.name,
-                          prop.major,
-                          prop.minor,
-                          prop.totalGlobalMem,
-                          prop.multiProcessorCount,
-                          prop.maxThreadsPerBlock,
-                          prop.maxThreadsPerMultiProcessor};
-}
-
 namespace
 {
 /**
@@ -83,11 +70,12 @@ void require_cuda_device()
 
 void use_pinned_host_memory()
 {
-  HostMemoryPool::instance().set_allocate_block(
+  HostMemoryPool::instance().set_block_functions(
       [](const std::size_t bytes) -> void *
       {
         void *block = nullptr;
         return cudaHostAlloc(&block, bytes, cudaHostAllocDefault) == cudaSuccess ? block : nullptr;
-      });
+      },
+      [](void *const block) { cudaFreeHost(block); });
 }
 } // namespace breifast::gpu

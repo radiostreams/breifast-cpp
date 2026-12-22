@@ -55,6 +55,10 @@ The GPU build needs nvcc and a CUDA 12.x toolkit. `-Dgpu_arch` selects the
 device architecture and defaults to `sm_90` (H100). It links the CUDA runtime
 statically and uses the system driver at runtime.
 
+A pip build or install needs `--no-build-isolation`, with the dependencies
+above already in place (the nix shell, or `scripts/deps-without-nix.sh`
+without nix); an isolated build cannot find the C++ headers.
+
 ## Python API
 
 `SpectronRun` accepts `use_gpu=False` (default) to run its planes on the CPU
@@ -63,10 +67,9 @@ contains GPU support. The planes add into the run's own copies of `pb_ivar`, the
 accumulators and the maxima; `finish()` copies them back into the caller's
 arrays.
 
-- A GPU build *hard-requires* a visible CUDA device: `import breifast_helpers`
-  raises `ImportError` when no device is available.
-- A CPU-only build leaves `has_gpu` false and raises `RuntimeError` when
-  `use_gpu=True` is passed.
+- `has_gpu` is true only in a GPU build with a visible CUDA device. Elsewhere
+  (a CPU-only build, or a GPU build without a device) `import breifast_helpers`
+  still works, and passing `use_gpu=True` raises `RuntimeError`.
 - An invalid config or input raises `ValueError` naming it, e.g.
   `spectron: config: max_sigma_bin must be positive`. In
   `process_lot_spectron`, a plane that fails while running gives
@@ -137,8 +140,8 @@ meson compile wheel-gpu -C builddir
 
 These produce `dist/breifast_helpers_cpp-...whl` and
 `dist-gpu/breifast_helpers_cpp-...whl` respectively, so the two variants can
-coexist. The GPU wheel is built with `-Dgpu=enabled` and hard-requires a CUDA
-device when imported; the default wheel stays CPU-only.
+coexist. The GPU wheel is built with `-Dgpu=enabled` and also imports without a CUDA device (`has_gpu` is false
+there); the default wheel stays CPU-only.
 
 ## CI and releases
 

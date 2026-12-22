@@ -21,17 +21,11 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
-#include <xtensor/containers/xarray.hpp>
-#include <xtensor/core/xmath.hpp>
-#include <xtensor/core/xshape.hpp>
-#include <xtensor/core/xtensor_forward.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/reducers/xreducer.hpp>
-#include <xtensor/views/xslice.hpp>
-#include <xtensor/views/xview.hpp>
+#include <xtensor/containers/xtensor.hpp>
 
 #include "cpu/beam_kernel.hpp"
 #include "cpu/channel_reductions.hpp"
@@ -115,6 +109,23 @@ struct SpectronConfig
 };
 
 /**
+ * \brief The noise estimator named `name`, "rms" or "mad"; throws std::invalid_argument for any other name.
+ *
+ * \param name  the estimator's name
+ * \return the estimator
+ */
+SpectronConfig::NoiseEstimator noise_estimator_from(const std::string &name);
+
+/**
+ * \brief Checks the settings the kernels take as given: a plane of at most 2^31 - 1 pixels, which they index with
+ *        32-bit signed integers, sizes that are not negative, a fixed beam kernel of (2 fixed_halfsize + 1)^2 values, a
+ *        max_sigma_bin between 1 and 1536, band slices inside the channels and as many dipole y, x and flux values.
+ *
+ * \param config  the run's settings; throws std::invalid_argument naming the setting that fails
+ */
+void check_config(const SpectronConfig &config);
+
+/**
  * \brief Per-plane inputs. Arrays are indexed by the Stokes slot procres uses for this plane (Q's for P).
  */
 struct SpectronPlaneInputs
@@ -126,7 +137,7 @@ struct SpectronPlaneInputs
   std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
-  std::vector<float> weights;        ///< nfreq, float32 as procres has them
+  std::vector<float> weights;        ///< nfreq, float32 as procres has them, non-negative numbers
   std::vector<float> chanwidth;      ///< nfreq
   BandArray<uint8_t> accept_mask;    ///< (nfreq, ny, nx)
   BandArray<float> mean_image;       ///< (nfreq, ny, nx), when subtract_mean
@@ -496,6 +507,63 @@ inline SpectronBeamAxes spectron_beam_axes(const SpectronConfig &config, const S
 }
 
 /**
+ * \brief The sum of the weights of a band slice's usable channels, which the slice image and beam divide by.
+ *
+ * \throws std::invalid_argument when it is not positive
+ */
+inline float spectron_slice_weight_sum(const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
+                                       std::span<const bool> usable)
+{
+  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  if (!(sumww > 0.F))
+  {
+    throw std::invalid_argument("spectron: weights: the usable channels of band slice " + slice.label +
+                                " have no weight");
+  }
+  return sumww;
+}
+
+/**
+ * \brief The island count of each flood cell of a slice.
+ *
+ * \param config  the run's settings
+ * \param peaks   the slice's islands
+ * \param out     [in,out] the plane's result; flood_dropped_cells is added to
+ * \return the island count of each `flood_cell_size` cell, row major; empty when the flood cap is off or the slice
+ *         has at most `flood_cell_max` islands
+ */
+std::vector<std::int32_t> spectron_flood_cell_counts(const SpectronConfig &config,
+                                                     std::span<const islands::IslandLabels::PeakInfo> peaks,
+                                                     SpectronPlaneResult &out);
+
+/**
+ * \brief The beam of a band slice, the same for all its detections.
+ */
+struct SpectronSliceBeam
+{
+  std::int32_t halfsize = 0;                              ///< beam kernel half-width
+  std::span<const float> kernel;                          ///< the fixed kernel, or the kernel buffer
+  std::optional<plane_lot::detail::PsfStampGeometry> psf; ///< nullopt without beam_size
+  double dipole_radius = 0.;                              ///< max(dipole_radius * bmaj, 2); 0 without dipole test
+};
+
+/**
+ * \brief The beam kernel, PSF-shape geometry and dipole radius of a band slice.
+ *
+ * \param config         the run's settings
+ * \param in             the plane's inputs, providing the per-band beam axes and weights
+ * \param slice          the band slice
+ * \param usable         one flag per channel
+ * \param n_used         number of usable channels in the slice
+ * \param sumww          sum of the weights of the slice's usable channels
+ * \param kernel_buffer  [out] receives the slice's kernel when there is no fixed beam
+ * \return the slice's beam; empty without beam_size
+ */
+SpectronSliceBeam spectron_slice_beam(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                      const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                      std::int32_t n_used, float sumww, xt::xtensor<float, 2> &kernel_buffer);
+
+/**
  * \brief One (interval, Stokes) plane of a spectron lot: what changes from plane to plane.
  */
 struct SpectronLotPlane
@@ -506,7 +574,7 @@ struct SpectronLotPlane
   std::ptrdiff_t cube_u_band_stride = 0;
 
   std::vector<uint8_t> nonzero_gate; ///< nfreq
-  std::vector<float> weights;        ///< nfreq
+  std::vector<float> weights;        ///< nfreq, non-negative numbers
   std::vector<float> bmaj;           ///< nfreq, when beam_size and no fixed beam
   std::vector<float> bmin;           ///< nfreq, when beam_size and no fixed beam
   std::vector<float> bpa;            ///< nfreq, when beam_size and no fixed beam
@@ -518,7 +586,7 @@ struct SpectronLotPlane
  *
  * procres loads a lot of intervals as one (polarization, frequency, time, m, l) array; with the windowed tail
  * calibration on, a lot never straddles a calibration window, so the thresholds stay the same for all its planes. A
- * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: run_spectron_lot fills
+ * group is the SpectronPlaneInputs of its Stokes slot with the per-plane fields left empty: plane_inputs fills
  * `cube`, `cube_u`, `nonzero_gate`, `weights`, `bmaj`, `bmin` and `bpa` from each plane.
  */
 struct SpectronLot
@@ -526,6 +594,15 @@ struct SpectronLot
   std::vector<SpectronLotPlane> planes;
   std::vector<SpectronPlaneInputs> groups;
 };
+
+/**
+ * \brief The inputs of the lot's plane `index`: its group's, with the plane's cube slots, gate, weights and beam.
+ *
+ * \param lot    the lot
+ * \param index  the plane, in `lot.planes`
+ * \return the plane's inputs
+ */
+SpectronPlaneInputs plane_inputs(const SpectronLot &lot, size_t index);
 
 /**
  * \brief Runs process_spectron_plane on every plane of the lot, in parallel (numa_parallel_for).

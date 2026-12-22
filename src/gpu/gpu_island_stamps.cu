@@ -97,14 +97,7 @@ __global__ void donut_median_abs_kernel(const StampWindows windows, std::int32_t
     }
   }
 
-  __threadfence();
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
@@ -171,16 +164,7 @@ __global__ void stamp_abs_extreme_kernel(const StampWindows windows, StampExtrem
     state.min[i_block] = min_value;
     state.max[i_block] = max_value;
   }
-  __threadfence();
-
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
@@ -348,7 +332,7 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
     if (value != 0.F)
     {
       moments.sum += value;
-      moments.sum_squares += value * value;
+      moments.sum_squares += static_cast<double>(value) * value;
       ++moments.count;
     }
   }
@@ -361,16 +345,7 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
     state.sum_squares[i_block] = total.sum_squares;
     state.count[i_block] = total.count;
   }
-  __threadfence();
-
-  __shared__ bool last_block;
-  if (threadIdx.x == 0)
-  {
-    last_block = atomicAdd(&state.done, 1U) == stamp_blocks - 1;
-  }
-  __syncthreads();
-
-  if (!last_block)
+  if (!last_block_done(&state.done, stamp_blocks))
   {
     return;
   }
@@ -393,10 +368,11 @@ __global__ void donut_std_kernel(const StampWindows windows, DonutStandardDeviat
       return;
     }
 
-    const auto mean = sum / static_cast<float>(count);
-    const auto mean_square = sum_square / static_cast<float>(count);
-    const auto var = mean_square - mean * mean;
-    out_std[i_stamp] = sqrtf(static_cast<float>(var));
+    const double mean = sum / static_cast<double>(count);
+    const double mean_square = sum_square / static_cast<double>(count);
+    const double var = mean_square - mean * mean;
+    // a NaN pixel keeps the NaN, a rounding below zero gives zero
+    out_std[i_stamp] = sqrtf(static_cast<float>(var < 0.0 ? 0.0 : var));
   }
 }
 

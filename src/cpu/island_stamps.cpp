@@ -8,8 +8,7 @@
 
 #include <xtensor/containers/xadapt.hpp>
 #include <xtensor/core/xmath.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/views/xview.hpp>
+#include <xtensor/views/xindex_view.hpp>
 
 #include "common/check.hpp"
 #include "order_statistics.hpp"

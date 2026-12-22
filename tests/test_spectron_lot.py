@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from test_spectron_layout import (NFREQ, NX, NY, SLICES, assert_same, make_config, make_inputs, make_run,
-                                  transposed_memory)
+                                  reversed_bands, transposed_memory)
 
 breifast_helpers = pytest.importorskip("breifast_helpers")
 
@@ -74,7 +74,7 @@ def run_lot(cfg, cube, groups, planes, accumulators, pb_ivar, maxima):
     return results
 
 
-@pytest.mark.parametrize("layout", ["contiguous", "transposed"])
+@pytest.mark.parametrize("layout", ["contiguous", "transposed", "reversed_bands"])
 def test_lot_matches_plane_by_plane(layout):
     cube, groups, planes = make_lot()
 
@@ -85,8 +85,10 @@ def test_lot_matches_plane_by_plane(layout):
     assert all(ref_acc[s]["spvar_sum"].any() and ref_pb_ivar[s].any() for s in range(N_STOKES)), \
         "every slot's accumulators must receive something"
 
-    lot_cube = cube.copy() if layout == "contiguous" else transposed_memory(cube)
+    lot_cube = {"contiguous": np.copy, "transposed": transposed_memory, "reversed_bands": reversed_bands}[layout](cube)
     lot_groups = groups
+    if layout == "reversed_bands":
+        assert lot_cube.strides[1] < 0
     if layout == "transposed":
         assert not lot_cube[0, 0, 0].flags.c_contiguous
         # the group images too, as procres' (l, m) stores read as (m, l), and a band axis of stride 0
@@ -122,3 +124,32 @@ def test_accumulators_reach_the_caller_at_finish():
     assert not any(a.any() for a in caller_arrays)
     run.finish()
     assert all(a.any() for a in caller_arrays)
+
+
+def test_pb_var_counts_count_each_plane_once_on_a_small_plane():
+    """A plane with fewer pixels than the run has lock chunks: each plane adds 1 to every usable band's count, once."""
+    ny, nx, n_planes = 12, 12, 3
+    cfg = make_config("rms")
+    cfg.ny, cfg.nx = ny, nx
+    cfg.boxsize, cfg.flood_cell_size, cfg.edge_margin = 5, 4, 1
+    images = dict(
+        accept_mask=np.ones((NFREQ, ny, nx), bool), mean_image=np.zeros((NFREQ, ny, nx), np.float32),
+        snr_cutoff=np.zeros((NFREQ, ny, nx), np.float32), flux_cutoff=np.zeros((NFREQ, ny, nx), np.float32),
+        selfnoise_offset=np.zeros((ny, nx), np.float32), dde_noise=np.zeros((ny, nx), np.float32),
+        nm_noise=np.zeros((ny, nx), np.float32), noise_scale_sqrt=np.ones((ny, nx), np.float32),
+        selfnoise=np.full((ny, nx), 1e-3, np.float32), baseline_flux=np.full((ny, nx), 1e-3, np.float32))
+    acc = dict(spvar_sum=np.zeros((ny, nx)), spskew_sum=np.zeros((ny, nx)), spkurt_sum=np.zeros((ny, nx)),
+               spinvvar_sum=np.zeros((ny, nx)), spmodel_sum=np.zeros((ny, nx)),
+               spvar_counts=np.zeros((ny, nx), np.int64), pb_var_sum=np.zeros((NFREQ, ny, nx)),
+               pb_var_counts=np.zeros(NFREQ, np.int64))
+    maxima = dict(spvar_max=np.zeros((1, ny, nx)), spkurt_max=np.zeros((1, ny, nx)))
+    run = make_run(cfg, [images], accumulators=[acc], maxima=maxima)
+    rng = np.random.default_rng(3)
+    for _ in range(n_planes):
+        cube = rng.normal(0, 1e-3, (1, NFREQ, ny, nx)).astype(np.float32)
+        result = breifast_helpers.process_plane_spectron(
+            run, cube, 0, 0, None, np.ones(NFREQ, bool), np.ones(NFREQ, np.float32), np.full(NFREQ, 1.2, np.float32),
+            np.full(NFREQ, 1.0, np.float32), np.zeros(NFREQ, np.float32), [5.0] * len(SLICES))
+        assert "error" not in result, result.get("error")
+    run.finish()
+    np.testing.assert_array_equal(acc["pb_var_counts"], np.full(NFREQ, n_planes))

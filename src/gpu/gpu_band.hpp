@@ -8,6 +8,7 @@
 
 #include "gpu_kernels.hpp"
 #include "gpu_runtime.hpp"
+#include "host_memory_pool.hpp"
 
 namespace breifast
 {
@@ -20,45 +21,6 @@ struct SpectronConfig;
  */
 namespace breifast::gpu
 {
-/**
- * \brief The inputs every band of a plane shares, built once per plane.
- *
- * Device pointers (null for an absent optional input) and the plane-wide settings.
- */
-struct GpuPlaneInput
-{
-  float *cube = nullptr;             ///< [n_channels, n_y, n_x]; a single-channel band writes its SNR into its channel
-  const float *weights = nullptr;    ///< [n_channels]
-  const float *mean_image = nullptr; ///< [n_channels, n_y, n_x]; null unless the mean is subtracted
-  const float *selfnoise_offset = nullptr; ///< [n_y, n_x]
-  const float *selfnoise_raw = nullptr;    ///< [n_y, n_x]
-  const float *dde_noise = nullptr;        ///< [n_y, n_x]
-  const float *snr_cutoff = nullptr;       ///< [n_channels, n_y, n_x], optional
-  const float *flux_cutoff = nullptr;      ///< [n_channels, n_y, n_x], optional
-  const float *baseline_flux = nullptr;    ///< [n_y, n_x], optional
-
-  std::int32_t n_y = 0;
-  std::int32_t n_x = 0;
-  std::int32_t n_channels = 0;
-
-  std::int32_t boxsize = 0;
-  std::int32_t inner_boxsize = 0;
-  std::int32_t histogram_detail = 0;
-  std::int32_t max_sigma_bin = 0;
-
-  float ddenoise_scaling_factor = 1.F;
-  float reject_noise_threshold = 0.F;
-  float threshold = 0.F;
-  float max_to_std_ratio = 0.F;
-
-  bool use_rms_noise_estimator = false;
-
-  std::size_t n_pixels() const
-  {
-    return static_cast<std::size_t>(n_y) * static_cast<std::size_t>(n_x);
-  }
-};
-
 /**
  * \brief The per-island outputs of a band, declared once.
  *
@@ -100,11 +62,14 @@ template <template <class...> class Vector> struct IslandColumns
 struct GpuBandWorkspace
 {
   /**
-   * \brief Grows the per-pixel buffers for a plane like `input`; the contents are unspecified after growing.
+   * \brief Grows the per-pixel buffers for an n_y x n_x plane; the contents are unspecified after growing.
    *
-   * \param input  the plane whose size the buffers must fit
+   * \param n_y            rows of the plane
+   * \param n_x            columns of the plane
+   * \param boxsize        box size of the RMS map
+   * \param rms_estimator  grow the RMS map and its scratch too
    */
-  void ensure(const GpuPlaneInput &input);
+  void ensure(std::int32_t n_y, std::int32_t n_x, std::int32_t boxsize, bool rms_estimator);
 
   DeviceVector<float> plane;
   DeviceVector<float> noise_map;
@@ -117,7 +82,7 @@ struct GpuBandWorkspace
   LabelScratch label_scratch;
   IslandScratch island_scratch;
 
-  DeviceVector<IslandLabel> label_count{1};
+  DeviceVector<IslandLabel> label_count;
 
   MedianScratch median_scratch;
 };
@@ -148,35 +113,25 @@ struct GpuBandResult
   DeviceVector<unsigned long long> histogram1;
   DeviceVector<unsigned long long> histogram2;
 
-  DeviceVector<float> min_sigma{1};
-  DeviceVector<float> max_sigma{1};
-  DeviceVector<float> median_noise{1};
-  DeviceVector<float> rms_floor{1};
-  DeviceVector<float> global_mad{1};
+  DeviceVector<float> min_sigma;
+  DeviceVector<float> max_sigma;
+  DeviceVector<float> median_noise;
+  DeviceVector<float> rms_floor;
+  DeviceVector<float> global_mad;
 };
 
 /**
- * \brief Host copy of a GpuBandResult: every island column holds label_count entries.
+ * \brief Host copy of a GpuBandResult's island columns, each holding label_count entries.
  */
 struct GpuBandHostResult
 {
   std::size_t label_count = 0;
 
   IslandColumns<std::vector> islands;
-
-  std::vector<unsigned long long> histogram0;
-  std::vector<unsigned long long> histogram1;
-  std::vector<unsigned long long> histogram2;
-
-  float min_sigma = 0.F;
-  float max_sigma = 0.F;
-  float median_noise = 0.F;
-  float rms_floor = 0.F;
-  float global_mad = 0.F;
 };
 
 /**
- * \brief Copies the band outputs of `source` into `destination` and waits for `stream`.
+ * \brief Copies the island columns of `source` into `destination` and waits for `stream`.
  *
  * \param source       the device outputs of the band
  * \param destination  [out] the host copy
@@ -262,6 +217,9 @@ struct GpuSpectronIslands
  * The plane's cube and per-channel flags, its inverse-variance sums and moments, the slice buffers, the band workspace
  * and outputs of the process_lot path, and the stream they all run on. The beam kernel and the PSF geometry are
  * assigned per slice.
+ *
+ * A slot is constructed on the caller's thread, outside its stream's scope, so construction allocates nothing:
+ * ensure() allocates every buffer, from the plane's thread inside the slot's StreamScope.
  */
 struct GpuSpectronSlot
 {
@@ -280,6 +238,8 @@ struct GpuSpectronSlot
   // the plane
   DeviceVector<float> cube;           ///< [nfreq, n_pixels]; P after stage 1
   DeviceVector<float> cube_u;         ///< [nfreq, n_pixels], for P
+  std::vector<float, HostAllocator<float>> staging;   ///< [nfreq, n_pixels] page-locked copy of the cube, both ways
+  std::vector<float, HostAllocator<float>> staging_u; ///< [nfreq, n_pixels] page-locked copy of the U cube, for P
   DeviceVector<float> weights;        ///< [nfreq]
   DeviceVector<int> any_finite_flags; ///< [nfreq] nonzero for a channel with a finite pixel
   DeviceVector<bool> usable;          ///< [nfreq]
@@ -292,8 +252,8 @@ struct GpuSpectronSlot
 
   // the slice
   DeviceVector<bool> accept_mask;         ///< [n_pixels] OR of the usable channels' accept masks
-  DeviceVector<int> accept_any{1};        ///< whether a pixel of accept_mask is set
-  DeviceVector<int> image_any_nonzero{1}; ///< whether a pixel of the slice image is nonzero
+  DeviceVector<int> accept_any;        ///< whether a pixel of accept_mask is set
+  DeviceVector<int> image_any_nonzero; ///< whether a pixel of the slice image is nonzero
   DeviceVector<double> band_coefficients; ///< [nfreq] of GpuNoiseTerms
   DeviceVector<float> beam_kernel;
   DeviceVector<std::uint8_t> psf_region;

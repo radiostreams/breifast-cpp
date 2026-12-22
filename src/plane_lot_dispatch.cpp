@@ -1,16 +1,10 @@
 #include <algorithm>
+#include <limits>
+#include <set>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
-
-#include <oneapi/tbb/concurrent_unordered_map.h>
-#include <oneapi/tbb/enumerable_thread_specific.h>
-#include <oneapi/tbb/mutex.h>
-
-#include <xsimd/xsimd.hpp>
-#include <xtensor/core/xnoalias.hpp>
-#include <xtensor/core/xtensor_forward.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/reducers/xreducer.hpp>
 
 #include "common/check.hpp"
 #include "cpu/island_stamps.hpp"
@@ -26,6 +20,76 @@
 
 namespace breifast
 {
+SpectronConfig::NoiseEstimator noise_estimator_from(const std::string &name)
+{
+  if (name == "rms")
+  {
+    return SpectronConfig::NoiseEstimator::rms;
+  }
+  if (name == "mad")
+  {
+    return SpectronConfig::NoiseEstimator::mad;
+  }
+  throw std::invalid_argument("noise_estimator must be \"rms\" or \"mad\", not \"" + name + "\"");
+}
+
+void check_config(const SpectronConfig &config)
+{
+  const std::string prefix = "spectron: config: ";
+  if (config.ny <= 0 || config.nx <= 0 ||
+      static_cast<std::int64_t>(config.ny) * config.nx > std::numeric_limits<std::int32_t>::max())
+  {
+    throw std::invalid_argument(prefix + "ny * nx must be between 1 and 2^31 - 1 pixels");
+  }
+  if (config.nfreq <= 0)
+  {
+    throw std::invalid_argument(prefix + "nfreq must be positive");
+  }
+  if (config.boxsize < 0 || config.inner_boxsize < 0 || config.edge_margin < 0 || config.fixed_halfsize < 0 ||
+      config.flood_cell_size < 0 || config.flood_cell_max < 0 || config.flood_cell_hard < 0)
+  {
+    throw std::invalid_argument(prefix +
+                                "boxsize, inner_boxsize, edge_margin, fixed_halfsize, flood_cell_size, "
+                                "flood_cell_max and flood_cell_hard must be non-negative");
+  }
+  if (config.boxsize > std::numeric_limits<std::uint16_t>::max())
+  {
+    throw std::invalid_argument(prefix + "boxsize must be at most 65535");
+  }
+  if (config.fixed_beam)
+  {
+    const std::uint64_t side = 2 * static_cast<std::uint64_t>(config.fixed_halfsize) + 1;
+    if (config.fixed_kernel.size() != side * side)
+    {
+      throw std::invalid_argument(prefix + "fixed_kernel must hold (2 * fixed_halfsize + 1)^2 values");
+    }
+  }
+  if (config.max_sigma_bin <= 0 || config.max_sigma_bin > 1536)
+  {
+    throw std::invalid_argument(prefix + "max_sigma_bin must be between 1 and 1536");
+  }
+  std::set<std::string> labels;
+  for (const auto &slice : config.band_slices)
+  {
+    if (slice.start < 0 || slice.stop <= slice.start || slice.stop > config.nfreq)
+    {
+      throw std::invalid_argument(prefix + "band slice " + slice.label + " has the channel range [" +
+                                  std::to_string(slice.start) + ", " + std::to_string(slice.stop) +
+                                  "), empty or outside the " + std::to_string(config.nfreq) + " channels");
+    }
+    if (!labels.insert(slice.label).second)
+    {
+      throw std::invalid_argument(prefix + "band slice label " + slice.label + " is used twice");
+    }
+  }
+  if (config.dipole_source_y.size() != config.dipole_source_x.size() ||
+      config.dipole_source_flux.size() != config.dipole_source_x.size())
+  {
+    throw std::invalid_argument(prefix +
+                                "dipole_source_x, dipole_source_y and dipole_source_flux must have the same length");
+  }
+}
+
 const xt::xtensor<float, 2> &compute_rms_noise_map(ProcessBandScratch &scratch, const xt::xtensor<float, 2> &plane,
                                                    std::int32_t boxsize)
 {
@@ -66,16 +130,15 @@ std::span<const T> band_span(const T *data, std::ptrdiff_t band_stride, std::int
  * \param in       the plane's inputs; [in,out] a single-band slice's channel gets the mean-subtracted image
  * \param slice    the band slice
  * \param usable   one flag per channel
- * \param n_used   number of usable channels in the slice
- * \param sumww    sum of their weights
+ * \param sumww    sum of the weights of the slice's usable channels
  * \param plane    [out] `[n_pixels]` the slice's image
  * \param mask     [out] `[n_pixels]` the accept mask
  * \param mean     [out] `[n_pixels]` workspace for the mean image of a multi-band slice
  * \return false when the slice is skipped
  */
 bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                 std::span<const bool> usable, std::int32_t n_used, float sumww, std::span<float> plane,
-                 std::span<bool> mask, std::span<float> mean)
+                 std::span<const bool> usable, float sumww, std::span<float> plane, std::span<bool> mask,
+                 std::span<float> mean)
 {
   const size_t n_pixels = plane.size();
   const bool single = slice.stop - slice.start == 1;
@@ -87,8 +150,8 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
   else
   {
     plane_lot::detail::weighted_band_image(band_span<float>(in.cube, in.cube_band_stride, config.nfreq, n_pixels),
-                                           in.cube_band_stride, in.weights, {}, 0, n_pixels, slice.start, slice.stop,
-                                           1.F / sumww, 1.F / static_cast<float>(n_used), plane, usable);
+                                           in.cube_band_stride, in.weights, n_pixels, slice.start, slice.stop,
+                                           1.F / sumww, plane, usable);
   }
   const auto accept_mask = band_span(reinterpret_cast<const bool *>(in.accept_mask.data), in.accept_mask.band_stride,
                                      config.nfreq, n_pixels);
@@ -122,15 +185,22 @@ bool slice_image(const SpectronConfig &config, SpectronPlaneInputs &in, const Sp
  *
  * \param locks     one lock per chunk; a single lock adds every pixel at once
  * \param n_pixels  number of pixels
- * \param add       `add(begin, end)` adds pixels `[begin, end)`; chunk 0 starts at `begin == 0`
+ * \param add       `add(begin, end)` adds pixels `[begin, end)`; only chunk 0 starts at `begin == 0`, empty chunks are
+ *                  skipped
  */
 template <typename Add> void add_by_chunks(std::span<std::mutex> locks, const size_t n_pixels, Add add)
 {
   const size_t n_chunks = locks.size();
   for (size_t chunk = 0; chunk < n_chunks; ++chunk)
   {
+    const size_t begin = chunk * n_pixels / n_chunks;
+    const size_t end = (chunk + 1) * n_pixels / n_chunks;
+    if (begin == end)
+    {
+      continue;
+    }
     const std::lock_guard<std::mutex> guard(locks[chunk]);
-    add(chunk * n_pixels / n_chunks, (chunk + 1) * n_pixels / n_chunks);
+    add(begin, end);
   }
 }
 
@@ -372,20 +442,7 @@ std::vector<std::int32_t> spectron_detection_islands(ProcessBandScratch &scratch
   plane_lot::detail::threshold_mask({scratch.snr.data(), n_pixels}, {scratch.image_mask.data(), n_pixels}, threshold,
                                     {scratch.image_mask.data(), n_pixels});
   islands::label_islands(scratch.islands, scratch.image_mask, scratch.snr, scratch.noise_map);
-
-  const auto &peaks = scratch.islands.peak_per_label;
-  std::vector<std::int32_t> cell_counts;
-  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
-      peaks.size() > static_cast<size_t>(config.flood_cell_max))
-  {
-    const auto cell_size = static_cast<size_t>(config.flood_cell_size);
-    const auto n_y = static_cast<size_t>(config.ny);
-    const auto n_x = static_cast<size_t>(config.nx);
-    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
-    out.flood_dropped_cells +=
-        static_cast<std::int32_t>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
-  }
-  return cell_counts;
+  return spectron_flood_cell_counts(config, scratch.islands.peak_per_label, out);
 }
 
 /**
@@ -476,59 +533,6 @@ std::optional<SpectronKeptIsland> spectron_keep_island(ProcessBandScratch &scrat
     return std::nullopt;
   }
   return kept;
-}
-
-/**
- * \brief The beam of a band slice, the same for all its detections.
- */
-struct SpectronSliceBeam
-{
-  std::int32_t halfsize = 0;                              ///< beam kernel half-width
-  std::span<const float> kernel;                          ///< the fixed kernel, or scratch.beam_kernel
-  std::optional<plane_lot::detail::PsfStampGeometry> psf; ///< nullopt without beam_size
-  double dipole_radius = 0.;                              ///< max(dipole_radius * bmaj, 2); 0 without dipole test
-};
-
-/**
- * \brief The beam kernel, PSF-shape geometry and dipole radius of a band slice.
- *
- * \param scratch  [out] `beam_kernel` receives the slice's kernel when there is no fixed beam
- * \param config   the run's settings
- * \param in       the plane's inputs, providing the per-band beam axes and weights
- * \param slice    the band slice
- * \param usable   one flag per channel
- * \param n_used   number of usable channels in the slice
- * \param sumww    sum of the weights of the slice's usable channels
- * \return the slice's beam; empty without beam_size
- */
-SpectronSliceBeam spectron_slice_beam(ProcessBandScratch &scratch, const SpectronConfig &config,
-                                      const SpectronPlaneInputs &in, const SpectronConfig::Slice &slice,
-                                      std::span<const bool> usable, std::int32_t n_used, float sumww)
-{
-  SpectronSliceBeam beam;
-  if (!config.beam_size)
-  {
-    return beam;
-  }
-  const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
-  if (config.fixed_beam)
-  {
-    beam.halfsize = config.fixed_halfsize;
-    beam.kernel = config.fixed_kernel;
-  }
-  else
-  {
-    beam.halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
-    scratch.beam_kernel = build_gaussian_beam_kernel(beam.halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
-    beam.kernel = {scratch.beam_kernel.data(), scratch.beam_kernel.size()};
-  }
-  const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
-  beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
-  if (!config.dipole_source_x.empty())
-  {
-    beam.dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
-  }
-  return beam;
 }
 
 /**
@@ -677,7 +681,7 @@ void spectron_detections(ProcessBandScratch &scratch, const SpectronConfig &conf
   {
     return;
   }
-  const auto beam = spectron_slice_beam(scratch, config, in, slice, usable, n_used, sumww);
+  const auto beam = spectron_slice_beam(config, in, slice, usable, n_used, sumww, scratch.beam_kernel);
   for (islands::IslandLabel label = 1; label <= peaks.size(); ++label)
   {
     const auto kept = spectron_keep_island(scratch, config, peaks[label - 1], cell_counts, out);
@@ -713,14 +717,14 @@ void spectron_slice(ProcessBandScratch &scratch, const SpectronConfig &config, S
   {
     return;
   }
-  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  const float sumww = spectron_slice_weight_sum(in, slice, usable);
   const auto n_y = static_cast<size_t>(config.ny);
   const auto n_x = static_cast<size_t>(config.nx);
   const size_t n_pixels = n_y * n_x;
   scratch.plane.resize({n_y, n_x});
   scratch.image_mask.resize({n_y, n_x});
   scratch.mean_image.resize(n_pixels);
-  if (!slice_image(config, in, slice, usable, n_used, sumww, {scratch.plane.data(), n_pixels},
+  if (!slice_image(config, in, slice, usable, sumww, {scratch.plane.data(), n_pixels},
                    {scratch.image_mask.data(), n_pixels}, scratch.mean_image))
   {
     return;
@@ -855,8 +859,58 @@ void spectron_variance(const SpectronConfig &config, const SpectronPlaneInputs &
 }
 } // namespace
 
+std::vector<std::int32_t> spectron_flood_cell_counts(const SpectronConfig &config,
+                                                     std::span<const islands::IslandLabels::PeakInfo> peaks,
+                                                     SpectronPlaneResult &out)
+{
+  std::vector<std::int32_t> cell_counts;
+  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
+      peaks.size() > static_cast<size_t>(config.flood_cell_max))
+  {
+    const auto cell_size = static_cast<size_t>(config.flood_cell_size);
+    const auto n_y = static_cast<size_t>(config.ny);
+    const auto n_x = static_cast<size_t>(config.nx);
+    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
+    out.flood_dropped_cells +=
+        static_cast<std::int32_t>(islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
+  }
+  return cell_counts;
+}
+
+SpectronSliceBeam spectron_slice_beam(const SpectronConfig &config, const SpectronPlaneInputs &in,
+                                      const SpectronConfig::Slice &slice, std::span<const bool> usable,
+                                      std::int32_t n_used, float sumww, xt::xtensor<float, 2> &kernel_buffer)
+{
+  SpectronSliceBeam beam;
+  if (!config.beam_size)
+  {
+    return beam;
+  }
+  const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
+  if (config.fixed_beam)
+  {
+    beam.halfsize = config.fixed_halfsize;
+    beam.kernel = config.fixed_kernel;
+  }
+  else
+  {
+    beam.halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
+    kernel_buffer = build_gaussian_beam_kernel(beam.halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
+    beam.kernel = {kernel_buffer.data(), kernel_buffer.size()};
+  }
+  const std::int32_t pad = std::max(beam.halfsize, config.boxsize / 2 + 1);
+  beam.psf = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
+  if (!config.dipole_source_x.empty())
+  {
+    beam.dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
+  }
+  return beam;
+}
+
 void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &in, SpectronPlaneResult &out)
 {
+  BREIFAST_CHECK(in.pb_ivar == nullptr || !in.pb_ivar_locks.empty(), "pb_ivar comes with its locks");
+  BREIFAST_CHECK(!in.accumulate || !in.accumulate->locks.empty(), "the accumulators come with their locks");
   // kept per thread from plane to plane: allocating the full-image buffers afresh for every plane costs more than the
   // plane itself at high thread counts
   thread_local ProcessBandScratch scratch;
@@ -883,7 +937,8 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
   }
   const std::span<const bool> usable(reinterpret_cast<const bool *>(out.usable.data()), out.usable.size());
   const std::int32_t donut_width = 2 * (config.boxsize / 2) + 1;
-  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(donut_width * donut_width));
+  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<size_t>(donut_width) *
+                                                               static_cast<size_t>(donut_width));
 
   // procres runs the slices in reverse
   for (size_t i_slice = config.band_slices.size(); i_slice-- > 0;)
@@ -896,6 +951,22 @@ void process_spectron_plane(const SpectronConfig &config, SpectronPlaneInputs &i
   }
 }
 
+SpectronPlaneInputs plane_inputs(const SpectronLot &lot, size_t index)
+{
+  const SpectronLotPlane &plane = lot.planes[index];
+  SpectronPlaneInputs in = lot.groups.at(plane.group_index);
+  in.nonzero_gate = plane.nonzero_gate;
+  in.weights = plane.weights;
+  in.bmaj = plane.bmaj;
+  in.bmin = plane.bmin;
+  in.bpa = plane.bpa;
+  in.cube = plane.cube;
+  in.cube_band_stride = plane.cube_band_stride;
+  in.cube_u = plane.cube_u;
+  in.cube_u_band_stride = plane.cube_u_band_stride;
+  return in;
+}
+
 std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, SpectronLot &lot, int num_threads,
                                                   std::vector<std::exception_ptr> &errors)
 {
@@ -904,17 +975,7 @@ std::vector<SpectronPlaneResult> run_spectron_lot(const SpectronConfig &config, 
 
   const auto process_one = [&](size_t index)
   {
-    SpectronLotPlane &plane = lot.planes[index];
-    SpectronPlaneInputs in = lot.groups.at(plane.group_index);
-    in.nonzero_gate = std::move(plane.nonzero_gate);
-    in.weights = std::move(plane.weights);
-    in.bmaj = std::move(plane.bmaj);
-    in.bmin = std::move(plane.bmin);
-    in.bpa = std::move(plane.bpa);
-    in.cube = plane.cube;
-    in.cube_band_stride = plane.cube_band_stride;
-    in.cube_u = plane.cube_u;
-    in.cube_u_band_stride = plane.cube_u_band_stride;
+    SpectronPlaneInputs in = plane_inputs(lot, index);
     process_spectron_plane(config, in, results[index]);
   };
 

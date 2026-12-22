@@ -1,7 +1,6 @@
 #include "numa_parallel.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <numeric>
 #include <vector>
 
@@ -17,10 +16,14 @@ namespace breifast
 
 void numa_parallel_for(size_t n_items, int num_threads, const std::function<void(size_t, size_t)> &process_range)
 {
+  if (n_items == 0)
+  {
+    return;
+  }
   // One task_arena per NUMA node, each pinned to it, so a thread's scratch buffers land on the same
   // socket as the thread (first-touch). Needs libtbbbind, which needs hwloc at TBB build time; without
   // it numa_nodes() returns a single sentinel node and every arena below is silently unconstrained.
-  const auto numa_nodes = tbb::info::numa_nodes();
+  auto numa_nodes = tbb::info::numa_nodes();
 
   std::vector<int> node_concurrency(numa_nodes.size());
   int total_natural = 0;
@@ -52,12 +55,19 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
     }
   }
 
-  std::cerr << "[numa] nodes=" << numa_nodes.size();
+  // a node left without a thread gets no arena and no items
+  size_t n_active = 0;
   for (size_t i = 0; i < numa_nodes.size(); ++i)
   {
-    std::cerr << " [" << numa_nodes[i] << "]=" << arena_concurrency[i];
+    if (arena_concurrency[i] > 0)
+    {
+      numa_nodes[n_active] = numa_nodes[i];
+      arena_concurrency[n_active] = arena_concurrency[i];
+      ++n_active;
+    }
   }
-  std::cerr << std::endl;
+  numa_nodes.resize(n_active);
+  arena_concurrency.resize(n_active);
 
   std::vector<tbb::task_arena> arenas;
   arenas.reserve(numa_nodes.size());
@@ -92,7 +102,7 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
         });
   };
 
-  __itt_resume();
+  const IttScope itt_scope;
   // A plane that throws cancels the planes not started yet, and wait() rethrows its exception once every slice has
   // stopped. The calling thread runs queued slices while it waits instead of sitting idle.
   tbb::task_group task_group;
@@ -101,7 +111,6 @@ void numa_parallel_for(size_t n_items, int num_threads, const std::function<void
     task_group.run([&, node]() { run_slice(node); });
   }
   task_group.wait();
-  __itt_pause();
 }
 
 } // namespace breifast

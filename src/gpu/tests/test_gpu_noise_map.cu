@@ -94,6 +94,7 @@ std::vector<float> run_gpu_rms_noise_map(const std::vector<float> &plane_values,
 
   const Stream stream;
   MedianScratch scratch;
+  scratch.ensure();
   DeviceVector<float> median(1);
   gpu_rms_noise_map(device_plane, rows, cols, box, device_scratch, device_out, median, scratch, stream);
   const float folded_median = download_scalar(median.data(), stream);
@@ -295,4 +296,32 @@ TEST_CASE("check_gpu_rms_box rejects a larger box on a side over 2048 only", "[g
   CHECK_THROWS_WITH(check_gpu_rms_box(2049, 32, 515), Catch::Matchers::ContainsSubstring("at most 513"));
   CHECK_THROWS_AS(check_gpu_rms_box(32, 4096, 1025), std::invalid_argument);
 }
+TEST_CASE("gpu_rms_noise_map stays finite and non-negative after a very bright pixel leaves its windows",
+          "[gpu][rms_noise_map]")
+{
+  // 16x16 values around 1e-3 with one 1e10 pixel: the squares of the small values are lost next to the bright one's,
+  // and a box sum taken from the prefixes can come out below zero
+  std::vector<float> values(16 * 16);
+  for (size_t i = 0; i < values.size(); ++i)
+  {
+    values[i] = 1e-3F * static_cast<float>(static_cast<std::int32_t>((37 * i) % 11) - 5);
+  }
+  values[8 * 16 + 8] = 1e10F;
+  for (const float value : run_gpu_rms_noise_map(values, 16, 16, 5))
+  {
+    CHECK(std::isfinite(value));
+    CHECK(value >= 0.F);
+  }
+}
+
+TEST_CASE("gpu_rms_noise_map of values whose squares exceed the float range", "[gpu][rms_noise_map]")
+{
+  // the mean of the squares, 1e40, is beyond FLT_MAX; its square root, 1e20, is not
+  const std::vector<float> values(8 * 8, 1e20F);
+  for (const float value : run_gpu_rms_noise_map(values, 8, 8, 3))
+  {
+    CHECK(value == Approx(1e20F).epsilon(1e-6));
+  }
+}
+
 } // namespace rms_noise_map_tests

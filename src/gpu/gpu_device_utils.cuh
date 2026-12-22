@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 #include <cub/block/block_reduce.cuh>
@@ -104,6 +105,29 @@ template <typename T, typename Op> __device__ T block_reduce(const T value, cons
   }
   __syncthreads();
   return result;
+}
+
+/**
+ * \brief Whether the calling block is the last of `n_blocks` to get here, returned to every thread.
+ *
+ * Every thread of the block must call it, after the block's writes to global memory: it makes them visible to the
+ * last block before counting the block in `done`.
+ *
+ * \param done      [in,out] blocks counted so far, 0 before the first
+ * \param n_blocks  number of blocks that count into `done`
+ * \return true in the last block
+ */
+__device__ inline bool last_block_done(std::uint32_t *done, std::uint32_t n_blocks)
+{
+  __threadfence();
+  __syncthreads();
+  __shared__ bool last_block;
+  if (threadIdx.x == 0)
+  {
+    last_block = atomicAdd(done, 1U) == n_blocks - 1;
+  }
+  __syncthreads();
+  return last_block;
 }
 
 /**

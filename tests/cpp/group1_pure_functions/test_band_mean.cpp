@@ -54,7 +54,7 @@ template <typename T> std::vector<T> poisoned_array()
 }
 } // namespace
 
-TEMPLATE_TEST_CASE("band_mean averages the usable channels of the band only", "[band_mean]", float, double)
+TEMPLATE_TEST_CASE("band_mean averages the usable channels of the band only", "[band_mean]", float)
 {
   // Band [1, 6) with usable channels 2, 3 and 4. Channel 0 is usable but outside the band; channels 1 and 5 are in the
   // band but not usable. All three hold NaN, so reading any of them would make every pixel NaN.
@@ -72,7 +72,7 @@ TEMPLATE_TEST_CASE("band_mean averages the usable channels of the band only", "[
   }
 }
 
-TEMPLATE_TEST_CASE("band_mean on a single usable channel returns that channel exactly", "[band_mean]", float, double)
+TEMPLATE_TEST_CASE("band_mean on a single usable channel returns that channel exactly", "[band_mean]", float)
 {
   const xt::xtensor<bool, 1> usable = {false, false, false, true, false, false};
   const auto array = poisoned_array<TestType>();
@@ -87,7 +87,7 @@ TEMPLATE_TEST_CASE("band_mean on a single usable channel returns that channel ex
   }
 }
 
-TEMPLATE_TEST_CASE("band_mean overwrites the stale values of out", "[band_mean]", float, double)
+TEMPLATE_TEST_CASE("band_mean overwrites the stale values of out", "[band_mean]", float)
 {
   const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
   const auto array = poisoned_array<TestType>();
@@ -150,7 +150,7 @@ TEST_CASE("band_mean gives the rounded double mean of each pixel across its bloc
 }
 
 TEMPLATE_TEST_CASE("band_mean reads the channels band_stride apart, and one shared plane at stride 0", "[band_mean]",
-                   float, double)
+                   float)
 {
   const xt::xtensor<bool, 1> usable = {true, false, true, true, true, false};
   const auto array = poisoned_array<TestType>();

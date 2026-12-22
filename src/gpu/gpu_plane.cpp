@@ -183,9 +183,11 @@ void GpuSpectronSlot::ensure(const SpectronConfig &config, const bool polarized,
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
   const auto n_channels = static_cast<std::size_t>(config.nfreq);
   cube.ensure(n_channels * n_pixels);
+  staging.resize(n_channels * n_pixels);
   if (polarized)
   {
     cube_u.ensure(n_channels * n_pixels);
+    staging_u.resize(n_channels * n_pixels);
   }
   weights.ensure(n_channels);
   any_finite_flags.ensure(n_channels);
@@ -200,8 +202,16 @@ void GpuSpectronSlot::ensure(const SpectronConfig &config, const bool polarized,
     band_squares.ensure(n_channels * n_pixels);
   }
   accept_mask.ensure(n_pixels);
+  accept_any.ensure(1);
+  image_any_nonzero.ensure(1);
   band_coefficients.ensure(n_channels);
-  workspace.ensure(GpuPlaneInput{.n_y = config.ny, .n_x = config.nx, .boxsize = config.boxsize});
+  workspace.ensure(config.ny, config.nx, config.boxsize, config.noise_estimator == SpectronConfig::NoiseEstimator::rms);
+  // the band's scalars: the noise stage writes global_mad and rms_floor before result.ensure() runs
+  result.min_sigma.ensure(1);
+  result.max_sigma.ensure(1);
+  result.median_noise.ensure(1);
+  result.rms_floor.ensure(1);
+  result.global_mad.ensure(1);
 }
 
 namespace
@@ -371,12 +381,6 @@ common::SnrFilterSummary gpu_spectron_snr_stage(GpuSpectronSlot &slot, const Gpu
 
   const float *snr_cutoff = group.snr_cutoff.plane(0);
   const float *flux_cutoff = group.flux_cutoff.plane(0);
-  // gpu_snr_and_filters takes one stride for both maps
-  BREIFAST_CHECK(snr_cutoff == nullptr || flux_cutoff == nullptr ||
-                     group.snr_cutoff.band_stride == group.flux_cutoff.band_stride,
-                 "the SNR and flux cutoff maps are both per band or both shared");
-  const std::size_t cutoff_stride =
-      snr_cutoff != nullptr ? group.snr_cutoff.band_stride : group.flux_cutoff.band_stride;
   common::SnrFilterParams params;
   params.inv_band_size = 1.F / static_cast<float>(slice.stop - slice.start);
   params.band_start = slice.start;
@@ -387,11 +391,12 @@ common::SnrFilterSummary gpu_spectron_snr_stage(GpuSpectronSlot &slot, const Gpu
   params.threshold = threshold;
   // a single-band slice reads its channel: the mean of one channel is that channel
   const bool *usable = slice.stop - slice.start == 1 ? nullptr : slot.usable.data();
-  gpu_snr_and_filters(workspace.plane.data(), workspace.noise_map.data(), snr_cutoff, flux_cutoff, cutoff_stride,
-                      usable, result.median_noise.data(), n_pixels, params, workspace.snr.data(),
-                      slot.accept_mask.data(), workspace.mask.data(), result.histogram0.data(),
-                      result.histogram1.data(), result.histogram2.data(), result.min_sigma.data(),
-                      result.max_sigma.data(), workspace.labels.data(), Stream::local_stream());
+  gpu_snr_and_filters(workspace.plane.data(), workspace.noise_map.data(), snr_cutoff, flux_cutoff,
+                      group.snr_cutoff.band_stride, group.flux_cutoff.band_stride, usable, result.median_noise.data(),
+                      n_pixels, params, workspace.snr.data(), slot.accept_mask.data(), workspace.mask.data(),
+                      result.histogram0.data(), result.histogram1.data(), result.histogram2.data(),
+                      result.min_sigma.data(), result.max_sigma.data(), workspace.labels.data(),
+                      Stream::local_stream());
 
   // min_sigma, max_sigma, global_mad, rms_floor, median_noise
   const std::array<const DeviceVector<float> *, 5> device_values{
@@ -629,16 +634,8 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   const auto n_y = static_cast<std::size_t>(config.ny);
   const auto n_x = static_cast<std::size_t>(config.nx);
 
-  // the island count of each flood cell, as spectron_detection_islands
-  std::vector<std::int32_t> cell_counts;
+  const auto cell_counts = spectron_flood_cell_counts(config, peaks, out);
   const auto cell_size = static_cast<std::size_t>(config.flood_cell_size);
-  if (config.flood_cell_max > 0 && config.flood_cell_size > 0 &&
-      n_islands > static_cast<std::size_t>(config.flood_cell_max))
-  {
-    cell_counts.resize(((n_y + cell_size - 1) / cell_size) * ((n_x + cell_size - 1) / cell_size));
-    out.flood_dropped_cells += static_cast<std::int32_t>(
-        islands::count_islands_per_cell(peaks, n_x, cell_size, config.flood_cell_max, cell_counts));
-  }
 
   // the tests of spectron_keep_island, and the donut extreme and snr_extended_box of spectron_measure_island
   std::vector<std::uint8_t> kept(n_islands, 0);
@@ -679,43 +676,26 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
     extended_box[i] = adjacent_noise != 0.F ? flux / adjacent_noise : 0.F;
   }
 
-  // the slice's beam, as spectron_slice_beam; the host arrays stay alive until the copies end at the sync below
+  // the slice's beam; the host arrays stay alive until the copies end at the sync below
   GpuBandWorkspace &workspace = slot.workspace;
   GpuBandResult &result = slot.result;
-  std::int32_t beam_halfsize = 0;
-  float kernel_sum = 0.F;
   xt::xtensor<float, 2> kernel;
-  std::optional<plane_lot::detail::PsfStampGeometry> geometry;
+  const auto beam = spectron_slice_beam(config, in, slice, usable, n_used, sumww, kernel);
+  float kernel_sum = 0.F;
   PsfGeometry psf;
-  double dipole_radius = 0.;
-  if (config.beam_size)
+  if (beam.psf)
   {
-    const auto axes = spectron_beam_axes(config, in, slice, usable, n_used, sumww);
-    std::span<const float> beam_kernel = config.fixed_kernel;
-    beam_halfsize = config.fixed_halfsize;
-    if (!config.fixed_beam)
-    {
-      beam_halfsize = static_cast<std::int32_t>(std::nearbyint(axes.bmaj * 3.F)) + 1;
-      kernel = build_gaussian_beam_kernel(beam_halfsize, axes.sigma_major, axes.sigma_minor, axes.rotation);
-      beam_kernel = {kernel.data(), kernel.size()};
-    }
-    slot.beam_kernel.assign(beam_kernel.data(), beam_kernel.size());
-    kernel_sum = beam_kernel_sum(beam_kernel.data(), beam_halfsize);
-    const std::int32_t pad = std::max(beam_halfsize, config.boxsize / 2 + 1);
-    geometry = plane_lot::detail::build_psf_stamp_geometry(axes.sigma_major, axes.sigma_minor, axes.rotation, pad);
+    slot.beam_kernel.assign(beam.kernel.data(), beam.kernel.size());
+    kernel_sum = beam_kernel_sum(beam.kernel.data(), beam.halfsize);
     static_assert(sizeof(plane_lot::detail::PsfRegion) == sizeof(std::uint8_t));
-    slot.psf_region.assign(reinterpret_cast<const std::uint8_t *>(geometry->region.data()), geometry->region.size());
-    slot.psf_core_template.assign(geometry->core_template.data(), geometry->core_template.size());
+    slot.psf_region.assign(reinterpret_cast<const std::uint8_t *>(beam.psf->region.data()), beam.psf->region.size());
+    slot.psf_core_template.assign(beam.psf->core_template.data(), beam.psf->core_template.size());
     psf = {.region = slot.psf_region.data(),
            .core_template = slot.psf_core_template.data(),
-           .radius = geometry->radius,
-           .dilation_steps = geometry->dilation_steps,
-           .core_template_sum2 = geometry->core_template_sum2,
-           .n_core = static_cast<std::uint32_t>(geometry->n_core)};
-    if (!config.dipole_source_x.empty())
-    {
-      dipole_radius = std::max(config.dipole_radius * axes.bmaj, 2.0);
-    }
+           .radius = beam.psf->radius,
+           .dilation_steps = beam.psf->dilation_steps,
+           .core_template_sum2 = beam.psf->core_template_sum2,
+           .n_core = static_cast<std::uint32_t>(beam.psf->n_core)};
   }
 
   // the host's extremes (NaN for a donut with a NaN), keep flags and snr_extended_box
@@ -734,17 +714,17 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   };
   if (config.beam_size)
   {
-    StampWindows beam = windows;
-    beam.radius = beam_halfsize;
-    gpu_stamp_beam_chi2(beam, slot.beam_kernel.data(), kernel_sum, n_labels, result.islands.stamp_extreme.data(),
+    StampWindows beam_stamps = windows;
+    beam_stamps.radius = beam.halfsize;
+    gpu_stamp_beam_chi2(beam_stamps, slot.beam_kernel.data(), kernel_sum, n_labels, result.islands.stamp_extreme.data(),
                         1.F / max_to_std, result.islands.beam_chi2.data(), Stream::local_stream());
     StampWindows psf_stamps = windows;
-    psf_stamps.radius = geometry->radius;
+    psf_stamps.radius = beam.psf->radius;
     gpu_stamp_psf_shape(psf_stamps, workspace.labels.data(), result.islands.flux.data(), n_labels, psf,
                         slot.islands.isolation.data(), slot.islands.isolation_without_others.data(),
                         slot.islands.core_correlation.data(), Stream::local_stream());
   }
-  if (dipole_radius > 0.)
+  if (beam.dipole_radius > 0.)
   {
     const GpuDipoleSources sources{
         .x = gpu_run.dipole_source_x.data(),
@@ -752,7 +732,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
         .flux = gpu_run.dipole_source_flux.data(),
         .n = config.dipole_source_x.size()};
     gpu_island_dipole(workspace.plane.data(), config.ny, config.nx, result.islands.peak_y.data(),
-                      result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, dipole_radius,
+                      result.islands.peak_x.data(), result.islands.flux.data(), n_labels, sources, beam.dipole_radius,
                       slot.islands.source_flux.data(), slot.islands.mirror_ratio.data(), slot.islands.separation.data(),
                       Stream::local_stream());
   }
@@ -784,7 +764,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
   std::vector<double> source_flux;
   std::vector<double> mirror_ratio;
   std::vector<double> separation;
-  if (dipole_radius > 0.)
+  if (beam.dipole_radius > 0.)
   {
     download_into(source_flux, slot.islands.source_flux, n_islands);
     download_into(mirror_ratio, slot.islands.mirror_ratio, n_islands);
@@ -810,7 +790,7 @@ void gpu_spectron_detections(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_ru
     const float donut_lmad = host.islands.donut_lmad[i];
     const float base_noise = rms_estimator ? host.islands.rms_at_peak[i] : noise.global_mad;
     islands::DipoleMeasure dipole;
-    if (dipole_radius > 0.)
+    if (beam.dipole_radius > 0.)
     {
       dipole = {.source_flux = source_flux[i], .mirror_ratio = mirror_ratio[i], .separation = separation[i]};
     }
@@ -866,7 +846,7 @@ void gpu_spectron_slice(GpuSpectronSlot &slot, const GpuSpectronRun &gpu_run, Gp
   {
     return;
   }
-  const float sumww = plane_lot::detail::usable_band_sum(in.weights, usable, slice.start, slice.stop);
+  const float sumww = spectron_slice_weight_sum(in, slice, usable);
   if (!gpu_spectron_slice_image(slot, group, config, slice, sumww, state))
   {
     return;
@@ -970,23 +950,22 @@ void gpu_spectron_variance(GpuSpectronSlot &slot, GpuSpectronGroup &group, const
 }
 
 /**
- * \brief Copies channels of the plane's device cube back into its host cube, through its page-locked copy.
+ * \brief Copies channels of the plane's device cube back into its host cube, through the slot's page-locked copy.
  *
- * \param slot      the plane's buffers, with the cube
- * \param staging   [nfreq, n_pixels] the plane's page-locked copy, free to overwrite
+ * \param slot      [in,out] the plane's buffers, with the cube; its staging copy is overwritten
  * \param in        [in,out] the plane's host inputs, whose cube is written
  * \param config    the run's settings
  * \param channels  [nfreq] the channels to copy
  */
-void download_cube(const GpuSpectronSlot &slot, HostVector<float> &staging, SpectronPlaneInputs &in,
-                   const SpectronConfig &config, const std::vector<bool> &channels)
+void download_cube(GpuSpectronSlot &slot, SpectronPlaneInputs &in, const SpectronConfig &config,
+                   const std::vector<bool> &channels)
 {
   const std::size_t n_pixels = static_cast<std::size_t>(config.ny) * static_cast<std::size_t>(config.nx);
   for (std::size_t b = 0; b < channels.size(); ++b)
   {
     if (channels[b])
     {
-      CHECK_GPU(cudaMemcpyAsync(staging.data() + b * n_pixels, slot.cube.data() + b * n_pixels,
+      CHECK_GPU(cudaMemcpyAsync(slot.staging.data() + b * n_pixels, slot.cube.data() + b * n_pixels,
                                 n_pixels * sizeof(float), cudaMemcpyDeviceToHost, Stream::local_stream()));
     }
   }
@@ -995,7 +974,7 @@ void download_cube(const GpuSpectronSlot &slot, HostVector<float> &staging, Spec
   {
     if (channels[b])
     {
-      std::copy_n(staging.data() + b * n_pixels, n_pixels, in.cube + b * in.cube_band_stride);
+      std::copy_n(slot.staging.data() + b * n_pixels, n_pixels, in.cube + b * in.cube_band_stride);
     }
   }
 }
@@ -1025,24 +1004,20 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   const bool polarized = in.cube_u != nullptr;
 
   slot.ensure(config, polarized, in.accumulate.has_value());
-  // the cube goes up through page-locked copies, which the GPU reads at full speed; the pool reuses them by size, so a
-  // run page-locks one per plane in flight, once
-  HostVector<float> staging(n_channels * n_pixels);
+  // the cube goes up through the slot's page-locked copy, which the GPU reads at full speed
   for (std::size_t b = 0; b < n_channels; ++b)
   {
-    std::copy_n(in.cube + b * in.cube_band_stride, n_pixels, staging.data() + b * n_pixels);
+    std::copy_n(in.cube + b * in.cube_band_stride, n_pixels, slot.staging.data() + b * n_pixels);
   }
-  CHECK_GPU(cudaMemcpyAsync(slot.cube.data(), staging.data(), n_channels * n_pixels * sizeof(float),
+  CHECK_GPU(cudaMemcpyAsync(slot.cube.data(), slot.staging.data(), n_channels * n_pixels * sizeof(float),
                             cudaMemcpyHostToDevice, Stream::local_stream()));
-  HostVector<float> staging_u;
   if (polarized)
   {
-    staging_u.resize(n_channels * n_pixels);
     for (std::size_t b = 0; b < n_channels; ++b)
     {
-      std::copy_n(in.cube_u + b * in.cube_u_band_stride, n_pixels, staging_u.data() + b * n_pixels);
+      std::copy_n(in.cube_u + b * in.cube_u_band_stride, n_pixels, slot.staging_u.data() + b * n_pixels);
     }
-    CHECK_GPU(cudaMemcpyAsync(slot.cube_u.data(), staging_u.data(), n_channels * n_pixels * sizeof(float),
+    CHECK_GPU(cudaMemcpyAsync(slot.cube_u.data(), slot.staging_u.data(), n_channels * n_pixels * sizeof(float),
                               cudaMemcpyHostToDevice, Stream::local_stream()));
   }
   slot.weights.assign(in.weights.data(), n_channels);
@@ -1065,7 +1040,7 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   {
     if (polarized)
     {
-      download_cube(slot, staging, in, config, std::vector<bool>(n_channels, true));
+      download_cube(slot, in, config, std::vector<bool>(n_channels, true));
     }
     out.returned_early = true;
     return;
@@ -1080,7 +1055,8 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
   }
 
   const std::int32_t donut_width = 2 * (config.boxsize / 2) + 1;
-  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<std::size_t>(donut_width * donut_width));
+  const float max_to_std = plane_lot::detail::max_to_std_ratio(static_cast<std::size_t>(donut_width) *
+                                                               static_cast<std::size_t>(donut_width));
   GpuSpectronPlaneState state{.modified_channels = std::vector<bool>(n_channels, false)};
   // procres runs the slices in reverse
   for (std::size_t i_slice = config.band_slices.size(); i_slice-- > 0;)
@@ -1093,6 +1069,6 @@ void gpu_spectron_plane(GpuSpectronSlot &slot, GpuSpectronRun &gpu_run, std::siz
     gpu_spectron_variance(slot, group, config, in, usable, state, accumulate_lock, out);
   }
 
-  download_cube(slot, staging, in, config, polarized ? std::vector<bool>(n_channels, true) : state.modified_channels);
+  download_cube(slot, in, config, polarized ? std::vector<bool>(n_channels, true) : state.modified_channels);
 }
 } // namespace breifast::gpu

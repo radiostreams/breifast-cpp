@@ -32,9 +32,12 @@ constexpr unsigned int snr_max_blocks = 1024;
  *
  * \param plane            the band image, `[n_pixels]` floats
  * \param noise_map        the noise of every pixel, `[n_pixels]` floats
- * \param snr_cutoff       `[c * cutoff_stride + p]` SNR cutoff of every channel of the band, or null for no cutoff
- * \param flux_cutoff      `[c * cutoff_stride + p]` flux cutoff of every channel of the band, or null for no cutoff
- * \param cutoff_stride    elements between two channels of the cutoff maps, a multiple of 4 or 0
+ * \param snr_cutoff         `[c * snr_cutoff_stride + p]` SNR cutoff of every channel of the band, or null for no
+ *                           cutoff
+ * \param flux_cutoff        `[c * flux_cutoff_stride + p]` flux cutoff of every channel of the band, or null for no
+ *                           cutoff
+ * \param snr_cutoff_stride  elements between two channels of the SNR cutoff map, a multiple of 4 or 0
+ * \param flux_cutoff_stride elements between two channels of the flux cutoff map, a multiple of 4 or 0
  * \param usable           flags of the channels the cutoff means take, or null for every channel of the band
  * \param median_noise     one float, the noise-map median that scales `reject_noise_threshold`
  * \param n_pixels         number of pixels of the plane
@@ -51,10 +54,11 @@ constexpr unsigned int snr_max_blocks = 1024;
  */
 __global__ void __launch_bounds__(block_size, 4)
     snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff, const float *flux_cutoff,
-                    const size_t cutoff_stride, const bool *usable, const float *median_noise, const size_t n_pixels,
-                    const common::SnrFilterParams params, float *out_snr, const bool *const accept_mask,
-                    bool *image_mask, unsigned long long *histogram0, unsigned long long *histogram1,
-                    unsigned long long *histogram2, float *out_min_sigma, float *out_max_sigma, IslandLabel *labels)
+                    const size_t snr_cutoff_stride, const size_t flux_cutoff_stride, const bool *usable,
+                    const float *median_noise, const size_t n_pixels, const common::SnrFilterParams params,
+                    float *out_snr, const bool *const accept_mask, bool *image_mask, unsigned long long *histogram0,
+                    unsigned long long *histogram1, unsigned long long *histogram2, float *out_min_sigma,
+                    float *out_max_sigma, IslandLabel *labels)
 {
   constexpr float inf = cuda::std::numeric_limits<float>::infinity();
   const bool snr_cutoff_enabled = snr_cutoff != nullptr;
@@ -98,7 +102,7 @@ __global__ void __launch_bounds__(block_size, 4)
     const bool valid = noise != 0.F && isfinite(noise);
     snr = valid ? plane_val / noise : 0.F;
 
-    const bool mask0 = mask_in && valid;
+    const bool mask0 = mask_in && valid && isfinite(snr);
     const bool mask1 = mask0 && (!snr_cutoff_enabled || fabsf(snr) >= snr_threshold);
     const bool mask2 = mask1 && (!flux_cutoff_enabled || fabsf(plane_val) >= flux_threshold);
     const bool mask3 = mask2 && (noise_rejection_disabled || noise <= noise_rejection_threshold);
@@ -130,7 +134,7 @@ __global__ void __launch_bounds__(block_size, 4)
     return (mask3 ? fabsf(snr) : 0.F) >= params.threshold;
   };
 
-  const auto band_mean = [&](const float *cutoff, const unsigned int i_pixel)
+  const auto band_mean = [&](const float *cutoff, const size_t cutoff_stride, const unsigned int i_pixel)
   {
     float sum = 0.F;
     for (auto i_channel = params.band_start; i_channel < params.band_stop; ++i_channel)
@@ -145,7 +149,7 @@ __global__ void __launch_bounds__(block_size, 4)
   const unsigned int first = blockIdx.x * blockDim.x + threadIdx.x;
   const unsigned int stride = gridDim.x * blockDim.x;
 
-  const unsigned int n4 = n32 % 4 == 0 && cutoff_stride % 4 == 0 ? n32 / 4 : 0;
+  const unsigned int n4 = snr_cutoff_stride % 4 == 0 && flux_cutoff_stride % 4 == 0 ? n32 / 4 : 0;
   for (unsigned int i4 = first; i4 < n4; i4 += stride)
   {
     const float4 value4 = reinterpret_cast<const float4 *>(plane)[i4];
@@ -155,35 +159,42 @@ __global__ void __launch_bounds__(block_size, 4)
     float4 snr_cutoff_sum = {0.F, 0.F, 0.F, 0.F};
     float4 flx_cutoff_sum = {0.F, 0.F, 0.F, 0.F};
 
-    const float4 *snr_cutoff_at = reinterpret_cast<const float4 *>(snr_cutoff + params.band_start * cutoff_stride) + i4;
-    for (auto i_channel = params.band_start; snr_cutoff_enabled && i_channel < params.band_stop;
-         ++i_channel, snr_cutoff_at += cutoff_stride / 4)
+    if (snr_cutoff_enabled)
     {
-      if (!counted(i_channel))
+      const float4 *snr_cutoff_at =
+          reinterpret_cast<const float4 *>(snr_cutoff + params.band_start * snr_cutoff_stride) + i4;
+      for (auto i_channel = params.band_start; i_channel < params.band_stop;
+           ++i_channel, snr_cutoff_at += snr_cutoff_stride / 4)
       {
-        continue;
+        if (!counted(i_channel))
+        {
+          continue;
+        }
+        const float4 snr_cutoff_value = *snr_cutoff_at;
+        snr_cutoff_sum.x += snr_cutoff_value.x;
+        snr_cutoff_sum.y += snr_cutoff_value.y;
+        snr_cutoff_sum.z += snr_cutoff_value.z;
+        snr_cutoff_sum.w += snr_cutoff_value.w;
       }
-      const float4 snr_cutoff_value = *snr_cutoff_at;
-      snr_cutoff_sum.x += snr_cutoff_value.x;
-      snr_cutoff_sum.y += snr_cutoff_value.y;
-      snr_cutoff_sum.z += snr_cutoff_value.z;
-      snr_cutoff_sum.w += snr_cutoff_value.w;
     }
 
-    const float4 *flux_cutoff_at =
-        reinterpret_cast<const float4 *>(flux_cutoff + params.band_start * cutoff_stride) + i4;
-    for (auto i_channel = params.band_start; flux_cutoff_enabled && i_channel < params.band_stop;
-         ++i_channel, flux_cutoff_at += cutoff_stride / 4)
+    if (flux_cutoff_enabled)
     {
-      if (!counted(i_channel))
+      const float4 *flux_cutoff_at =
+          reinterpret_cast<const float4 *>(flux_cutoff + params.band_start * flux_cutoff_stride) + i4;
+      for (auto i_channel = params.band_start; i_channel < params.band_stop;
+           ++i_channel, flux_cutoff_at += flux_cutoff_stride / 4)
       {
-        continue;
+        if (!counted(i_channel))
+        {
+          continue;
+        }
+        const float4 flx_cutoff_value = *flux_cutoff_at;
+        flx_cutoff_sum.x += flx_cutoff_value.x;
+        flx_cutoff_sum.y += flx_cutoff_value.y;
+        flx_cutoff_sum.z += flx_cutoff_value.z;
+        flx_cutoff_sum.w += flx_cutoff_value.w;
       }
-      const float4 flx_cutoff_value = *flux_cutoff_at;
-      flx_cutoff_sum.x += flx_cutoff_value.x;
-      flx_cutoff_sum.y += flx_cutoff_value.y;
-      flx_cutoff_sum.z += flx_cutoff_value.z;
-      flx_cutoff_sum.w += flx_cutoff_value.w;
     }
 
     float4 snr4;
@@ -210,8 +221,8 @@ __global__ void __launch_bounds__(block_size, 4)
   {
     float snr;
     const auto mask = process(plane[i_pixel], noise_map[i_pixel], accept_mask[i_pixel],
-                              snr_cutoff_enabled ? band_mean(snr_cutoff, i_pixel) : 0.0f,
-                              flux_cutoff_enabled ? band_mean(flux_cutoff, i_pixel) : 0.0f, snr);
+                              snr_cutoff_enabled ? band_mean(snr_cutoff, snr_cutoff_stride, i_pixel) : 0.0f,
+                              flux_cutoff_enabled ? band_mean(flux_cutoff, flux_cutoff_stride, i_pixel) : 0.0f, snr);
     image_mask[i_pixel] = mask;
     labels[i_pixel] = mask ? i_pixel : background_label;
     out_snr[i_pixel] = snr;
@@ -245,18 +256,21 @@ __global__ void __launch_bounds__(block_size, 4)
 } // namespace
 
 void gpu_snr_and_filters(const float *plane, const float *noise_map, const float *snr_cutoff, const float *flux_cutoff,
-                         const size_t cutoff_stride, const bool *usable, const float *median_noise, size_t n_pixels,
-                         const common::SnrFilterParams &params, float *out_snr, const bool *const accept_mask,
-                         bool *image_mask, unsigned long long *histogram0, unsigned long long *histogram1,
-                         unsigned long long *histogram2, float *out_min_sigma, float *out_max_sigma,
-                         IslandLabel *labels, cudaStream_t stream)
+                         const size_t snr_cutoff_stride, const size_t flux_cutoff_stride, const bool *usable,
+                         const float *median_noise, size_t n_pixels, const common::SnrFilterParams &params,
+                         float *out_snr, const bool *const accept_mask, bool *image_mask,
+                         unsigned long long *histogram0, unsigned long long *histogram1, unsigned long long *histogram2,
+                         float *out_min_sigma, float *out_max_sigma, IslandLabel *labels, cudaStream_t stream)
 {
   BREIFAST_CHECK(n_pixels > 0, "the plane is not empty");
   // 32-bit pixel indices in the kernel, with room for the grid stride past the end.
   BREIFAST_CHECK(n_pixels < (std::size_t{1} << 31), "the plane has fewer than 2^31 pixels");
   BREIFAST_CHECK(params.max_sigma_bin > 0, "max_sigma_bin is positive");
   BREIFAST_CHECK(median_noise != nullptr, "the median noise is given");
-  BREIFAST_CHECK(cutoff_stride == 0 || cutoff_stride == n_pixels, "the cutoff maps are n_pixels apart, or shared");
+  BREIFAST_CHECK(snr_cutoff_stride == 0 || snr_cutoff_stride == n_pixels,
+                 "the SNR cutoff maps are n_pixels apart, or shared");
+  BREIFAST_CHECK(flux_cutoff_stride == 0 || flux_cutoff_stride == n_pixels,
+                 "the flux cutoff maps are n_pixels apart, or shared");
   BREIFAST_CHECK(params.histogram_detail <= 1 || (histogram0 != nullptr && histogram1 != nullptr),
                  "histograms 0 and 1 are given when histogram_detail is above 1");
   BREIFAST_CHECK(params.histogram_detail <= 0 || histogram2 != nullptr,
@@ -280,8 +294,9 @@ void gpu_snr_and_filters(const float *plane, const float *noise_map, const float
   const auto grid =
       static_cast<unsigned int>(std::min<std::size_t>((n_pixels + block_size - 1) / block_size, snr_max_blocks));
   snr_and_filters<<<grid, block_size, shared_bytes, stream>>>(
-      plane, noise_map, snr_cutoff, flux_cutoff, cutoff_stride, usable, median_noise, n_pixels, params, out_snr,
-      accept_mask, image_mask, histogram0, histogram1, histogram2, out_min_sigma, out_max_sigma, labels);
+      plane, noise_map, snr_cutoff, flux_cutoff, snr_cutoff_stride, flux_cutoff_stride, usable, median_noise, n_pixels,
+      params, out_snr, accept_mask, image_mask, histogram0, histogram1, histogram2, out_min_sigma, out_max_sigma,
+      labels);
   CHECK_GPU(cudaGetLastError());
 }
 

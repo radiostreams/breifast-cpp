@@ -263,7 +263,8 @@ float run_donut_std(const std::vector<float> &stamp)
 }
 
 /**
- * \brief Independent host oracle: population standard deviation of the nonzero pixels.
+ * \brief Independent host oracle: population standard deviation of the nonzero pixels, in two passes in double (the
+ *        mean, then the squared deviations from it).
  *
  * \param stamp  the pixels of the stamp, zero pixels are ignored
  * \return the standard deviation, 0 when no pixel is nonzero
@@ -271,14 +272,12 @@ float run_donut_std(const std::vector<float> &stamp)
 double host_std(const std::vector<float> &stamp)
 {
   double sum = 0.;
-  double sumsq = 0.;
   size_t m = 0;
   for (const float value : stamp)
   {
     if (value != 0.F)
     {
       sum += value;
-      sumsq += static_cast<double>(value) * static_cast<double>(value);
       ++m;
     }
   }
@@ -287,7 +286,16 @@ double host_std(const std::vector<float> &stamp)
     return 0.;
   }
   const double mean = sum / static_cast<double>(m);
-  return std::sqrt(sumsq / static_cast<double>(m) - mean * mean);
+  double sum_squares = 0.;
+  for (const float value : stamp)
+  {
+    if (value != 0.F)
+    {
+      const double deviation = static_cast<double>(value) - mean;
+      sum_squares += deviation * deviation;
+    }
+  }
+  return std::sqrt(sum_squares / static_cast<double>(m));
 }
 
 std::vector<float> run_beam_chi2(const std::vector<std::vector<float>> &stamps, const std::vector<float> &kernel,
@@ -394,6 +402,40 @@ TEST_CASE("gpu_donut_median_abs covers a stamp larger than a block against a hos
   REQUIRE(out.size() == 2);
   CHECK_THAT(out[0], WithinRel(host_lmad(even_stamp, lmad_scale)));
   CHECK_THAT(out[1], WithinRel(host_lmad(odd_stamp, lmad_scale)));
+}
+
+TEST_CASE("gpu_donut_median_abs gives the right median over many runs on a stamp that fills every block",
+          "[gpu][island_stamps]")
+{
+  // 201x201 = 40401 pixels, more than stamp_blocks blocks of 256 threads. Every block flushes its counts into the
+  // stamp's histogram per pass; a block that counts itself done before all its threads have flushed lets the last
+  // block read partial counts.
+  constexpr size_t side = 201;
+  constexpr int repeats = 100;
+  std::vector<float> stamp(side * side);
+  uint32_t state = 5U;
+  for (auto &value : stamp)
+  {
+    state = state * 1664525U + 1013904223U;
+    value = static_cast<float>(static_cast<int>((state >> 8) % 2001) - 1000) / 8.F;
+  }
+  const float expected = host_lmad(stamp, lmad_scale);
+
+  const StampLayout layout({stamp});
+  DeviceVector<float> device_out(1);
+  IslandScratch scratch;
+  scratch.ensure(1);
+  const Stream stream;
+  int wrong = 0;
+  for (int run = 0; run < repeats; ++run)
+  {
+    gpu_donut_median_abs(layout.windows, 1, lmad_scale, device_out, scratch, stream);
+    if (!WithinRel(expected).match(download(device_out, stream)[0]))
+    {
+      ++wrong;
+    }
+  }
+  CHECK(wrong == 0);
 }
 
 TEST_CASE("gpu_stamp_abs_extreme matches numpy's max(abs(min), abs(max)) on a seeded 5x5 stamp",
@@ -669,6 +711,31 @@ TEST_CASE("gpu_donut_std covers a stamp larger than a block against a host refer
   const std::vector<float> stamp = lcg_stamp(7U, 2);
   REQUIRE(stamp.size() == 441);
   CHECK_THAT(run_donut_std(stamp), WithinRel(host_std(stamp), 1e-5));
+}
+
+TEST_CASE("gpu_donut_std of large, nearly constant pixels", "[gpu][island_stamps]")
+{
+  // 1000 +- 0.05: the squares of the pixels need more than a float's precision for a variance of about 1e-3
+  std::vector<float> spread(441);
+  for (size_t i = 0; i < spread.size(); ++i)
+  {
+    spread[i] = 1000.F + 0.01F * static_cast<float>(static_cast<std::int32_t>((37 * i) % 11) - 5);
+  }
+  CHECK_THAT(run_donut_std(spread), WithinRel(host_std(spread), 1e-5));
+
+  // a constant stamp: the mean of the squares and the square of the mean cancel, and their difference must not go
+  // negative
+  const std::vector<float> constant(441, 1000.1F);
+  const float out = run_donut_std(constant);
+  CHECK(std::isfinite(out));
+  CHECK(out <= 1e-6F * 1000.1F);
+}
+
+TEST_CASE("gpu_donut_std is NaN when a pixel is NaN, as xt::stddev", "[gpu][island_stamps]")
+{
+  std::vector<float> stamp = lcg_stamp(7U, 2);
+  stamp[3] = std::numeric_limits<float>::quiet_NaN();
+  CHECK(std::isnan(run_donut_std(stamp)));
 }
 
 TEST_CASE("gpu_stamp_beam_chi2 matches numpy on a seeded 5x5 stamp against a Gaussian kernel",

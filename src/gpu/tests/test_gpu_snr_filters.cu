@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gpu_kernels.hpp"
@@ -139,14 +140,17 @@ struct Outputs
  * \param accepted           the accept mask, one '0' or '1' per pixel
  * \param snr_prefill        value `out_snr` holds before the call
  * \param histogram_prefill  value every histogram bin holds before the call
+ * \param shared_cutoffs     the cutoff vectors hold one map that every channel reads (stride 0)
  * \return the SNR plane, the resulting mask, the three histograms and the sigma range downloaded from the device
  */
 Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const std::vector<float> &noise_values,
                                 const std::vector<float> &snr_cutoff_values, const std::vector<float> &flux_cutoff_values,
                                 const SnrFilterParams &params, const std::string &accepted,
-                                float snr_prefill = 0.F, unsigned long long histogram_prefill = 0)
+                                float snr_prefill = 0.F, unsigned long long histogram_prefill = 0,
+                                bool shared_cutoffs = false)
 {
   const size_t n = plane_values.size();
+  const size_t cutoff_stride = shared_cutoffs ? 0 : n;
   const size_t n_bins = static_cast<size_t>(2 * params.max_sigma_bin);
 
   std::vector<bool> host_mask(n);
@@ -177,8 +181,9 @@ Outputs run_gpu_snr_and_filters(const std::vector<float> &plane_values, const st
 
   const Stream stream;
   gpu_snr_and_filters(device_plane, device_noise, snr_cutoff_values.empty() ? nullptr : device_snr_cutoff.data(),
-                      flux_cutoff_values.empty() ? nullptr : device_flux_cutoff.data(), n, nullptr, device_median_noise,
-                      n, params, device_out, device_accept, device_mask, device_histogram0, device_histogram1,
+                      flux_cutoff_values.empty() ? nullptr : device_flux_cutoff.data(), cutoff_stride, cutoff_stride,
+                      nullptr,
+                      device_median_noise, n, params, device_out, device_accept, device_mask, device_histogram0, device_histogram1,
                       device_histogram2, device_min, device_max, device_labels, stream);
 
   std::string mask;
@@ -259,7 +264,7 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
     const float snr = valid ? plane_val / noise : 0.F;
 
     bool mask = accepted[i_pixel] == '1';
-    mask &= valid;
+    mask &= valid && std::isfinite(snr);
     const bool mask0 = mask;
 
     float snr_cutoff_threshold = 0.F;
@@ -321,9 +326,23 @@ Outputs host_snr_and_filters(const std::vector<float> &plane_values, const std::
   return out;
 }
 
-void check_snr_and_filters_matches_host(size_t n)
+/**
+ * \brief Runs gpu_snr_and_filters on an n-pixel ramp with every stage enabled and compares it with
+ * host_snr_and_filters.
+ *
+ * Every pixel is accepted and its noise is at most 1.04, under the rejection threshold 1.2.
+ *
+ * \param n                number of pixels
+ * \param plane_overrides  (pixel, value) pairs written over the ramp of the plane
+ * \return what the GPU gave
+ */
+Outputs check_snr_and_filters_matches_host(size_t n, const std::vector<std::pair<size_t, float>> &plane_overrides = {})
 {
-  const std::vector<float> plane_values = make_pattern(n, 0.5F, 7, 50);
+  std::vector<float> plane_values = make_pattern(n, 0.5F, 7, 50);
+  for (const auto &[i_pixel, value] : plane_overrides)
+  {
+    plane_values[i_pixel] = value;
+  }
   std::vector<float> noise_values(n);
   for (size_t i_pixel = 0; i_pixel < n; ++i_pixel)
   {
@@ -359,6 +378,7 @@ void check_snr_and_filters_matches_host(size_t n)
   CHECK_THAT(out.histograms, RangeEquals(expected.histograms));
   CHECK(out.min_sigma == expected.min_sigma);
   CHECK(out.max_sigma == expected.max_sigma);
+  return out;
 }
 } // namespace
 
@@ -454,6 +474,84 @@ TEST_CASE("gpu_snr_and_filters returns the empty summary and zero histograms whe
   {
     CHECK_THAT(histogram, Equals(std::vector<unsigned long long>(2 * max_sigma_bin, 0)));
   }
+}
+
+TEST_CASE("gpu_snr_and_filters leaves an infinite SNR out of the mask, the histograms and the sigma range",
+          "[gpu][snr_and_filters]")
+{
+  // 37 pixels is not a multiple of 4, so every pixel takes the scalar loop. Pixel 30 (SNR 4.04) and pixel 35 (SNR
+  // 2.44) pass every stage and are the only pixels of bins 9 and 7. An infinite plane value under their valid noise
+  // gives an infinite SNR, which passes every comparison of the cascade.
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  std::vector<float> with_inf = plane;
+  with_inf[30] = inf;
+  with_inf[35] = -inf;
+
+  const auto reference = run_gpu_snr_and_filters(plane, noise_map, snr_cutoff, flux_cutoff, default_params(), accept);
+  const auto out = run_gpu_snr_and_filters(with_inf, noise_map, snr_cutoff, flux_cutoff, default_params(), accept);
+
+  REQUIRE(reference.mask[30] == '1');
+  REQUIRE(reference.mask[35] == '1');
+  CHECK(out.snr[30] == inf);
+  CHECK(out.snr[35] == -inf);
+  CHECK(out.mask[30] == '0');
+  CHECK(out.mask[35] == '0');
+  for (size_t i_histogram = 0; i_histogram < 3; ++i_histogram)
+  {
+    std::vector<unsigned long long> expected = reference.histograms[i_histogram];
+    REQUIRE(expected[9] == 1);
+    REQUIRE(expected[7] == 1);
+    expected[9] = 0;
+    expected[7] = 0;
+    CHECK_THAT(out.histograms[i_histogram], Equals(expected));
+  }
+  CHECK(out.min_sigma == reference.min_sigma);
+  CHECK(out.max_sigma < 2.44F);
+  CHECK(std::isfinite(out.max_sigma));
+}
+
+TEST_CASE("gpu_snr_and_filters leaves infinite SNRs out of the mask and the sigma range in the float4 loop",
+          "[gpu][snr_and_filters]")
+{
+  // 512 pixels with the cutoff maps 512 apart: every pixel takes the float4 loop. The four pixels sit in the four
+  // lanes of their float4. An infinite SNR passes every comparison of the cascade: only the finiteness check keeps
+  // it out.
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  const std::vector<std::pair<size_t, float>> infinite_pixels = {{100, inf}, {201, -inf}, {302, inf}, {403, -inf}};
+
+  const auto out = check_snr_and_filters_matches_host(512, infinite_pixels);
+
+  for (const auto &[i_pixel, value] : infinite_pixels)
+  {
+    CHECK(out.snr[i_pixel] == value);
+    CHECK(out.mask[i_pixel] == '0');
+  }
+  CHECK(std::isfinite(out.min_sigma));
+  CHECK(std::isfinite(out.max_sigma));
+}
+
+TEST_CASE("gpu_snr_and_filters takes the float4 loop on 37 pixels with shared cutoff maps", "[gpu][snr_and_filters]")
+{
+  // Shared maps (stride 0): 9 groups of 4 pixels and a tail of 1. The same map repeated in every channel (stride
+  // n_pixels, not a multiple of 4) takes the scalar loop for every pixel. Both read the same values.
+  const std::vector<float> snr_map(snr_cutoff.begin(), snr_cutoff.begin() + n_pixels);
+  const std::vector<float> flux_map(flux_cutoff.begin(), flux_cutoff.begin() + n_pixels);
+  std::vector<float> snr_cube;
+  std::vector<float> flux_cube;
+  for (int channel = 0; channel < 3; ++channel)
+  {
+    snr_cube.insert(snr_cube.end(), snr_map.begin(), snr_map.end());
+    flux_cube.insert(flux_cube.end(), flux_map.begin(), flux_map.end());
+  }
+
+  const auto shared = run_gpu_snr_and_filters(plane, noise_map, snr_map, flux_map, default_params(), accept, 0.F, 0, true);
+  const auto repeated = run_gpu_snr_and_filters(plane, noise_map, snr_cube, flux_cube, default_params(), accept);
+
+  CHECK_THAT(shared.snr, Equals(repeated.snr));
+  CHECK(shared.mask == repeated.mask);
+  CHECK(shared.histograms == repeated.histograms);
+  CHECK(shared.min_sigma == repeated.min_sigma);
+  CHECK(shared.max_sigma == repeated.max_sigma);
 }
 
 TEST_CASE("gpu_snr_and_filters covers the partial last block of a 1000-pixel plane", "[gpu][snr_and_filters]")

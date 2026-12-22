@@ -12,10 +12,6 @@
 #include <array>
 #include <cmath>
 #include <numeric>
-#include <xtensor/containers/xadapt.hpp>
-#include <xtensor/core/xmath.hpp>
-#include <xtensor/misc/xsort.hpp>
-#include <xtensor/views/xindex_view.hpp>
 
 #include "common/check.hpp"
 #include "islands.hpp"
@@ -25,6 +21,8 @@ namespace breifast::islands
 void label_islands(IslandLabels &out, const xt::xtensor<bool, 2> &masks, const xt::xtensor<float, 2> &image,
                    const xt::xtensor<float, 2> &local_noise)
 {
+  BREIFAST_CHECK(image.shape() == masks.shape() && local_noise.shape() == masks.shape(),
+                 "image and local_noise are shaped like masks");
   auto &labels = out.labels;
   auto &parents = out.parents;
   labels.resize(masks.shape());

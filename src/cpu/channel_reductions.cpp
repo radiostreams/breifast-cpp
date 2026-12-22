@@ -63,27 +63,22 @@ bool or_accept_masks(std::span<const bool> accept_mask, const size_t accept_mask
 }
 
 void weighted_band_image(std::span<const float> cube, const size_t cube_stride, std::span<const float> weights,
-                         std::span<const float> mean_image, const size_t mean_image_stride, const size_t n_pixels,
-                         const std::int32_t band_start, const std::int32_t band_stop, const float inv_weights_sum,
-                         const float inv_band_size, std::span<float> out_plane, std::span<const bool> usable)
+                         const size_t n_pixels, const std::int32_t band_start, const std::int32_t band_stop,
+                         const float inv_weights_sum, std::span<float> out_plane, std::span<const bool> usable)
 {
   BREIFAST_CHECK(band_start >= 0 && band_start < band_stop, "the band starts at a channel >= 0 and is not empty");
   const size_t n_channels_needed = static_cast<size_t>(band_stop);
   BREIFAST_CHECK(holds_channels(cube.size(), cube_stride, n_channels_needed, n_pixels),
                  "the cube holds every channel of the band");
   BREIFAST_CHECK(weights.size() >= n_channels_needed, "the weights cover every channel of the band");
-  const bool subtract_mean = !mean_image.empty();
-  BREIFAST_CHECK(!subtract_mean || holds_channels(mean_image.size(), mean_image_stride, n_channels_needed, n_pixels),
-                 "the mean image is empty or holds every channel of the band");
   BREIFAST_CHECK(out_plane.size() == n_pixels, "the output plane holds one value per pixel");
   BREIFAST_CHECK(usable.empty() || usable.size() >= n_channels_needed,
                  "the usable flags are empty or cover every channel of the band");
 
   float *const __restrict out = out_plane.data();
-  const auto accumulate = [&](size_t i_channel, auto first, auto subtract)
+  const auto accumulate = [&](size_t i_channel, auto first)
   {
     const float *const __restrict cube_c = cube.data() + i_channel * cube_stride;
-    const float *const mean_c = subtract ? mean_image.data() + i_channel * mean_image_stride : nullptr;
     const float weight = weights[i_channel];
     for (size_t i = 0; i < n_pixels; ++i)
     {
@@ -96,22 +91,6 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
       {
         out[i] += value;
       }
-      if constexpr (subtract)
-      {
-        out[i] -= mean_c[i] * inv_band_size;
-      }
-    }
-  };
-
-  const auto accumulate_channel = [&](size_t i_channel, auto first)
-  {
-    if (subtract_mean)
-    {
-      accumulate(i_channel, first, std::true_type{});
-    }
-    else
-    {
-      accumulate(i_channel, first, std::false_type{});
     }
   };
 
@@ -123,12 +102,12 @@ void weighted_band_image(std::span<const float> cube, const size_t cube_stride, 
   }
   BREIFAST_CHECK(first_channel < band_stop, "the band has a usable channel");
 
-  accumulate_channel(static_cast<size_t>(first_channel), std::true_type{});
+  accumulate(static_cast<size_t>(first_channel), std::true_type{});
   for (std::int32_t i_channel = first_channel + 1; i_channel < band_stop; ++i_channel)
   {
     if (is_used(i_channel))
     {
-      accumulate_channel(static_cast<size_t>(i_channel), std::false_type{});
+      accumulate(static_cast<size_t>(i_channel), std::false_type{});
     }
   }
 }
@@ -177,8 +156,6 @@ void band_mean(std::span<const T> band_array, const size_t band_stride, std::spa
 
 template void band_mean<float>(std::span<const float>, size_t, std::span<const bool>, size_t, std::int32_t,
                                std::int32_t, std::span<float>);
-template void band_mean<double>(std::span<const double>, size_t, std::span<const bool>, size_t, std::int32_t,
-                                std::int32_t, std::span<float>);
 
 float usable_band_sum(std::span<const float> values, std::span<const bool> usable, std::int32_t band_start,
                       std::int32_t band_stop)

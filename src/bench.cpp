@@ -89,13 +89,7 @@ SpectronConfig read_config(const json &j)
         {slice.at(0).get<std::int32_t>(), slice.at(1).get<std::int32_t>(), slice.at(2).get<std::string>()});
   }
   config.subtract_mean = j.value("subtract_mean", config.subtract_mean);
-  const std::string estimator = j.value("noise_estimator", std::string("rms"));
-  if (estimator == "thermal")
-  {
-    throw std::invalid_argument("the thermal noise estimator is not supported");
-  }
-  config.noise_estimator =
-      estimator == "rms" ? SpectronConfig::NoiseEstimator::rms : SpectronConfig::NoiseEstimator::mad;
+  config.noise_estimator = breifast::noise_estimator_from(j.value("noise_estimator", std::string("rms")));
   config.boxsize = j.value("boxsize", config.boxsize);
   config.inner_boxsize = j.value("inner_boxsize", config.inner_boxsize);
   config.noise_floor_excess = j.value("noise_floor_excess", config.noise_floor_excess);
@@ -268,6 +262,7 @@ std::unique_ptr<SpectronRun> make_run(const SpectronConfig &config, const std::v
                                       const std::vector<float> &chanwidth, const std::vector<float> &baseline_flux,
                                       size_t n_slots, bool use_gpu)
 {
+  breifast::check_config(config);
   auto run = std::make_unique<SpectronRun>();
   run->config = config;
   run->use_gpu = use_gpu;
